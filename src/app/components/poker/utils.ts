@@ -49,33 +49,49 @@ export interface HandResult {
 }
 
 export const evaluateWinner = (players: { id: number, cards: Card[] }[], communityCards: Card[]): HandResult[] => {
-    if (!communityCards || communityCards.length < 3) return [];
+    if (!players || players.length === 0 || !communityCards || communityCards.length < 3) {
+      return [];
+    }
 
-    const solverHands = players.map(p => {
-        const allCards = [...p.cards, ...communityCards];
-        const solverCards = allCards.map(toSolverFormat);
-        // @ts-ignore - pokersolver types might be missing
-        const solved = Hand.solve(solverCards);
-        return {
-            playerId: p.id,
-            solvedHand: solved
-        };
-    });
+    if (players.length === 1) {
+      return [
+        {
+          playerId: players[0].id,
+          handName: 'Fold Win',
+          rank: 0,
+          description: 'All opponents folded',
+          isWinner: true
+        }
+      ];
+    }
 
-    // @ts-ignore
-    const winners = Hand.winners(solverHands.map(h => h.solvedHand));
-    
-    // winners is an array of the solved objects that won
-    // We need to map back to our results
-    
-    return solverHands.map(sh => {
-        const isWinner = winners.includes(sh.solvedHand);
-        return {
-            playerId: sh.playerId,
-            handName: sh.solvedHand.name,
-            rank: sh.solvedHand.rank,
-            description: sh.solvedHand.descr,
-            isWinner
-        };
-    });
+    try {
+      const solverHands = players.map(p => {
+          const allCards = [...p.cards, ...communityCards];
+          const solverCards = allCards.map(toSolverFormat);
+          // @ts-ignore - pokersolver types might be missing
+          const solved = Hand.solve(solverCards);
+          return {
+              playerId: p.id,
+              solvedHand: solved
+          };
+      });
+
+      // @ts-ignore
+      const winners = Hand.winners(solverHands.map(h => h.solvedHand)) || [];
+      
+      return solverHands.map(sh => {
+          const isWinner = winners.includes(sh.solvedHand);
+          return {
+              playerId: sh.playerId,
+              handName: sh.solvedHand.name,
+              rank: sh.solvedHand.rank,
+              description: sh.solvedHand.descr,
+              isWinner
+          };
+      });
+    } catch (error) {
+      console.error('evaluateWinner failed:', error);
+      return [];
+    }
 };

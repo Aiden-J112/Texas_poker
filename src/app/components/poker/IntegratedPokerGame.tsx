@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Player } from './Player';
 import { Controls } from './Controls';
 import { Card } from './Card';
-import { Card as CardType, evaluateWinner, HandResult } from './utils';
+import { Card as CardType, HandResult } from './utils';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
 import { clsx } from 'clsx';
@@ -35,8 +35,20 @@ interface GameStateData {
   currentBet: number;
   currentPlayerIndex: number;
   currentPlayerId: number | null;
+  amountToCall: number;
+  potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[] }>;
+  showdownSummary: {
+    reason: 'fold' | 'cards';
+    totalPot: number;
+    allInPlayerIds: number[];
+    payouts: Array<{ playerId: number; amount: number }>;
+    pots: Array<{ amount: number; eligiblePlayerIds: number[]; winnerIds: number[] }>;
+    handResults: HandResult[];
+  } | null;
   canHumanAct: boolean;
   humanValidActions: string[];
+  showdownWinnerId: number | null;
+  showdownReason: 'fold' | 'cards' | null;
 }
 
 const POSITION_COORDS = {
@@ -59,8 +71,13 @@ export const IntegratedPokerGame: React.FC = () => {
     currentBet: 0,
     currentPlayerIndex: 0,
     currentPlayerId: null,
+    amountToCall: 0,
+    potBreakdown: [],
+    showdownSummary: null,
     canHumanAct: false,
-    humanValidActions: []
+    humanValidActions: [],
+    showdownWinnerId: null,
+    showdownReason: null
   });
 
   const [legacyPlayers, setLegacyPlayers] = useState<PlayerState[]>([
@@ -68,7 +85,7 @@ export const IntegratedPokerGame: React.FC = () => {
     { id: 1, name: 'Bot 1', chips: 1000, cards: [], isActive: true, position: 'top-left' },
     { id: 2, name: 'Bot 2', chips: 1000, cards: [], isActive: true, position: 'top-right' }
   ]);
-  const [winnerId, setWinnerId] = useState<number | null>(null);
+  const [winnerIds, setWinnerIds] = useState<number[]>([]);
   const [handResults, setHandResults] = useState<HandResult[]>([]);
   const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
 
@@ -119,7 +136,7 @@ export const IntegratedPokerGame: React.FC = () => {
   };
 
   const startNewHand = useCallback(() => {
-    setWinnerId(null);
+    setWinnerIds([]);
     setHandResults([]);
     gameAdapter.startGame();
   }, [gameAdapter]);
@@ -152,19 +169,29 @@ export const IntegratedPokerGame: React.FC = () => {
 
   useEffect(() => {
     if (gameState.stage === 'showdown') {
-      const activePlayers = legacyPlayers.filter(p => p.isActive);
-      const results = evaluateWinner(activePlayers, gameState.communityCards || []);
-      setHandResults(results);
-
-      const winners = results.filter(r => r.isWinner);
-      if (winners.length > 0) {
-        setWinnerId(winners[0].playerId);
+      const summary = gameState.showdownSummary;
+      if (summary) {
+        setHandResults(summary.handResults || []);
+        const winners = summary.payouts
+          .filter(payout => payout.amount > 0)
+          .map(payout => payout.playerId);
+        setWinnerIds(Array.from(new Set(winners)));
+      } else {
+        setWinnerIds([]);
+        setHandResults([]);
       }
     } else if (gameState.stage === 'idle') {
-      setWinnerId(null);
+      setWinnerIds([]);
       setHandResults([]);
     }
-  }, [gameState.stage, gameState.communityCards, legacyPlayers]);
+  }, [gameState.stage, gameState.showdownSummary]);
+
+  const displayPot = gameState.stage === 'showdown'
+    ? gameState.showdownSummary?.totalPot ?? gameState.pot ?? 0
+    : gameState.pot ?? 0;
+  const shouldShowSplitDetails =
+    (gameState.showdownSummary?.allInPlayerIds?.length || 0) > 1 &&
+    (gameState.showdownSummary?.pots?.length || 0) > 1;
 
   return (
     <div className="w-full h-screen bg-slate-900 flex items-center justify-center overflow-hidden p-2 md:p-8">
@@ -183,7 +210,7 @@ export const IntegratedPokerGame: React.FC = () => {
             <div className="bg-black/40 px-6 py-2 rounded-full border border-yellow-500/30 backdrop-blur-md z-20">
               <div className="text-yellow-400 font-bold text-lg md:text-xl flex items-center gap-2">
                 <span>Pot:</span>
-                <span>${gameState.pot || 0}</span>
+                <span>${displayPot}</span>
               </div>
             </div>
 
@@ -244,6 +271,7 @@ export const IntegratedPokerGame: React.FC = () => {
               name={player.name}
               chips={player.chips}
               cards={player.cards}
+              chipsInPot={player.chipsInPot || 0}
               isActive={player.isActive}
               isCurrentTurn={gameState.currentPlayerId === player.id && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
               isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
@@ -254,29 +282,48 @@ export const IntegratedPokerGame: React.FC = () => {
           </div>
         ))}
 
-        {winnerId !== null && (
+        {winnerIds.length > 0 && (
           <motion.div
             initial={{ scale: 0.9, opacity: 0, y: -20 }}
             animate={{ scale: 1, opacity: 1, y: 0 }}
-            className="absolute top-[28%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 bg-black/90 backdrop-blur-md text-white px-8 py-3 rounded-full border border-yellow-500/50 flex flex-row items-center gap-6 shadow-2xl"
+            className="absolute top-[28%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 bg-black/90 backdrop-blur-md text-white px-8 py-4 rounded-2xl border border-yellow-500/50 flex flex-col items-center gap-3 shadow-2xl min-w-[420px]"
           >
             <div className="flex items-center gap-3">
               <Trophy className="w-8 h-8 text-yellow-400" />
               <div className="flex flex-col">
                 <div className="text-lg font-bold text-yellow-400 leading-none whitespace-nowrap">
-                  {legacyPlayers.find(p => p.id === winnerId)?.name} Wins!
+                  {winnerIds.length > 1
+                    ? `${winnerIds.map(id => legacyPlayers.find(p => p.id === id)?.name).filter(Boolean).join(' / ')} Split Pot`
+                    : `${legacyPlayers.find(p => p.id === winnerIds[0])?.name} Wins!`}
                 </div>
                 <div className="text-xs text-yellow-200/80 font-semibold whitespace-nowrap">
-                  {handResults.find(r => r.playerId === winnerId)?.description}
+                  {gameState.showdownSummary?.reason === 'fold' ? 'All opponents folded' : 'Showdown complete'}
                 </div>
               </div>
             </div>
 
-            <div className="h-8 w-px bg-white/20" />
-
-            <div className="text-sm text-gray-400 whitespace-nowrap">
-              Pot: <span className="text-white font-bold">${gameState.pot || 0}</span>
+            <div className="text-sm text-gray-300 whitespace-nowrap">
+              Pot: <span className="text-white font-bold">${displayPot}</span>
             </div>
+
+            <div className="w-full max-w-[360px] space-y-1">
+              {(gameState.showdownSummary?.payouts || []).map(payout => (
+                <div key={payout.playerId} className="flex items-center justify-between text-xs bg-white/5 rounded-md px-3 py-1 border border-white/10">
+                  <span className="text-gray-200">{legacyPlayers.find(p => p.id === payout.playerId)?.name}</span>
+                  <span className="text-green-300 font-bold">+${payout.amount}</span>
+                </div>
+              ))}
+            </div>
+
+            {shouldShowSplitDetails && (
+              <div className="w-full max-w-[360px] space-y-1">
+                {gameState.showdownSummary?.pots.map((pot, index) => (
+                  <div key={`pot-${index}`} className="text-[11px] text-blue-200 bg-blue-500/10 border border-blue-400/20 rounded-md px-3 py-1">
+                    {index === 0 ? 'Main Pot' : `Side Pot ${index}`}: ${pot.amount}{' -> '}{pot.winnerIds.map(id => legacyPlayers.find(p => p.id === id)?.name).filter(Boolean).join(' / ') || 'No winner'}
+                  </div>
+                ))}
+              </div>
+            )}
 
             <button
               onClick={startNewHand}
@@ -306,8 +353,10 @@ export const IntegratedPokerGame: React.FC = () => {
         <div className="fixed bottom-4 md:bottom-8 z-40">
           <Controls
             onFold={handleFold}
+            onCheck={handleCheck}
             onCall={handleCall}
             onRaise={handleRaise}
+            callAmount={gameState.amountToCall || 0}
             currentBet={gameState.currentBet || 20}
             playerChips={legacyPlayers[0]?.chips || 1000}
             potSize={gameState.pot || 0}

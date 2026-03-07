@@ -1,5 +1,22 @@
 import { AIDecisionService, AIAction } from '../ai/engine/AIDecisionService';
 import { GameStateManager } from '../services/GameStateManager';
+import { Hand } from 'pokersolver';
+import { HandResult } from '../components/poker/utils';
+
+interface ShowdownPotResult {
+  amount: number;
+  eligiblePlayerIds: number[];
+  winnerIds: number[];
+}
+
+interface ShowdownSummary {
+  reason: 'fold' | 'cards';
+  totalPot: number;
+  allInPlayerIds: number[];
+  payouts: Array<{ playerId: number; amount: number }>;
+  pots: ShowdownPotResult[];
+  handResults: HandResult[];
+}
 
 interface AdapterState {
   stage: string;
@@ -19,8 +36,13 @@ interface AdapterState {
   currentBet: number;
   currentPlayerIndex: number;
   currentPlayerId: number | null;
+  amountToCall: number;
+  potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[] }>;
+  showdownSummary: ShowdownSummary | null;
   canHumanAct: boolean;
   humanValidActions: string[];
+  showdownWinnerId: number | null;
+  showdownReason: 'fold' | 'cards' | null;
 }
 
 export class SimpleGameAdapter {
@@ -30,6 +52,9 @@ export class SimpleGameAdapter {
   private readonly maxAutoActionsPerTurn = 24;
   private pendingStageTransition: ReturnType<typeof setTimeout> | null = null;
   private onUpdate: ((data: AdapterState) => void) | null = null;
+  private showdownSummary: ShowdownSummary | null = null;
+  private handCounter = 0;
+  private resolvedShowdownHandCounter = -1;
 
   constructor() {
     this.gameStateManager = new GameStateManager({
@@ -49,6 +74,9 @@ export class SimpleGameAdapter {
   startGame() {
     try {
       this.clearPendingStageTransition();
+      this.showdownSummary = null;
+      this.handCounter += 1;
+      this.resolvedShowdownHandCounter = -1;
       const result = this.gameStateManager.startGame();
       if (result) {
         this.notifyUpdate();
@@ -77,6 +105,7 @@ export class SimpleGameAdapter {
         return false;
       }
 
+      this.clearPendingStageTransition();
       this.notifyUpdate();
       this.progressAfterSuccessfulAction();
       return true;
@@ -93,7 +122,11 @@ export class SimpleGameAdapter {
     }
 
     const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
-    return !!currentPlayer && currentPlayer.id === this.humanPlayerId && currentPlayer.inGame && currentPlayer.isActive;
+    if (!currentPlayer || currentPlayer.id !== this.humanPlayerId || !currentPlayer.inGame || !currentPlayer.isActive) {
+      return false;
+    }
+
+    return this.gameStateManager.getValidActions(this.humanPlayerId).length > 0;
   }
 
   getHumanValidActions(): string[] {
@@ -105,8 +138,24 @@ export class SimpleGameAdapter {
   }
 
   getCurrentState(): AdapterState {
-    const snapshot = this.gameStateManager.getSnapshot();
+    let snapshot = this.gameStateManager.getSnapshot();
+    if (snapshot.state === 'showdown') {
+      this.resolveShowdownIfNeeded(snapshot);
+      snapshot = this.gameStateManager.getSnapshot();
+    }
+
     const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
+    const humanPlayer = snapshot.players.find(player => player.id === this.humanPlayerId);
+    const amountToCall = Math.max(0, (snapshot.currentBet || 0) - (humanPlayer?.chipsInPot || 0));
+    const activePlayers = snapshot.players.filter(player => player.inGame && player.isActive);
+    const showdownWinnerId =
+      snapshot.state === 'showdown'
+        ? this.showdownSummary?.payouts.find(payout => payout.amount > 0)?.playerId ?? (activePlayers.length === 1 ? activePlayers[0].id : null)
+        : null;
+    const showdownReason =
+      snapshot.state !== 'showdown'
+        ? null
+        : this.showdownSummary?.reason ?? (showdownWinnerId !== null ? 'fold' : 'cards');
 
     return {
       stage: this.mapStage(snapshot.state),
@@ -126,12 +175,22 @@ export class SimpleGameAdapter {
       currentBet: snapshot.currentBet,
       currentPlayerIndex: snapshot.currentPlayerIndex,
       currentPlayerId: currentPlayer?.id ?? null,
+      amountToCall,
+      potBreakdown: this.gameStateManager.getPotBreakdown(),
+      showdownSummary: this.showdownSummary,
       canHumanAct: this.isHumanTurn(),
-      humanValidActions: this.getHumanValidActions()
+      humanValidActions: this.getHumanValidActions(),
+      showdownWinnerId,
+      showdownReason
     };
   }
 
   private progressAfterSuccessfulAction() {
+    if (this.finalizeHandIfSinglePlayerRemaining()) {
+      this.notifyUpdate();
+      return;
+    }
+
     if (this.gameStateManager.isBettingRoundComplete()) {
       this.scheduleNextState();
       return;
@@ -143,9 +202,24 @@ export class SimpleGameAdapter {
   }
 
   private autoPlayFromCurrentTurn() {
+    const state = this.gameStateManager.getState();
+    if (state === 'waiting' || state === 'showdown') {
+      return;
+    }
+
+    if (this.finalizeHandIfSinglePlayerRemaining()) {
+      this.notifyUpdate();
+      return;
+    }
+
     let autoActionCount = 0;
 
     while (autoActionCount < this.maxAutoActionsPerTurn) {
+      if (this.finalizeHandIfSinglePlayerRemaining()) {
+        this.notifyUpdate();
+        return;
+      }
+
       if (this.gameStateManager.isBettingRoundComplete()) {
         this.scheduleNextState();
         return;
@@ -178,12 +252,26 @@ export class SimpleGameAdapter {
   }
 
   private scheduleNextState() {
+    if (this.finalizeHandIfSinglePlayerRemaining()) {
+      this.notifyUpdate();
+      return;
+    }
+
+    const state = this.gameStateManager.getState();
+    if (state === 'waiting' || state === 'showdown') {
+      return;
+    }
+
     if (this.pendingStageTransition !== null) {
       return;
     }
 
     this.pendingStageTransition = setTimeout(() => {
       this.pendingStageTransition = null;
+      if (this.finalizeHandIfSinglePlayerRemaining()) {
+        this.notifyUpdate();
+        return;
+      }
       this.gameStateManager.nextState();
       this.notifyUpdate();
       this.autoPlayFromCurrentTurn();
@@ -205,6 +293,10 @@ export class SimpleGameAdapter {
 
     const snapshot = this.gameStateManager.getSnapshot();
     const validActions = this.gameStateManager.getValidActions(playerId);
+    if (validActions.length === 0) {
+      return true;
+    }
+
     const botDecision = this.aiDecisionService.decideAction(snapshot, playerId, validActions);
     const success = this.executeAction(playerId, botDecision.action, botDecision.amount);
     if (success) {
@@ -245,6 +337,21 @@ export class SimpleGameAdapter {
     }
 
     return !!result?.success;
+  }
+
+  private finalizeHandIfSinglePlayerRemaining(): boolean {
+    const state = this.gameStateManager.getState();
+    if (state === 'waiting' || state === 'showdown') {
+      return false;
+    }
+
+    if (this.gameStateManager.getActiveInGamePlayers().length > 1) {
+      return false;
+    }
+
+    this.clearPendingStageTransition();
+    this.gameStateManager.forceShowdown();
+    return true;
   }
 
   private mapStage(stage: string): string {
@@ -295,7 +402,147 @@ export class SimpleGameAdapter {
   resetGame() {
     this.clearPendingStageTransition();
     this.gameStateManager.reset();
+    this.showdownSummary = null;
+    this.resolvedShowdownHandCounter = -1;
     this.seedPlayers();
     this.notifyUpdate();
+  }
+
+  private resolveShowdownIfNeeded(snapshot: ReturnType<GameStateManager['getSnapshot']>) {
+    if (snapshot.state !== 'showdown') {
+      return;
+    }
+
+    if (this.resolvedShowdownHandCounter === this.handCounter && this.showdownSummary) {
+      return;
+    }
+
+    const potBreakdown = this.gameStateManager.getPotBreakdown();
+    const totalPot = potBreakdown.reduce((sum, pot) => sum + pot.amount, 0);
+    const activePlayers = snapshot.players.filter(player => player.inGame && player.isActive);
+    const allInPlayerIds = activePlayers.filter(player => player.chips === 0).map(player => player.id);
+    const payouts = new Map<number, number>();
+    const potResults: ShowdownPotResult[] = [];
+    let handResults: HandResult[] = [];
+
+    if (activePlayers.length <= 1) {
+      const winnerId = activePlayers[0]?.id ?? null;
+      for (const pot of potBreakdown) {
+        if (winnerId !== null) {
+          potResults.push({ ...pot, winnerIds: [winnerId] });
+          payouts.set(winnerId, (payouts.get(winnerId) || 0) + pot.amount);
+        } else {
+          potResults.push({ ...pot, winnerIds: [] });
+        }
+      }
+
+      if (winnerId !== null) {
+        handResults = [{
+          playerId: winnerId,
+          handName: 'Fold Win',
+          rank: 0,
+          isWinner: true,
+          description: 'All opponents folded'
+        }];
+      }
+
+      this.commitShowdownResult('fold', totalPot, allInPlayerIds, payouts, potResults, handResults);
+      return;
+    }
+
+    const solvedHands = new Map<number, any>();
+    for (const player of activePlayers) {
+      try {
+        const cards = [...player.cards, ...snapshot.communityCards].map(this.toSolverCard);
+        // @ts-ignore pokersolver typing is loose
+        solvedHands.set(player.id, Hand.solve(cards));
+      } catch (error) {
+        console.error('Failed to solve hand for player:', player.id, error);
+      }
+    }
+
+    for (const pot of potBreakdown) {
+      const eligibleIds = pot.eligiblePlayerIds.filter(id => solvedHands.has(id));
+      if (eligibleIds.length === 0) {
+        potResults.push({ ...pot, winnerIds: [] });
+        continue;
+      }
+
+      const eligibleHands = eligibleIds.map(id => solvedHands.get(id));
+      // @ts-ignore pokersolver typing is loose
+      const winners = Hand.winners(eligibleHands);
+      const winnerIds = eligibleIds.filter(id => winners.includes(solvedHands.get(id)));
+
+      potResults.push({ ...pot, winnerIds });
+      this.splitPot(pot.amount, winnerIds, snapshot, payouts);
+    }
+
+    handResults = activePlayers.map(player => {
+      const solved = solvedHands.get(player.id);
+      return {
+        playerId: player.id,
+        handName: solved?.name || 'Unknown',
+        rank: solved?.rank || 0,
+        description: solved?.descr || 'Hand unavailable',
+        isWinner: (payouts.get(player.id) || 0) > 0
+      };
+    });
+
+    this.commitShowdownResult('cards', totalPot, allInPlayerIds, payouts, potResults, handResults);
+  }
+
+  private commitShowdownResult(
+    reason: 'fold' | 'cards',
+    totalPot: number,
+    allInPlayerIds: number[],
+    payoutsMap: Map<number, number>,
+    pots: ShowdownPotResult[],
+    handResults: HandResult[]
+  ) {
+    const payouts = Array.from(payoutsMap.entries())
+      .map(([playerId, amount]) => ({ playerId, amount }))
+      .filter(payout => payout.amount > 0);
+
+    this.gameStateManager.settlePayouts(payouts);
+    this.showdownSummary = {
+      reason,
+      totalPot,
+      allInPlayerIds,
+      payouts,
+      pots,
+      handResults
+    };
+    this.resolvedShowdownHandCounter = this.handCounter;
+  }
+
+  private splitPot(
+    amount: number,
+    winnerIds: number[],
+    snapshot: ReturnType<GameStateManager['getSnapshot']>,
+    payouts: Map<number, number>
+  ) {
+    if (amount <= 0 || winnerIds.length === 0) {
+      return;
+    }
+
+    const seatOrder = snapshot.players.map(player => player.id);
+    const orderedWinnerIds = [...winnerIds].sort((a, b) => seatOrder.indexOf(a) - seatOrder.indexOf(b));
+    const share = Math.floor(amount / orderedWinnerIds.length);
+    let remainder = amount - share * orderedWinnerIds.length;
+
+    for (const winnerId of orderedWinnerIds) {
+      let payout = share;
+      if (remainder > 0) {
+        payout += 1;
+        remainder -= 1;
+      }
+      payouts.set(winnerId, (payouts.get(winnerId) || 0) + payout);
+    }
+  }
+
+  private toSolverCard(card: { rank: string; suit: string }) {
+    const suit = card.suit.charAt(0);
+    const rank = card.rank === '10' ? 'T' : card.rank;
+    return `${rank}${suit}`;
   }
 }
