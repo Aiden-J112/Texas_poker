@@ -1,8 +1,8 @@
 // equity_calculator.ts
 // 完整 Monte Carlo 胜率计算器（支持多对手 + 无重复牌）
 
-import { Card } from '../game/game_state';
-import { HandEvaluator } from './hand_evaluator';
+import { AICard } from '../engine/aiTypes';
+import { HandEvaluator } from './handEvaluator';
 
 export interface EquityResult {
   winRate: number;
@@ -31,8 +31,8 @@ export class EquityCalculator {
   // 主接口
   // =========================
   calculateEquity(
-    holeCards: Card[],
-    communityCards: Card[],
+    holeCards: AICard[],
+    communityCards: AICard[],
     opponents: number = 1
   ): EquityResult {
 
@@ -46,7 +46,7 @@ export class EquityCalculator {
       const deck = this.buildDeckExcluding(knownCards);
 
       // 发对手牌
-      const opponentHands: Card[][] = [];
+      const opponentHands: AICard[][] = [];
       for (let o = 0; o < opponents; o++) {
         opponentHands.push(this.drawRandomCards(deck, 2));
       }
@@ -112,8 +112,8 @@ export class EquityCalculator {
   // =========================
   // 构建牌堆（移除已知牌）
   // =========================
-  private buildDeckExcluding(excluded: Card[]): Card[] {
-    const deck: Card[] = [];
+  private buildDeckExcluding(excluded: AICard[]): AICard[] {
+    const deck: AICard[] = [];
 
     for (const suit of this.suits) {
       for (const rank of this.ranks) {
@@ -131,8 +131,8 @@ export class EquityCalculator {
   // =========================
   // 抽随机牌（不会重复）
   // =========================
-  private drawRandomCards(deck: Card[], count: number): Card[] {
-    const drawn: Card[] = [];
+  private drawRandomCards(deck: AICard[], count: number): AICard[] {
+    const drawn: AICard[] = [];
 
     for (let i = 0; i < count; i++) {
       const index = Math.floor(Math.random() * deck.length);
@@ -146,7 +146,7 @@ export class EquityCalculator {
   // =========================
   // 工具函数
   // =========================
-  private containsCard(cards: Card[], target: Card): boolean {
+  private containsCard(cards: AICard[], target: AICard): boolean {
     return cards.some(
       c => c.suit === target.suit && c.rank === target.rank
     );

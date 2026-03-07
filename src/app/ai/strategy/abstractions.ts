@@ -1,7 +1,7 @@
 // abstractions.ts
 
-import { PlayerState, GameState, Card } from '../game/game_state';
-import { EquityCalculator } from '../hand_evaluation/equity_calculator';
+import { AIPlayerState, AIGameState, AICard } from '../engine/aiTypes';
+import { EquityCalculator } from '../evaluation/equityCalculator';
 
 export type BoardTexture = 'dry' | 'semiWet' | 'wet';
 
@@ -17,8 +17,8 @@ export interface AbstractState {
 }
 
 export function buildAbstractState(
-  player: PlayerState,
-  gameState: GameState,
+  player: AIPlayerState,
+  gameState: AIGameState,
   callAmount: number,
   equityCalculator: EquityCalculator
 ): AbstractState {
@@ -60,7 +60,7 @@ export function buildAbstractState(
 // Board 分析逻辑
 // =====================================
 
-function analyzeBoard(cards: Card[]) {
+function analyzeBoard(cards: AICard[]) {
 
   if (cards.length < 3) {
     return {

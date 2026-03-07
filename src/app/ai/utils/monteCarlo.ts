@@ -1,7 +1,7 @@
 // Monte Carlo模拟函数
 // 进行Monte Carlo模拟的函数，用于估算手牌的胜率
-import { Card } from '../game/game_state';
-import { HandEvaluator } from '../hand_evaluation/hand_evaluator';
+import { AICard } from '../engine/aiTypes';
+import { HandEvaluator } from '../evaluation/handEvaluator';
 
 export interface MonteCarloResult {
   winRate: number; // 胜率
@@ -19,7 +19,7 @@ export class MonteCarloSimulator {
   }
 
   // 模拟手牌胜率
-  simulate(holeCards: Card[], communityCards: Card[], opponents: number = 1, simulations: number = 1000): MonteCarloResult {
+  simulate(holeCards: AICard[], communityCards: AICard[], opponents: number = 1, simulations: number = 1000): MonteCarloResult {
     let wins = 0;
     let ties = 0;
     let losses = 0;
@@ -76,8 +76,8 @@ export class MonteCarloSimulator {
   }
 
   // 模拟对手手牌
-  private simulateOpponentHoleCards(holeCards: Card[], communityCards: Card[], opponents: number): Card[][] {
-    const opponentHoleCards: Card[][] = [];
+  private simulateOpponentHoleCards(holeCards: AICard[], communityCards: AICard[], opponents: number): AICard[][] {
+    const opponentHoleCards: AICard[][] = [];
 
     // 为每个对手生成两张随机牌
     for (let i = 0; i < opponents; i++) {
@@ -91,10 +91,10 @@ export class MonteCarloSimulator {
   }
 
   // 模拟剩余的公共牌
-  private simulateCommunityCards(communityCards: Card[]): Card[] {
+  private simulateCommunityCards(communityCards: AICard[]): AICard[] {
     // 简化版：返回当前公共牌加上一些随机牌
     // 实际应用中应该考虑牌池中的剩余牌
-    const additionalCards: Card[] = [];
+    const additionalCards: AICard[] = [];
     
     // 根据当前公共牌数量，模拟剩余的牌
     const currentCount = communityCards.length;
@@ -111,7 +111,7 @@ export class MonteCarloSimulator {
   }
 
   // 并行模拟（提高性能）
-  async parallelSimulate(holeCards: Card[], communityCards: Card[], opponents: number = 1, simulations: number = 1000, threads: number = 4): Promise<MonteCarloResult> {
+  async parallelSimulate(holeCards: AICard[], communityCards: AICard[], opponents: number = 1, simulations: number = 1000, threads: number = 4): Promise<MonteCarloResult> {
     // 简化版：使用单线程模拟
     // 实际应用中应该使用Web Workers或其他并行处理方式
     return this.simulate(holeCards, communityCards, opponents, simulations);
@@ -119,7 +119,7 @@ export class MonteCarloSimulator {
 }
 
 // 便捷函数：快速模拟手牌胜率
-export function quickSimulate(holeCards: Card[], communityCards: Card[], simulations: number = 100): MonteCarloResult {
+export function quickSimulate(holeCards: AICard[], communityCards: AICard[], simulations: number = 100): MonteCarloResult {
   const simulator = new MonteCarloSimulator();
   return simulator.simulate(holeCards, communityCards, 1, simulations);
 }

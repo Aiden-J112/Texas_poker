@@ -15,6 +15,8 @@ import {
 export class GameStateManager {
   private state: GameStage = 'waiting';
   private players: PlayerState[] = [];
+  private communityCards: Array<{ suit: string; rank: string; id?: string }> = [];
+  private deck: Array<{ suit: string; rank: string; id: string }> = [];
   private currentPlayerIndex: number = 0;
   private pot: number = 0;
   private currentBet: number = 0;
@@ -42,6 +44,8 @@ export class GameStateManager {
   public reset(): void {
     this.state = 'waiting';
     this.players = [];
+    this.communityCards = [];
+    this.deck = [];
     this.currentPlayerIndex = 0;
     this.pot = 0;
     this.currentBet = 0;
@@ -116,6 +120,7 @@ export class GameStateManager {
       chipsInPot: 0,
       isActive: false,
       hasActed: false,
+      isAI: player.isAI ?? false,
       chips: player.chips || this.config.startingChips
     };
 
@@ -149,6 +154,8 @@ export class GameStateManager {
     this.round = 1;
     this.pot = 0;
     this.currentBet = this.blinds.big;
+    this.communityCards = [];
+    this.deck = this.createShuffledDeck();
     
     // 重置玩家状态
     for (const player of this.players) {
@@ -183,7 +190,7 @@ export class GameStateManager {
       this.pot += bigBlindAmount;
 
       // 从大盲注玩家的下一位开始下注
-      this.currentPlayerIndex = (bigBlindIndex + 1) % this.players.length;
+      this.currentPlayerIndex = this.findNextActivePlayerIndex((bigBlindIndex + 1) % this.players.length);
     }
 
     return true;
@@ -208,13 +215,24 @@ export class GameStateManager {
   }
 
   private dealHoleCards(): void {
-    const deck = this.createShuffledDeck();
     for (const player of this.players) {
-      if (deck.length >= 2) {
-        player.cards = [deck.pop()!, deck.pop()!];
+      if (this.deck.length >= 2) {
+        player.cards = [this.deck.pop()!, this.deck.pop()!];
       } else {
         player.cards = [];
       }
+    }
+  }
+
+  private dealCommunityCards(count: number): void {
+    if (count <= 0 || this.deck.length === 0) return;
+
+    // Texas Hold'em burn card rule before each community card reveal street.
+    this.deck.pop();
+    for (let i = 0; i < count; i++) {
+      const card = this.deck.pop();
+      if (!card) break;
+      this.communityCards.push(card);
     }
   }
 
@@ -237,14 +255,37 @@ export class GameStateManager {
    * 进入下一游戏阶段
    */
   public nextState(): void {
-    const states: GameStage[] = ['betting', 'flop', 'turn', 'river', 'showdown'];
-    const currentIndex = states.indexOf(this.state);
-    
-    if (currentIndex < states.length - 1) {
-      this.state = states[currentIndex + 1];
+    if (this.state === 'betting') {
+      this.state = 'flop';
       this.round++;
+      this.dealCommunityCards(3);
       this.resetBettingRound();
-    } else {
+      return;
+    }
+
+    if (this.state === 'flop') {
+      this.state = 'turn';
+      this.round++;
+      this.dealCommunityCards(1);
+      this.resetBettingRound();
+      return;
+    }
+
+    if (this.state === 'turn') {
+      this.state = 'river';
+      this.round++;
+      this.dealCommunityCards(1);
+      this.resetBettingRound();
+      return;
+    }
+
+    if (this.state === 'river') {
+      this.state = 'showdown';
+      this.round++;
+      return;
+    }
+
+    if (this.state === 'showdown') {
       this.state = 'waiting';
     }
   }
@@ -258,7 +299,31 @@ export class GameStateManager {
       player.chipsInPot = 0;
       player.hasActed = false;
     }
-    this.currentPlayerIndex = 0;
+
+    const dealerIndex = this.players.findIndex(p => p.isDealer);
+    if (dealerIndex >= 0) {
+      const firstToActIndex = (dealerIndex + 1) % this.players.length;
+      this.currentPlayerIndex = this.findNextActivePlayerIndex(firstToActIndex);
+    } else {
+      this.currentPlayerIndex = this.findNextActivePlayerIndex(0);
+    }
+  }
+
+  private findNextActivePlayerIndex(startIndex: number): number {
+    if (this.players.length === 0) return 0;
+
+    let attempts = 0;
+    let index = ((startIndex % this.players.length) + this.players.length) % this.players.length;
+    while (attempts < this.players.length) {
+      const player = this.players[index];
+      if (player.inGame && player.isActive) {
+        return index;
+      }
+      index = (index + 1) % this.players.length;
+      attempts++;
+    }
+
+    return startIndex % this.players.length;
   }
 
   /**
@@ -471,6 +536,7 @@ export class GameStateManager {
     return {
       state: this.state,
       players: this.players.map(p => ({ ...p })),
+      communityCards: this.communityCards.map(c => ({ ...c })),
       pot: this.pot,
       currentBet: this.currentBet,
       currentPlayerIndex: this.currentPlayerIndex,
@@ -515,6 +581,7 @@ export class GameStateManager {
   public getPot(): number { return this.pot; }
   public getCurrentBet(): number { return this.currentBet; }
   public getCurrentPlayerIndex(): number { return this.currentPlayerIndex; }
+  public getCommunityCards(): Array<{ suit: string; rank: string; id?: string }> { return [...this.communityCards]; }
   public getBlinds(): BlindStructure { return { ...this.blinds }; }
   public getRound(): number { return this.round; }
 }

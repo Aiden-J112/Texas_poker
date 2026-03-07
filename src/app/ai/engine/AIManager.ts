@@ -1,14 +1,14 @@
 // AI管理器
 // 整合所有AI模块，作为AI的核心入口
-import { PlayerState, GameState } from './game/game_state';
-import { StrategyEngine } from './game/strategy_engine';
-import { ActionSampler } from './game/action_sampler';
-import { AIConfig, defaultConfig } from './config';
-import { HandEvaluator } from './hand_evaluation/hand_evaluator';
-import { EquityCalculator } from './hand_evaluation/equity_calculator';
-import { BoardAnalyzer } from './board_analysis/board_analyzer';
-import { MonteCarloSimulator } from './utils/monte_carlo';
-import { AIStyleProfile } from './strategy/style_profile';
+import { AIPlayerState, AIGameState } from './aiTypes';
+import { StrategyEngine } from './strategyEngine';
+import { ActionSampler } from './actionSampler';
+import { AIConfig, defaultConfig } from '../config/aiConfig';
+import { HandEvaluator } from '../evaluation/handEvaluator';
+import { EquityCalculator } from '../evaluation/equityCalculator';
+import { BoardAnalyzer } from '../board/boardAnalyzer';
+import { MonteCarloSimulator } from '../utils/monteCarlo';
+import { AIStyleProfile } from '../strategy/styleProfile';
 
 export interface AIDecision {
   action: string; // 动作类型: 'fold', 'check', 'call', 'bet', 'raise'
@@ -47,7 +47,7 @@ export class AIManager {
   }
 
   // 为AI玩家选择动作
-  chooseAction(player: PlayerState, gameState: GameState): AIDecision {
+  chooseAction(player: AIPlayerState, gameState: AIGameState): AIDecision {
     // 分析牌面
     const boardAnalysis = this.boardAnalyzer.analyzeBoard(gameState.communityCards);
     
@@ -77,7 +77,7 @@ export class AIManager {
   }
 
   // 获取有效动作
-  private getValidActions(player: PlayerState, gameState: GameState): string[] {
+  private getValidActions(player: AIPlayerState, gameState: AIGameState): string[] {
     const actions: string[] = [];
     const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
 

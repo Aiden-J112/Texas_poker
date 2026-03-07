@@ -11,6 +11,7 @@ export interface PlayerState {
   chipsInPot: number;
   isActive: boolean;
   hasActed: boolean;
+  isAI?: boolean;
   position?: string; // 玩家座位位置
   isDealer?: boolean; // 是否为庄家
 }
@@ -23,6 +24,7 @@ export interface BlindStructure {
 export interface GameStateSnapshot {
   state: GameStage;
   players: PlayerState[];
+  communityCards: Card[];
   pot: number;
   currentBet: number;
   currentPlayerIndex: number;

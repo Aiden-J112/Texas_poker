@@ -1,11 +1,11 @@
 // strategy_engine.ts
 
-import { PlayerState, GameState } from '../game/game_state';
-import { EquityCalculator } from '../hand_evaluation/equity_calculator';
-import { ActionDecision } from '../game/action_sampler';
+import { AIPlayerState, AIGameState } from './aiTypes';
+import { EquityCalculator } from '../evaluation/equityCalculator';
+import { ActionDecision } from './actionSampler';
 import { AbstractState, buildAbstractState } from '../strategy/abstractions';
 import { getHandCategory } from '../strategy/buckets';
-import { AIStyleProfile } from '../strategy/style_profile';
+import { AIStyleProfile } from '../strategy/styleProfile';
 
 
 export class StrategyEngine {
@@ -17,7 +17,7 @@ export class StrategyEngine {
     this.style = style;
   }
 
-  generateDecision(player: PlayerState, gameState: GameState): ActionDecision {
+  generateDecision(player: AIPlayerState, gameState: AIGameState): ActionDecision {
     const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
     const validActions = this.getValidActions(player, gameState);
 
@@ -36,7 +36,7 @@ export class StrategyEngine {
     return this.sampleAction(strategy, callAmount, gameState);
   }
 
-  private getValidActions(player: PlayerState, gameState: GameState): string[] {
+  private getValidActions(player: AIPlayerState, gameState: AIGameState): string[] {
     const actions: string[] = [];
     const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
 
@@ -120,7 +120,7 @@ export class StrategyEngine {
   private sampleAction(
     distribution: Record<string, number>,
     callAmount: number,
-    gameState: GameState
+    gameState: AIGameState
   ): ActionDecision {
     const action = this.weightedRandom(distribution);
 
