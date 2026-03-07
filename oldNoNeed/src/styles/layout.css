@@ -1,0 +1,132 @@
+.game-container {
+  width: 100vw;
+  height: 100vh;
+  display: grid;
+  grid-template-areas:
+    "top top top"
+    "left center right"
+    "bottom bottom bottom";
+  grid-template-rows: 1fr 3fr 1fr;
+  grid-template-columns: 1fr 2fr 1fr;
+  gap: 10px;
+  padding: 10px;
+}
+
+.top-section {
+  grid-area: top;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 20px;
+}
+
+.left-section {
+  grid-area: left;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.center-section {
+  grid-area: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.right-section {
+  grid-area: right;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.bottom-section {
+  grid-area: bottom;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.community-cards {
+  margin: 20px 0;
+}
+
+.player-cards {
+  margin: 20px 0;
+}
+
+.action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin: 10px 0;
+}
+
+.player-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.player-item {
+  padding: 10px;
+  background-color: rgba(0, 0, 0, 0.5);
+  border-radius: 4px;
+  min-width: 200px;
+}
+
+.player-item.active {
+  border: 2px solid #4CAF50;
+}
+
+.player-item.folded {
+  opacity: 0.5;
+}
+
+.bet-input {
+  margin: 10px 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bet-input input {
+  padding: 8px;
+  border: none;
+  border-radius: 4px;
+  width: 100px;
+}
+
+@media (max-width: 1200px) {
+  .game-container {
+    grid-template-areas:
+      "top"
+      "center"
+      "bottom";
+    grid-template-rows: auto 1fr auto;
+    grid-template-columns: 1fr;
+  }
+  
+  .left-section,
+  .right-section {
+    display: none;
+  }
+}
+
+@media (max-width: 768px) {
+  .action-buttons {
+    flex-direction: column;
+    align-items: center;
+  }
+  
+  .action-buttons button {
+    width: 150px;
+  }
+}

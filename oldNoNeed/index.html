@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>德州扑克</title>
+    <!-- 引入CSS -->
+    <link rel="stylesheet" href="./src/styles/base.css">
+    <link rel="stylesheet" href="./src/styles/layout.css">
+    <!-- 网站图标 -->
+    <link rel="icon" href="./public/favicon.ico">
+</head>
+<body>
+    <div id="app" class="game-container">
+        <div class="top-section">
+            <div class="game-status">
+                <h2>德州扑克</h2>
+            </div>
+            <div class="pot-info" id="potInfo">
+                Pot: $0
+            </div>
+        </div>
+        
+        <div class="left-section">
+            <div class="player-list" id="playerList">
+                <!-- 玩家列表将通过JavaScript填充 -->
+            </div>
+        </div>
+        
+        <div class="center-section">
+            <canvas id="gameCanvas" width="800" height="600"></canvas>
+            <div class="community-cards" id="communityCards">
+                <!-- 公共牌将通过Canvas绘制 -->
+            </div>
+        </div>
+        
+        <div class="right-section">
+            <div class="player-info" id="currentPlayerInfo">
+                <!-- 当前玩家信息将通过JavaScript填充 -->
+            </div>
+        </div>
+        
+        <div class="bottom-section">
+            <div class="action-buttons">
+                <button id="foldBtn">弃牌</button>
+                <button id="checkBtn">过牌</button>
+                <button id="callBtn">跟注</button>
+                <div class="bet-input">
+                    <input type="number" id="betAmount" placeholder="下注金额" min="10">
+                    <button id="betBtn">下注</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <!-- 引入主JS文件 -->
+    <script type="module" src="./src/main.js"></script>
+</body>
+</html>

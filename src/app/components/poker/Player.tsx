@@ -1,0 +1,102 @@
+import React from 'react';
+import { Card } from './Card';
+import { Card as CardType } from './utils';
+import { User, Coins, Star } from 'lucide-react';
+import { motion } from 'motion/react';
+import { clsx } from 'clsx';
+
+interface PlayerProps {
+  name: string;
+  chips: number;
+  cards: CardType[];
+  isCurrentTurn?: boolean;
+  isMe?: boolean;
+  isActive?: boolean;
+  isWinner?: boolean;
+  handDescription?: string;
+  isDealer?: boolean; // 新增：庄家标记
+  gameStage?: string; // 新增：游戏阶段
+}
+
+export const Player: React.FC<PlayerProps> = ({ 
+  name, 
+  chips, 
+  cards, 
+  isCurrentTurn, 
+  isMe = false,
+  isActive = true,
+  isWinner,
+  handDescription,
+  isDealer = false,
+  gameStage
+}) => {
+  return (
+    <div className={clsx("flex flex-col items-center gap-2 transition-all duration-300", !isActive && "opacity-50 grayscale")}>
+      
+      {/* Cards */}
+      <div className="flex -space-x-4 mb-2">
+        {cards.map((card, index) => (
+          <motion.div
+            key={`${card.id}-${index}`} // 使用卡片ID确保唯一性
+            initial={{ y: -20, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            transition={{ delay: index * 0.1 }}
+          >
+            <Card card={card} hidden={!isMe && !isWinner} />
+          </motion.div>
+        ))}
+        {cards.length === 0 && (
+           <>
+            <div className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20" />
+            <div className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 -ml-4" />
+           </>
+        )}
+      </div>
+
+      {/* Avatar & Info */}
+      <div className={clsx(
+        "relative flex items-center gap-2 px-4 py-2 rounded-full border-2 bg-slate-900/80 backdrop-blur-sm shadow-xl min-w-[140px]",
+        isCurrentTurn ? "border-yellow-400 shadow-[0_0_15px_rgba(250,204,21,0.5)]" : "border-slate-700",
+        isWinner ? "border-green-500 shadow-[0_0_20px_rgba(34,197,94,0.6)]" : ""
+      )}>
+        {/* 庄家按钮 */}
+        {isDealer && (
+          <motion.div
+            initial={{ scale: 0, rotate: -180 }}
+            animate={{ scale: 1, rotate: 0 }}
+            className="absolute -top-2 -right-2 w-6 h-6 bg-yellow-400 rounded-full flex items-center justify-center shadow-lg border-2 border-yellow-600"
+          >
+            <Star className="w-3 h-3 text-yellow-800 fill-current" />
+          </motion.div>
+        )}
+        
+        <div className="w-8 h-8 rounded-full bg-slate-700 flex items-center justify-center overflow-hidden border border-slate-600 shrink-0">
+            <User className="text-slate-400 w-5 h-5" />
+        </div>
+        <div className="flex flex-col overflow-hidden">
+            <span className="text-white text-xs font-bold leading-none truncate">{name}</span>
+            <div className="flex items-center gap-1 text-yellow-400 text-xs">
+                <Coins className="w-3 h-3 shrink-0" />
+                <span>${chips}</span>
+            </div>
+        </div>
+      </div>
+
+      {/* Hand Result Description */}
+      {handDescription && (
+        <motion.div 
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className={clsx(
+                "px-3 py-1 rounded-md text-xs font-bold shadow-lg border",
+                isWinner 
+                    ? "bg-yellow-500 text-black border-yellow-300" 
+                    : "bg-slate-800 text-slate-300 border-slate-600"
+            )}
+        >
+            {handDescription}
+        </motion.div>
+      )}
+    </div>
+  );
+};

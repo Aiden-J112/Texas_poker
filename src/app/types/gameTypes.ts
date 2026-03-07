@@ -1,0 +1,68 @@
+// 游戏状态相关类型定义
+
+export type GameStage = 'waiting' | 'betting' | 'flop' | 'turn' | 'river' | 'showdown';
+
+export interface PlayerState {
+  id: number;
+  name: string;
+  chips: number;
+  cards: Card[];
+  inGame: boolean;
+  chipsInPot: number;
+  isActive: boolean;
+  hasActed: boolean;
+  position?: string; // 玩家座位位置
+  isDealer?: boolean; // 是否为庄家
+}
+
+export interface BlindStructure {
+  small: number;
+  big: number;
+}
+
+export interface GameStateSnapshot {
+  state: GameStage;
+  players: PlayerState[];
+  pot: number;
+  currentBet: number;
+  currentPlayerIndex: number;
+  blinds: BlindStructure;
+  round: number;
+}
+
+export interface Card {
+  suit: string;
+  rank: string;
+  id?: string;
+}
+
+export interface BettingActionResult {
+  success: boolean;
+  message?: string;
+  newState?: GameStateSnapshot;
+}
+
+export interface HandEvaluation {
+  rank: number;  // 0-9 牌型等级
+  name: string;  // 牌型名称
+  kicker?: number[]; // 踢脚牌
+  cards?: Card[]; // 构成牌型的牌
+}
+
+// 下注操作类型
+export type BettingAction = 'fold' | 'check' | 'call' | 'bet' | 'raise';
+
+// 玩家动作接口
+export interface PlayerAction {
+  playerId: number;
+  action: BettingAction;
+  amount?: number;
+}
+
+// 游戏配置接口
+export interface GameConfig {
+  minBet: number;
+  blinds: BlindStructure;
+  maxPlayers: number;
+  startingChips: number;
+}
