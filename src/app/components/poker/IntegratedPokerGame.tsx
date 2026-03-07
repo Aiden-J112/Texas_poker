@@ -69,6 +69,10 @@ export const IntegratedPokerGame: React.FC = () => {
   const [handResults, setHandResults] = useState<HandResult[]>([]);
   const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
   const [pot, setPot] = useState<number>(0);
+  const isMyTurn =
+    gameState.stage !== 'idle' &&
+    gameState.stage !== 'showdown' &&
+    gameState.players[gameState.currentPlayerIndex]?.id === 0;
 
   // 设置适配器更新回调
   useEffect(() => {
@@ -156,18 +160,21 @@ export const IntegratedPokerGame: React.FC = () => {
   }, [gameAdapter]);
 
   const handleFold = useCallback(() => {
+    if (!isMyTurn) return;
     console.log('Player folding...');
     const success = gameAdapter.playerAction('fold');
     console.log('Fold result:', success);
-  }, [gameAdapter]);
+  }, [gameAdapter, isMyTurn]);
 
   const handleCheck = useCallback(() => {
+    if (!isMyTurn) return;
     console.log('Player checking...');
     const success = gameAdapter.playerAction('check');
     console.log('Check result:', success);
-  }, [gameAdapter]);
+  }, [gameAdapter, isMyTurn]);
 
   const handleCall = useCallback(() => {
+    if (!isMyTurn) return;
     console.log('Player calling...');
     const success = gameAdapter.playerAction('call');
     console.log('Call result:', success);
@@ -175,9 +182,10 @@ export const IntegratedPokerGame: React.FC = () => {
     if (success) {
       addToPot(gameState.currentBet, 'bottom');
     }
-  }, [gameAdapter, gameState.currentBet]);
+  }, [addToPot, gameAdapter, gameState.currentBet, isMyTurn]);
 
   const handleRaise = useCallback((amount: number) => {
+    if (!isMyTurn) return;
     console.log('Player raising:', amount);
     const success = gameAdapter.playerAction('raise', amount);
     console.log('Raise result:', success);
@@ -185,7 +193,7 @@ export const IntegratedPokerGame: React.FC = () => {
     if (success) {
       addToPot(amount, 'bottom');
     }
-  }, [gameAdapter]);
+  }, [addToPot, gameAdapter, isMyTurn]);
 
   // 阶段转换处理
   useEffect(() => {
@@ -313,7 +321,7 @@ export const IntegratedPokerGame: React.FC = () => {
                     chips={player.chips}
                     cards={player.cards}
                     isActive={player.isActive}
-                    isCurrentTurn={player.id === 0 && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
+                    isCurrentTurn={player.id === gameState.players[gameState.currentPlayerIndex]?.id && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
                     isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
                     handDescription={handResults.find(r => r.playerId === player.id)?.handName}
                     isMe={player.position === 'bottom'}
@@ -382,6 +390,7 @@ export const IntegratedPokerGame: React.FC = () => {
                 currentBet={gameState.currentBet || 20}
                 playerChips={legacyPlayers[0]?.chips || 1000}
                 potSize={gameState.pot || 0}
+                disabled={!isMyTurn}
               />
           </div>
       )}
