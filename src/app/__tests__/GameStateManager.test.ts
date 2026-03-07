@@ -285,6 +285,31 @@ describe('GameStateManager', () => {
       
       expect(result).toBe(false);
     });
+
+    test('存在全下玩家时，若只剩一名可行动玩家应直接完成回合', () => {
+      const players = gameState.getPlayers();
+      players[0].chips = 0;
+      players[0].chipsInPot = 100;
+      players[0].hasActed = true;
+      players[0].inGame = true;
+      players[0].isActive = true;
+
+      players[1].chips = 300;
+      players[1].chipsInPot = 100;
+      players[1].hasActed = true;
+      players[1].inGame = true;
+      players[1].isActive = true;
+
+      players[2].inGame = false;
+      players[2].isActive = false;
+      players[2].hasActed = true;
+
+      gameState['currentBet'] = 100;
+
+      const result = gameState.isBettingRoundComplete();
+
+      expect(result).toBe(true);
+    });
   });
 
   describe('边界条件', () => {
@@ -321,6 +346,20 @@ describe('GameStateManager', () => {
       const result = gameState.fold(999); // 不存在的玩家
       
       expect(result.success).toBe(false);
+    });
+
+    test('全下玩家不应再有可行动作', () => {
+      gameState.addPlayer({ id: 1, name: 'Player1', chips: 10 });
+      gameState.addPlayer({ id: 2, name: 'Player2', chips: 1000 });
+      gameState.startGame();
+
+      gameState.call(1); // 玩家1补齐并可能进入全下
+      gameState.placeBet(2, 500); // 抬高下注，制造玩家1无法再跟注的局面
+      const player1 = gameState.getPlayers().find(p => p.id === 1)!;
+      player1.chips = 0;
+
+      const validActions = gameState.getValidActions(1);
+      expect(validActions.length).toBe(0);
     });
   });
 

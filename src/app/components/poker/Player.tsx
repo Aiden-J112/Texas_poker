@@ -9,6 +9,7 @@ interface PlayerProps {
   name: string;
   chips: number;
   cards: CardType[];
+  chipsInPot?: number;
   isCurrentTurn?: boolean;
   isMe?: boolean;
   isActive?: boolean;
@@ -22,6 +23,7 @@ export const Player: React.FC<PlayerProps> = ({
   name, 
   chips, 
   cards, 
+  chipsInPot = 0,
   isCurrentTurn, 
   isMe = false,
   isActive = true,
@@ -80,6 +82,10 @@ export const Player: React.FC<PlayerProps> = ({
                 <span>${chips}</span>
             </div>
         </div>
+      </div>
+
+      <div className="px-3 py-1 rounded-full border border-blue-400/40 bg-blue-500/15 text-[11px] font-semibold text-blue-200">
+        Bet: ${chipsInPot}
       </div>
 
       {/* Hand Result Description */}

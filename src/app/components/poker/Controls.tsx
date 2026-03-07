@@ -5,8 +5,10 @@ import * as Slider from '@radix-ui/react-slider';
 
 interface ControlsProps {
   onFold: () => void;
+  onCheck: () => void;
   onCall: () => void;
   onRaise: (amount: number) => void;
+  callAmount: number;
   currentBet: number;
   playerChips: number;
   potSize: number;
@@ -15,8 +17,10 @@ interface ControlsProps {
 
 export const Controls: React.FC<ControlsProps> = ({ 
   onFold, 
+  onCheck,
   onCall, 
   onRaise, 
+  callAmount,
   currentBet, 
   playerChips,
   potSize,
@@ -48,6 +52,8 @@ export const Controls: React.FC<ControlsProps> = ({
       setRaiseAmount(playerChips);
   };
 
+  const isCheckAction = callAmount <= 0;
+
   return (
     <div className={clsx(
       "absolute bottom-4 right-4 md:right-8 flex items-center gap-2 md:gap-4 p-3 md:p-4 bg-slate-900/90 backdrop-blur rounded-xl border border-slate-700 shadow-2xl transition-opacity",
@@ -60,10 +66,10 @@ export const Controls: React.FC<ControlsProps> = ({
         Fold
       </button>
       <button 
-        onClick={onCall}
+        onClick={isCheckAction ? onCheck : onCall}
         className="px-4 md:px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-lg active:scale-95 transition-all text-sm md:text-base"
       >
-        Call
+        {isCheckAction ? 'Check' : `Call ${callAmount}`}
       </button>
       
       {/* Divider */}

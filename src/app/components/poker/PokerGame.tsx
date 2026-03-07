@@ -173,6 +173,12 @@ export const PokerGame: React.FC = () => {
     }
   };
 
+  const handleCheck = () => {
+    if (gameStage !== 'showdown') {
+      setTimeout(nextStage, 1000);
+    }
+  };
+
   const handleRaise = (amount: number) => {
     addToPot(amount, 'bottom');
     if (gameStage !== 'showdown') {
@@ -269,6 +275,7 @@ export const PokerGame: React.FC = () => {
                     name={player.name}
                     chips={player.chips}
                     cards={player.cards}
+                    chipsInPot={0}
                     isActive={player.isActive}
                     isCurrentTurn={player.id === 0 && gameStage !== 'showdown' && gameStage !== 'idle'}
                     isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
@@ -336,8 +343,10 @@ export const PokerGame: React.FC = () => {
           <div className="fixed bottom-4 md:bottom-8 z-40">
               <Controls 
                 onFold={handleFold}
+                onCheck={handleCheck}
                 onCall={handleCall}
                 onRaise={handleRaise}
+                callAmount={20}
                 currentBet={20}
                 playerChips={players[0].chips}
                 potSize={pot}
