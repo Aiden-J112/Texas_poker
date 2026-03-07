@@ -1,4 +1,4 @@
-﻿import { AIDecisionService, AIAction } from '../ai/engine/AIDecisionService';
+import { AIDecisionService, AIAction } from '../ai/engine/AIDecisionService';
 import { GameStateManager } from '../services/GameStateManager';
 
 interface AdapterState {
@@ -23,11 +23,12 @@ interface AdapterState {
   humanValidActions: string[];
 }
 
-// 简化版适配器
 export class SimpleGameAdapter {
   private readonly gameStateManager: GameStateManager;
   private readonly aiDecisionService: AIDecisionService;
   private readonly humanPlayerId = 0;
+  private readonly maxAutoActionsPerTurn = 24;
+  private pendingStageTransition: ReturnType<typeof setTimeout> | null = null;
   private onUpdate: ((data: AdapterState) => void) | null = null;
 
   constructor() {
@@ -41,18 +42,17 @@ export class SimpleGameAdapter {
     this.seedPlayers();
   }
 
-  // 设置更新回调
   setOnUpdate(callback: (data: AdapterState) => void) {
     this.onUpdate = callback;
   }
 
-  // 开始游戏
   startGame() {
     try {
+      this.clearPendingStageTransition();
       const result = this.gameStateManager.startGame();
       if (result) {
         this.notifyUpdate();
-        this.runBotTurns();
+        this.autoPlayFromCurrentTurn();
       }
       return result;
     } catch (error) {
@@ -61,7 +61,6 @@ export class SimpleGameAdapter {
     }
   }
 
-  // 人类玩家行动
   playerAction(action: 'fold' | 'check' | 'call' | 'raise', amount: number = 0) {
     try {
       if (!this.isHumanTurn()) {
@@ -78,8 +77,8 @@ export class SimpleGameAdapter {
         return false;
       }
 
-      this.advanceAfterSuccessfulAction();
-      this.runBotTurns();
+      this.notifyUpdate();
+      this.progressAfterSuccessfulAction();
       return true;
     } catch (error) {
       console.error('Player action failed:', error);
@@ -105,7 +104,6 @@ export class SimpleGameAdapter {
     return this.gameStateManager.getValidActions(this.humanPlayerId);
   }
 
-  // 获取当前状态
   getCurrentState(): AdapterState {
     const snapshot = this.gameStateManager.getSnapshot();
     const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
@@ -133,74 +131,100 @@ export class SimpleGameAdapter {
     };
   }
 
-  // 映射游戏阶段
-  private mapStage(stage: string): string {
-    const mapping: Record<string, string> = {
-      waiting: 'idle',
-      betting: 'pre-flop',
-      flop: 'flop',
-      turn: 'turn',
-      river: 'river',
-      showdown: 'showdown'
-    };
-    return mapping[stage] || 'idle';
-  }
-
-  // 通知更新
-  private notifyUpdate() {
-    if (this.onUpdate) {
-      this.onUpdate(this.getCurrentState());
-    }
-  }
-
-  private runBotTurns() {
-    let guard = 0;
-    while (guard < 64) {
-      guard++;
-
-      const snapshot = this.gameStateManager.getSnapshot();
-      if (snapshot.state === 'waiting' || snapshot.state === 'showdown') {
-        this.notifyUpdate();
-        return;
-      }
-
-      const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
-      if (!currentPlayer) {
-        return;
-      }
-
-      const isAI = currentPlayer.isAI ?? currentPlayer.id !== this.humanPlayerId;
-      if (!isAI) {
-        this.notifyUpdate();
-        return;
-      }
-
-      const validActions = this.gameStateManager.getValidActions(currentPlayer.id);
-      const botDecision = this.aiDecisionService.decideAction(snapshot, currentPlayer.id, validActions);
-      const success = this.executeAction(currentPlayer.id, botDecision.action, botDecision.amount);
-      if (!success) {
-        const fallback: AIAction = validActions.includes('check') ? 'check' : validActions.includes('call') ? 'call' : 'fold';
-        this.executeAction(currentPlayer.id, fallback, 0);
-      }
-
-      this.advanceAfterSuccessfulAction();
-    }
-
-    this.notifyUpdate();
-  }
-
-  private advanceAfterSuccessfulAction() {
+  private progressAfterSuccessfulAction() {
     if (this.gameStateManager.isBettingRoundComplete()) {
-      this.gameStateManager.nextState();
-      this.notifyUpdate();
+      this.scheduleNextState();
       return;
     }
 
     this.gameStateManager.nextPlayer();
     this.notifyUpdate();
+    this.autoPlayFromCurrentTurn();
   }
 
-  private executeAction(playerId: number, action: AIAction, amount: number): boolean {
+  private autoPlayFromCurrentTurn() {
+    let autoActionCount = 0;
+
+    while (autoActionCount < this.maxAutoActionsPerTurn) {
+      if (this.gameStateManager.isBettingRoundComplete()) {
+        this.scheduleNextState();
+        return;
+      }
+
+      const currentPlayer = this.gameStateManager.getCurrentPlayer();
+      if (!currentPlayer) {
+        return;
+      }
+
+      if (currentPlayer.id === this.humanPlayerId) {
+        return;
+      }
+
+      if (!this.runBotAction(currentPlayer.id)) {
+        return;
+      }
+
+      this.notifyUpdate();
+
+      if (this.gameStateManager.isBettingRoundComplete()) {
+        this.scheduleNextState();
+        return;
+      }
+
+      this.gameStateManager.nextPlayer();
+      this.notifyUpdate();
+      autoActionCount++;
+    }
+  }
+
+  private scheduleNextState() {
+    if (this.pendingStageTransition !== null) {
+      return;
+    }
+
+    this.pendingStageTransition = setTimeout(() => {
+      this.pendingStageTransition = null;
+      this.gameStateManager.nextState();
+      this.notifyUpdate();
+      this.autoPlayFromCurrentTurn();
+    }, 600);
+  }
+
+  private clearPendingStageTransition() {
+    if (this.pendingStageTransition !== null) {
+      clearTimeout(this.pendingStageTransition);
+      this.pendingStageTransition = null;
+    }
+  }
+
+  private runBotAction(playerId: number): boolean {
+    const player = this.gameStateManager.getPlayers().find(p => p.id === playerId);
+    if (!player || !player.inGame || !player.isActive) {
+      return true;
+    }
+
+    const snapshot = this.gameStateManager.getSnapshot();
+    const validActions = this.gameStateManager.getValidActions(playerId);
+    const botDecision = this.aiDecisionService.decideAction(snapshot, playerId, validActions);
+    const success = this.executeAction(playerId, botDecision.action, botDecision.amount);
+    if (success) {
+      return true;
+    }
+
+    const fallback: AIAction = validActions.includes('check')
+      ? 'check'
+      : validActions.includes('call')
+        ? 'call'
+        : 'fold';
+
+    return this.executeAction(playerId, fallback, 0);
+  }
+
+  private executeAction(
+    playerId: number,
+    action: 'fold' | 'check' | 'call' | 'raise',
+    amount: number
+  ): boolean {
     let result;
 
     switch (action) {
@@ -221,6 +245,24 @@ export class SimpleGameAdapter {
     }
 
     return !!result?.success;
+  }
+
+  private mapStage(stage: string): string {
+    const mapping: Record<string, string> = {
+      waiting: 'idle',
+      betting: 'pre-flop',
+      flop: 'flop',
+      turn: 'turn',
+      river: 'river',
+      showdown: 'showdown'
+    };
+    return mapping[stage] || 'idle';
+  }
+
+  private notifyUpdate() {
+    if (this.onUpdate) {
+      this.onUpdate(this.getCurrentState());
+    }
   }
 
   private seedPlayers() {
@@ -250,8 +292,8 @@ export class SimpleGameAdapter {
     });
   }
 
-  // 重置游戏
   resetGame() {
+    this.clearPendingStageTransition();
     this.gameStateManager.reset();
     this.seedPlayers();
     this.notifyUpdate();
