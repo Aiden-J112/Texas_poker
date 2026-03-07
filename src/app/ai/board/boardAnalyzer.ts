@@ -1,6 +1,6 @@
 // 牌面分析器
 // 分析当前牌面，判断牌面是否湿润、是否有顺子/同花等潜力
-import { Card } from '../game/game_state';
+import { AICard } from '../engine/aiTypes';
 
 export interface BoardAnalysis {
   isWet: boolean; // 牌面是否湿润（有多种可能的强牌）
@@ -16,7 +16,7 @@ export interface BoardAnalysis {
 
 export class BoardAnalyzer {
   // 分析牌面
-  analyzeBoard(communityCards: Card[]): BoardAnalysis {
+  analyzeBoard(communityCards: AICard[]): BoardAnalysis {
     if (communityCards.length === 0) {
       return this.getEmptyBoardAnalysis();
     }
@@ -63,7 +63,7 @@ export class BoardAnalyzer {
   }
 
   // 统计花色
-  private countSuits(cards: Card[]): { [key: string]: number } {
+  private countSuits(cards: AICard[]): { [key: string]: number } {
     const suits: { [key: string]: number } = {};
     
     cards.forEach(card => {
@@ -74,7 +74,7 @@ export class BoardAnalyzer {
   }
 
   // 统计牌值
-  private countRanks(cards: Card[]): { [key: string]: number } {
+  private countRanks(cards: AICard[]): { [key: string]: number } {
     const ranks: { [key: string]: number } = {};
     
     cards.forEach(card => {
@@ -85,7 +85,7 @@ export class BoardAnalyzer {
   }
 
   // 判断牌面是否湿润
-  private isBoardWet(cards: Card[], suits: { [key: string]: number }, ranks: { [key: string]: number }): boolean {
+  private isBoardWet(cards: AICard[], suits: { [key: string]: number }, ranks: { [key: string]: number }): boolean {
     // 简化版：基于牌面特征判断
     // 实际应用中应该有更复杂的逻辑
     return this.hasFlushPotential(suits) || this.hasStraightPotential(ranks) || this.hasPairOnBoard(ranks);
@@ -115,7 +115,7 @@ export class BoardAnalyzer {
   }
 
   // 获取牌面最大的牌
-  private getHighCard(cards: Card[]): string {
+  private getHighCard(cards: AICard[]): string {
     const rankOrder = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'];
     let highCard = '2';
     let highIndex = 0;
@@ -151,7 +151,7 @@ export class BoardAnalyzer {
   }
 
   // 分析牌面对特定手牌的影响
-  analyzeBoardForHand(communityCards: Card[], holeCards: Card[]): BoardAnalysis {
+  analyzeBoardForHand(communityCards: AICard[], holeCards: AICard[]): BoardAnalysis {
     // 组合牌面和手牌进行分析
     const allCards = [...communityCards, ...holeCards];
     return this.analyzeBoard(allCards);

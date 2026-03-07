@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Player } from './Player';
 import { Controls } from './Controls';
 import { Card } from './Card';
-import { createDeck, Card as CardType, evaluateWinner, HandResult } from './utils';
+import { Card as CardType, evaluateWinner, HandResult } from './utils';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
 import { clsx } from 'clsx';
@@ -30,9 +30,13 @@ interface FlyingChip {
 interface GameStateData {
   stage: string;
   players: any[];
+  communityCards: CardType[];
   pot: number;
   currentBet: number;
   currentPlayerIndex: number;
+  currentPlayerId: number | null;
+  canHumanAct: boolean;
+  humanValidActions: string[];
 }
 
 const POSITION_COORDS = {
@@ -52,14 +56,16 @@ export const IntegratedPokerGame: React.FC = () => {
   const [gameState, setGameState] = useState<GameStateData>({
     stage: 'idle',
     players: [],
+    communityCards: [],
     pot: 0,
     currentBet: 0,
-    currentPlayerIndex: 0
+    currentPlayerIndex: 0,
+    currentPlayerId: null,
+    canHumanAct: false,
+    humanValidActions: []
   });
   
   // 传统状态（用于UI动画等）
-  const [deck, setDeck] = useState<CardType[]>([]);
-  const [communityCards, setCommunityCards] = useState<CardType[]>([]);
   const [legacyPlayers, setLegacyPlayers] = useState<PlayerState[]>([
     { id: 0, name: 'You', chips: 1000, cards: [], isActive: true, position: 'bottom' },
     { id: 1, name: 'Bot 1', chips: 1000, cards: [], isActive: true, position: 'top-left' },
@@ -68,7 +74,6 @@ export const IntegratedPokerGame: React.FC = () => {
   const [winnerId, setWinnerId] = useState<number | null>(null);
   const [handResults, setHandResults] = useState<HandResult[]>([]);
   const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
-  const [pot, setPot] = useState<number>(0);
 
   // 设置适配器更新回调
   useEffect(() => {
@@ -88,9 +93,6 @@ export const IntegratedPokerGame: React.FC = () => {
         isDealer: p.isDealer || false
       }));
       setLegacyPlayers(updatedPlayers);
-      
-      // 同步底池状态
-      setPot(newState.pot || 0);
     });
   }, [gameAdapter]);
 
@@ -113,8 +115,8 @@ export const IntegratedPokerGame: React.FC = () => {
     }, 1000);
   };
 
-  // 添加到底池（带动画）
-  const addToPot = (amount: number, sourcePosition?: PlayerState['position']) => {
+  // 筹码动画
+  const addToPotAnimation = (sourcePosition?: PlayerState['position']) => {
     if (sourcePosition) {
       animateBet(sourcePosition);
     } else {
@@ -126,33 +128,19 @@ export const IntegratedPokerGame: React.FC = () => {
       });
     }
     
-    // 更新实际底池
-    setTimeout(() => {
-      setPot(prev => prev + amount);
-    }, 500);
   };
 
   // 游戏控制函数
   const startNewHand = useCallback(() => {
     console.log('Starting new hand...');
     
-    // 重置本地展示状态，手牌以适配器状态为准
-    const newDeck = createDeck();
-    setDeck(newDeck);
-    setCommunityCards([]);
+    // 重置本地展示状态，牌面以适配器状态为准
     setWinnerId(null);
     setHandResults([]);
     
     // 启动新游戏逻辑
     const success = gameAdapter.startGame();
     console.log('Game start result:', success);
-    
-    if (success) {
-      // 添加盲注动画
-      setTimeout(() => addToPot(15), 500);
-      // 更新底池显示
-      setPot(15);
-    }
   }, [gameAdapter]);
 
   const handleFold = useCallback(() => {
@@ -173,7 +161,7 @@ export const IntegratedPokerGame: React.FC = () => {
     console.log('Call result:', success);
     
     if (success) {
-      addToPot(gameState.currentBet, 'bottom');
+      addToPotAnimation('bottom');
     }
   }, [gameAdapter, gameState.currentBet]);
 
@@ -183,49 +171,26 @@ export const IntegratedPokerGame: React.FC = () => {
     console.log('Raise result:', success);
     
     if (success) {
-      addToPot(amount, 'bottom');
+      addToPotAnimation('bottom');
     }
   }, [gameAdapter]);
 
-  // 阶段转换处理
+  // 摊牌计算
   useEffect(() => {
-    const stage = gameState.stage;
-    
-    if (stage === 'flop' && communityCards.length === 0) {
-      const currentDeck = [...deck];
-      currentDeck.pop(); // 烧牌
-      const flop = [currentDeck.pop()!, currentDeck.pop()!, currentDeck.pop()!];
-      setCommunityCards(flop);
-      setDeck(currentDeck);
-      addToPot(50);
-    } else if (stage === 'turn' && communityCards.length === 3) {
-      const currentDeck = [...deck];
-      currentDeck.pop();
-      const turn = currentDeck.pop()!;
-      setCommunityCards([...communityCards, turn]);
-      setDeck(currentDeck);
-      addToPot(100);
-    } else if (stage === 'river' && communityCards.length === 4) {
-      const currentDeck = [...deck];
-      currentDeck.pop();
-      const river = currentDeck.pop()!;
-      setCommunityCards([...communityCards, river]);
-      setDeck(currentDeck);
-      addToPot(200);
-    } else if (stage === 'showdown') {
-      // 摊牌逻辑
+    if (gameState.stage === 'showdown') {
       const activePlayers = legacyPlayers.filter(p => p.isActive);
-      const results = evaluateWinner(activePlayers, communityCards);
+      const results = evaluateWinner(activePlayers, gameState.communityCards || []);
       setHandResults(results);
       
       const winners = results.filter(r => r.isWinner);
       if (winners.length > 0) {
         setWinnerId(winners[0].playerId);
       }
-      
-      addToPot(300);
+    } else if (gameState.stage === 'idle') {
+      setWinnerId(null);
+      setHandResults([]);
     }
-  }, [gameState.stage, communityCards, deck, legacyPlayers]);
+  }, [gameState.stage, gameState.communityCards, legacyPlayers]);
 
   // 渲染逻辑保持不变，只是数据源改为混合模式
   return (
@@ -257,7 +222,7 @@ export const IntegratedPokerGame: React.FC = () => {
             {/* 公共牌 */}
             <div className="flex gap-2 md:gap-4 h-24 md:h-32 items-center justify-center">
               <AnimatePresence>
-              {communityCards.map((card, i) => (
+              {(gameState.communityCards || []).map((card, i) => (
                   <motion.div
                       key={card.id}
                       initial={{ y: -50, opacity: 0, rotateY: 90 }}
@@ -270,7 +235,7 @@ export const IntegratedPokerGame: React.FC = () => {
               </AnimatePresence>
               
               {/* 占位符 */}
-              {Array.from({ length: 5 - communityCards.length }).map((_, i) => (
+              {Array.from({ length: 5 - (gameState.communityCards?.length || 0) }).map((_, i) => (
                   <div key={`placeholder-${i}`} className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-white/10 bg-black/10" />
               ))}
             </div>
@@ -313,7 +278,7 @@ export const IntegratedPokerGame: React.FC = () => {
                     chips={player.chips}
                     cards={player.cards}
                     isActive={player.isActive}
-                    isCurrentTurn={player.id === 0 && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
+                    isCurrentTurn={gameState.currentPlayerId === player.id && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
                     isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
                     handDescription={handResults.find(r => r.playerId === player.id)?.handName}
                     isMe={player.position === 'bottom'}
@@ -382,6 +347,7 @@ export const IntegratedPokerGame: React.FC = () => {
                 currentBet={gameState.currentBet || 20}
                 playerChips={legacyPlayers[0]?.chips || 1000}
                 potSize={gameState.pot || 0}
+                disabled={!gameState.canHumanAct}
               />
           </div>
       )}

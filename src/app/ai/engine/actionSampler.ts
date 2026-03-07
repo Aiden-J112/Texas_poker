@@ -1,7 +1,7 @@
 // 动作采样器
 // 根据策略引擎输出的概率分布，采样动作并加入一定随机性，避免过于机械的决策
-import { PlayerState } from './game_state';
-import { AIConfig } from '../config';
+import { AIPlayerState } from './aiTypes';
+import { AIConfig } from '../config/aiConfig';
 
 export interface ActionProbability {
   action: string;
@@ -46,7 +46,7 @@ export class ActionSampler {
   }
 
   // 生成动作概率分布
-  generateProbabilities(player: PlayerState, callAmount: number, validActions: string[]): ActionProbability[] {
+  generateProbabilities(player: AIPlayerState, callAmount: number, validActions: string[]): ActionProbability[] {
     const probabilities: ActionProbability[] = [];
 
     // 根据AI配置和游戏状态生成概率
@@ -79,7 +79,7 @@ export class ActionSampler {
   }
 
   // 计算动作金额
-  calculateActionAmount(action: string, player: PlayerState, callAmount: number, minRaise: number): number {
+  calculateActionAmount(action: string, player: AIPlayerState, callAmount: number, minRaise: number): number {
     switch (action) {
       case 'call':
         return callAmount;
@@ -92,7 +92,7 @@ export class ActionSampler {
   }
 
   // 生成最终决策
-  makeDecision(player: PlayerState, callAmount: number, minRaise: number, validActions: string[]): ActionDecision {
+  makeDecision(player: AIPlayerState, callAmount: number, minRaise: number, validActions: string[]): ActionDecision {
     const probabilities = this.generateProbabilities(player, callAmount, validActions);
     const action = this.sampleAction(probabilities);
     const amount = this.calculateActionAmount(action, player, callAmount, minRaise);

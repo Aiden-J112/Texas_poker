@@ -1,6 +1,6 @@
 // 其他工具函数
 // 存放一些其他常用的辅助函数，如概率计算等
-import { Card } from '../game/game_state';
+import { AICard } from '../engine/aiTypes';
 
 // 计算组合数
 function combination(n: number, k: number): number {
@@ -41,7 +41,7 @@ export function calculateHandProbability(handType: string): number {
 }
 
 // 洗牌函数
-export function shuffleCards(cards: Card[]): Card[] {
+export function shuffleCards(cards: AICard[]): AICard[] {
   const shuffled = [...cards];
   for (let i = shuffled.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -51,10 +51,10 @@ export function shuffleCards(cards: Card[]): Card[] {
 }
 
 // 创建一副新牌
-export function createDeck(): Card[] {
+export function createDeck(): AICard[] {
   const suits = ['hearts', 'spades', 'clubs', 'diamonds'];
   const ranks = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'];
-  const deck: Card[] = [];
+  const deck: AICard[] = [];
 
   for (const suit of suits) {
     for (const rank of ranks) {
@@ -66,7 +66,7 @@ export function createDeck(): Card[] {
 }
 
 // 从牌池中抽取牌
-export function drawCards(deck: Card[], count: number): { cards: Card[], remainingDeck: Card[] } {
+export function drawCards(deck: AICard[], count: number): { cards: AICard[], remainingDeck: AICard[] } {
   if (count > deck.length) {
     return { cards: deck, remainingDeck: [] };
   }
@@ -99,7 +99,7 @@ export function getRankValue(rank: string): number {
 }
 
 // 检查是否为顺子
-export function isStraight(cards: Card[]): boolean {
+export function isStraight(cards: AICard[]): boolean {
   if (cards.length < 5) return false;
 
   // 提取牌值并排序
@@ -121,7 +121,7 @@ export function isStraight(cards: Card[]): boolean {
 }
 
 // 检查是否为同花
-export function isFlush(cards: Card[]): boolean {
+export function isFlush(cards: AICard[]): boolean {
   if (cards.length < 5) return false;
 
   // 统计花色
@@ -135,7 +135,7 @@ export function isFlush(cards: Card[]): boolean {
 }
 
 // 检查是否为对子
-export function isPair(cards: Card[]): boolean {
+export function isPair(cards: AICard[]): boolean {
   if (cards.length < 2) return false;
 
   // 统计牌值

@@ -1,6 +1,6 @@
 // 手牌评估器
 // 判断当前手牌的强度，生成牌型
-import { Card } from '../game/game_state';
+import { AICard } from '../engine/aiTypes';
 
 export interface HandRank {
   rank: number; // 牌型等级 (0-9，从高到低)
@@ -25,7 +25,7 @@ export class HandEvaluator {
   };
 
   // 评估手牌强度
-  evaluateHand(holeCards: Card[], communityCards: Card[]): HandRank {
+  evaluateHand(holeCards: AICard[], communityCards: AICard[]): HandRank {
     // 组合手牌和公共牌
     const allCards = [...holeCards, ...communityCards];
     
@@ -49,7 +49,7 @@ export class HandEvaluator {
   }
 
   // 评估完整手牌（河牌阶段）
-  private evaluateCompleteHand(cards: Card[]): HandRank {
+  private evaluateCompleteHand(cards: AICard[]): HandRank {
     // 简化版：返回一个中等强度的牌型
     // 实际应用中应该实现完整的手牌评估逻辑
     return {
@@ -61,7 +61,7 @@ export class HandEvaluator {
   }
 
   // 评估翻牌阶段手牌
-  private evaluateFlopHand(cards: Card[]): HandRank {
+  private evaluateFlopHand(cards: AICard[]): HandRank {
     // 简化版：返回一个基础强度的牌型
     return {
       rank: 2, // TWO_PAIR
@@ -72,7 +72,7 @@ export class HandEvaluator {
   }
 
   // 评估转牌阶段手牌
-  private evaluateTurnHand(cards: Card[]): HandRank {
+  private evaluateTurnHand(cards: AICard[]): HandRank {
     // 简化版：返回一个中等强度的牌型
     return {
       rank: 3, // THREE_OF_A_KIND
@@ -83,7 +83,7 @@ export class HandEvaluator {
   }
 
   // 评估翻牌前手牌
-  private evaluatePreflopHand(holeCards: Card[]): HandRank {
+  private evaluatePreflopHand(holeCards: AICard[]): HandRank {
     // 简化版：基于手牌的基本情况返回强度
     if (holeCards.length !== 2) {
       return {
