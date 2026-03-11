@@ -51,6 +51,25 @@ interface GameStateData {
   showdownReason: 'fold' | 'cards' | null;
 }
 
+type SeatPosition = PlayerState['position'];
+
+const SEAT_LAYOUTS: Record<number, SeatPosition[]> = {
+  2: ['bottom', 'top'],
+  3: ['bottom', 'top-left', 'top-right'],
+  4: ['bottom', 'left', 'right', 'top'],
+  5: ['bottom', 'left', 'right', 'top-left', 'top-right'],
+  6: ['bottom', 'top-left', 'top-right', 'top', 'left', 'right']
+};
+
+const getSeatPositions = (seatCount: number): SeatPosition[] => {
+  return SEAT_LAYOUTS[seatCount] ?? SEAT_LAYOUTS[6];
+};
+
+const getPositionByIndex = (index: number, seatCount: number): SeatPosition => {
+  const positions = getSeatPositions(seatCount);
+  return positions[index] || 'bottom';
+};
+
 const POSITION_COORDS = {
   bottom: { x: 0, y: 300 },
   'top-left': { x: -350, y: -200 },
@@ -80,6 +99,10 @@ export const IntegratedPokerGame: React.FC = () => {
     showdownReason: null
   });
 
+  const [seatCount, setSeatCount] = useState(3);
+  const [botCount, setBotCount] = useState(2);
+  const [autoFillBots, setAutoFillBots] = useState(true);
+
   const [legacyPlayers, setLegacyPlayers] = useState<PlayerState[]>([
     { id: 0, name: 'You', chips: 1000, cards: [], isActive: true, position: 'bottom' },
     { id: 1, name: 'Bot 1', chips: 1000, cards: [], isActive: true, position: 'top-left' },
@@ -88,6 +111,20 @@ export const IntegratedPokerGame: React.FC = () => {
   const [winnerIds, setWinnerIds] = useState<number[]>([]);
   const [handResults, setHandResults] = useState<HandResult[]>([]);
   const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
+
+  useEffect(() => {
+    const maxBots = Math.max(0, seatCount - 1);
+    if (autoFillBots) {
+      const next = Math.max(1, maxBots);
+      setBotCount(prev => (prev === next ? prev : next));
+      return;
+    }
+
+    setBotCount(prev => {
+      const next = Math.min(Math.max(0, prev), maxBots);
+      return prev === next ? prev : next;
+    });
+  }, [seatCount, autoFillBots]);
 
   useEffect(() => {
     gameAdapter.setOnUpdate((newState: any) => {
@@ -99,18 +136,22 @@ export const IntegratedPokerGame: React.FC = () => {
         chips: p.chips,
         cards: p.cards,
         isActive: p.isActive,
-        position: getPositionByIndex(p.id),
+        position: getPositionByIndex(p.id, seatCount),
         chipsInPot: p.chipsInPot || 0,
         isDealer: p.isDealer || false
       }));
       setLegacyPlayers(updatedPlayers);
     });
-  }, [gameAdapter]);
+  }, [gameAdapter, seatCount]);
 
-  const getPositionByIndex = (index: number): PlayerState['position'] => {
-    const positions: PlayerState['position'][] = ['bottom', 'top-left', 'top-right', 'top', 'left', 'right'];
-    return positions[index % positions.length] || 'bottom';
-  };
+  useEffect(() => {
+    setLegacyPlayers(prev =>
+      prev.map(player => ({
+        ...player,
+        position: getPositionByIndex(player.id, seatCount)
+      }))
+    );
+  }, [seatCount]);
 
   const animateBet = (position: PlayerState['position']) => {
     const id = Math.random().toString(36).slice(2, 11);
@@ -135,11 +176,14 @@ export const IntegratedPokerGame: React.FC = () => {
     });
   };
 
-  const startNewHand = useCallback(() => {
+  const startNewHand = useCallback((useSetup: boolean) => {
     setWinnerIds([]);
     setHandResults([]);
+    if (useSetup) {
+      gameAdapter.configurePlayers({ seatCount, botCount });
+    }
     gameAdapter.startGame();
-  }, [gameAdapter]);
+  }, [botCount, gameAdapter, seatCount]);
 
   const handleFold = useCallback(() => {
     if (!gameState.canHumanAct) return;
@@ -192,6 +236,11 @@ export const IntegratedPokerGame: React.FC = () => {
   const shouldShowSplitDetails =
     (gameState.showdownSummary?.allInPlayerIds?.length || 0) > 1 &&
     (gameState.showdownSummary?.pots?.length || 0) > 1;
+  const maxBots = Math.max(0, seatCount - 1);
+  const emptySeatCount = Math.max(0, seatCount - 1 - botCount);
+  const canStart = botCount >= 1;
+  const seatPositions = getSeatPositions(seatCount);
+  const playersById = new Map(legacyPlayers.map(player => [player.id, player]));
 
   return (
     <div className="w-full h-screen bg-slate-900 flex items-center justify-center overflow-hidden p-2 md:p-8">
@@ -254,33 +303,48 @@ export const IntegratedPokerGame: React.FC = () => {
           </div>
         </div>
 
-        {legacyPlayers.map(player => (
-          <div
-            key={player.id}
-            className={clsx(
-              'absolute z-20 transition-all duration-500',
-              player.position === 'bottom' && 'bottom-0 left-1/2 -translate-x-1/2 translate-y-4 md:translate-y-0',
-              player.position === 'top' && 'top-0 left-1/2 -translate-x-1/2 -translate-y-4 md:translate-y-0',
-              player.position === 'left' && 'left-0 top-1/2 -translate-y-1/2 -translate-x-4 md:translate-x-0',
-              player.position === 'right' && 'right-0 top-1/2 -translate-y-1/2 translate-x-4 md:translate-x-0',
-              player.position === 'top-left' && 'top-0 left-0 translate-x-4 translate-y-4 md:translate-x-12 md:translate-y-0',
-              player.position === 'top-right' && 'top-0 right-0 -translate-x-4 translate-y-4 md:-translate-x-12 md:translate-y-0'
-            )}
-          >
-            <Player
-              name={player.name}
-              chips={player.chips}
-              cards={player.cards}
-              chipsInPot={player.chipsInPot || 0}
-              isActive={player.isActive}
-              isCurrentTurn={gameState.currentPlayerId === player.id && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
-              isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
-              handDescription={handResults.find(r => r.playerId === player.id)?.handName}
-              isMe={player.position === 'bottom'}
-              isDealer={player.isDealer || false}
-            />
-          </div>
-        ))}
+        {seatPositions.map((position, seatId) => {
+          const player = playersById.get(seatId);
+          return (
+            <div
+              key={`seat-${seatId}`}
+              className={clsx(
+                'absolute z-20 transition-all duration-500',
+                position === 'bottom' && 'bottom-0 left-1/2 -translate-x-1/2 translate-y-4 md:translate-y-0',
+                position === 'top' && 'top-0 left-1/2 -translate-x-1/2 -translate-y-4 md:translate-y-0',
+                position === 'left' && 'left-0 top-1/2 -translate-y-1/2 -translate-x-4 md:translate-x-0',
+                position === 'right' && 'right-0 top-1/2 -translate-y-1/2 translate-x-4 md:translate-x-0',
+                position === 'top-left' && 'top-0 left-0 translate-x-4 translate-y-4 md:translate-x-12 md:translate-y-0',
+                position === 'top-right' && 'top-0 right-0 -translate-x-4 translate-y-4 md:-translate-x-12 md:translate-y-0'
+              )}
+            >
+              {player ? (
+                <Player
+                  name={player.name}
+                  chips={player.chips}
+                  cards={player.cards}
+                  chipsInPot={player.chipsInPot || 0}
+                  isActive={player.isActive}
+                  isCurrentTurn={gameState.currentPlayerId === player.id && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
+                  isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
+                  handDescription={handResults.find(r => r.playerId === player.id)?.handName}
+                  isMe={player.id === 0}
+                  isDealer={player.isDealer || false}
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-2 opacity-60">
+                  <div className="flex -space-x-4 mb-2">
+                    <div className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 bg-black/10" />
+                    <div className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 bg-black/10 -ml-4" />
+                  </div>
+                  <div className="px-4 py-2 rounded-full border-2 border-dashed border-slate-600 bg-slate-900/60 text-xs text-slate-300 min-w-[140px] text-center">
+                    Empty Seat
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
 
         {winnerIds.length > 0 && (
           <motion.div
@@ -326,7 +390,7 @@ export const IntegratedPokerGame: React.FC = () => {
             )}
 
             <button
-              onClick={startNewHand}
+              onClick={() => startNewHand(false)}
               className="ml-2 px-5 py-2 bg-yellow-500 text-black text-sm font-bold rounded-full hover:bg-yellow-400 transition-colors whitespace-nowrap"
             >
               Play Again
@@ -336,15 +400,77 @@ export const IntegratedPokerGame: React.FC = () => {
 
         {gameState.stage === 'idle' && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-sm rounded-[60px]">
-            <motion.button
-              initial={{ scale: 0.9 }}
-              animate={{ scale: 1 }}
-              whileHover={{ scale: 1.05 }}
-              onClick={startNewHand}
-              className="px-10 py-5 bg-gradient-to-r from-yellow-600 to-yellow-400 text-black text-2xl font-bold rounded-full shadow-[0_0_30px_rgba(234,179,8,0.6)] border-4 border-yellow-200"
-            >
-              Sit Down & Play
-            </motion.button>
+            <div className="w-full max-w-xl mx-4 bg-black/70 border border-white/10 rounded-2xl p-6 md:p-8 shadow-2xl">
+              <div className="text-center text-white text-xl md:text-2xl font-bold mb-6">Game Setup</div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="flex flex-col gap-2">
+                  <label className="text-xs uppercase tracking-widest text-slate-300">Seats</label>
+                  <select
+                    value={seatCount}
+                    onChange={event => setSeatCount(Number(event.target.value))}
+                    className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
+                  >
+                    {[2, 3, 4, 5, 6].map(count => (
+                      <option key={count} value={count}>
+                        {count}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <label className="text-xs uppercase tracking-widest text-slate-300">Bots</label>
+                  <select
+                    value={botCount}
+                    disabled={autoFillBots}
+                    onChange={event => setBotCount(Number(event.target.value))}
+                    className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
+                  >
+                    {Array.from({ length: maxBots + 1 }, (_, index) => index).map(count => (
+                      <option key={count} value={count}>
+                        {count}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="mt-4 flex flex-col gap-2 text-sm text-slate-200">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={autoFillBots}
+                    onChange={event => setAutoFillBots(event.target.checked)}
+                    className="h-4 w-4 accent-yellow-400"
+                  />
+                  Auto fill bots to match seat count
+                </label>
+                {!autoFillBots && (
+                  <div className="text-xs text-slate-400">
+                    Empty seats: {emptySeatCount}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-6 flex flex-col items-center gap-2">
+                <motion.button
+                  initial={{ scale: 0.95 }}
+                  animate={{ scale: 1 }}
+                  whileHover={canStart ? { scale: 1.03 } : undefined}
+                  onClick={() => startNewHand(true)}
+                  disabled={!canStart}
+                  className="px-8 py-4 bg-gradient-to-r from-yellow-600 to-yellow-400 text-black text-lg font-bold rounded-full shadow-[0_0_30px_rgba(234,179,8,0.4)] border-4 border-yellow-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  Start Game
+                </motion.button>
+                {!canStart && (
+                  <div className="text-xs text-red-300">
+                    Add at least 1 bot to start an offline hand.
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         )}
       </div>

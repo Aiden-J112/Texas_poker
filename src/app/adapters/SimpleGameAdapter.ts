@@ -1,4 +1,6 @@
 import { AIDecisionService, AIAction } from '../ai/engine/AIDecisionService';
+import { AIDecisionService, AIAction } from '../ai/engine/AIDecisionService';
+import { AIConfig } from '../ai/config/aiConfig';
 import { GameStateManager } from '../services/GameStateManager';
 import { Hand } from 'pokersolver';
 import { HandResult } from '../components/poker/utils';
@@ -45,9 +47,15 @@ interface AdapterState {
   showdownReason: 'fold' | 'cards' | null;
 }
 
+interface PlayerSetup {
+  seatCount: number;
+  botCount: number;
+  aiConfig?: AIConfig;
+}
+
 export class SimpleGameAdapter {
   private readonly gameStateManager: GameStateManager;
-  private readonly aiDecisionService: AIDecisionService;
+  private aiDecisionService: AIDecisionService;
   private readonly humanPlayerId = 0;
   private readonly maxAutoActionsPerTurn = 24;
   private pendingStageTransition: ReturnType<typeof setTimeout> | null = null;
@@ -55,6 +63,7 @@ export class SimpleGameAdapter {
   private showdownSummary: ShowdownSummary | null = null;
   private handCounter = 0;
   private resolvedShowdownHandCounter = -1;
+  private currentSetup: PlayerSetup = { seatCount: 3, botCount: 2 };
 
   constructor() {
     this.gameStateManager = new GameStateManager({
@@ -64,7 +73,7 @@ export class SimpleGameAdapter {
       startingChips: 1000
     });
     this.aiDecisionService = new AIDecisionService(undefined, this.humanPlayerId);
-    this.seedPlayers();
+    this.applySetup(this.currentSetup, false);
   }
 
   setOnUpdate(callback: (data: AdapterState) => void) {
@@ -87,6 +96,10 @@ export class SimpleGameAdapter {
       console.error('Failed to start game:', error);
       return false;
     }
+  }
+
+  configurePlayers(setup: PlayerSetup) {
+    this.applySetup(setup, true);
   }
 
   playerAction(action: 'fold' | 'check' | 'call' | 'raise', amount: number = 0) {
@@ -372,40 +385,59 @@ export class SimpleGameAdapter {
     }
   }
 
-  private seedPlayers() {
+  private applySetup(setup: PlayerSetup, shouldNotify: boolean) {
+    const normalized = this.normalizeSetup(setup);
+    this.currentSetup = normalized;
+
+    if (normalized.aiConfig) {
+      this.aiDecisionService = new AIDecisionService(normalized.aiConfig, this.humanPlayerId);
+    }
+
+    this.clearPendingStageTransition();
+    this.gameStateManager.reset();
+    this.showdownSummary = null;
+    this.resolvedShowdownHandCounter = -1;
+    this.handCounter = 0;
+    this.seedPlayers(normalized);
+
+    if (shouldNotify) {
+      this.notifyUpdate();
+    }
+  }
+
+  private normalizeSetup(setup: PlayerSetup): PlayerSetup {
+    const rawSeatCount = Number.isFinite(setup.seatCount) ? setup.seatCount : 2;
+    const rawBotCount = Number.isFinite(setup.botCount) ? setup.botCount : 1;
+    const seatCount = Math.min(6, Math.max(2, Math.floor(rawSeatCount)));
+    const maxBots = Math.max(1, seatCount - 1);
+    const botCount = Math.min(maxBots, Math.max(1, Math.floor(rawBotCount)));
+    return { seatCount, botCount, aiConfig: setup.aiConfig };
+  }
+
+  private seedPlayers(setup: PlayerSetup) {
     this.gameStateManager.addPlayer({
       id: 0,
       name: 'You',
       chips: 1000,
       isDealer: false,
       isAI: false,
-      position: 'UTG'
+      position: 'Seat 1'
     });
-    this.gameStateManager.addPlayer({
-      id: 1,
-      name: 'Bot 1',
-      chips: 1000,
-      isDealer: false,
-      isAI: true,
-      position: 'CO'
-    });
-    this.gameStateManager.addPlayer({
-      id: 2,
-      name: 'Bot 2',
-      chips: 1000,
-      isDealer: false,
-      isAI: true,
-      position: 'BTN'
-    });
+
+    for (let i = 1; i <= setup.botCount; i++) {
+      this.gameStateManager.addPlayer({
+        id: i,
+        name: `Bot ${i}`,
+        chips: 1000,
+        isDealer: false,
+        isAI: true,
+        position: `Seat ${i + 1}`
+      });
+    }
   }
 
   resetGame() {
-    this.clearPendingStageTransition();
-    this.gameStateManager.reset();
-    this.showdownSummary = null;
-    this.resolvedShowdownHandCounter = -1;
-    this.seedPlayers();
-    this.notifyUpdate();
+    this.applySetup(this.currentSetup, true);
   }
 
   private resolveShowdownIfNeeded(snapshot: ReturnType<GameStateManager['getSnapshot']>) {
