@@ -2,8 +2,12 @@ import { GameStateSnapshot, PlayerState } from '../../types/gameTypes';
 import { AIGameState, AIPlayerState } from './aiTypes';
 
 export class AIStateMapper {
-  mapSnapshot(snapshot: GameStateSnapshot, humanPlayerId: number = 0): AIGameState {
-    const players = snapshot.players.map(player => this.mapPlayer(player, humanPlayerId));
+  mapSnapshot(
+    snapshot: GameStateSnapshot,
+    humanPlayerId: number = 0,
+    viewerPlayerId?: number
+  ): AIGameState {
+    const players = snapshot.players.map(player => this.mapPlayer(player, humanPlayerId, viewerPlayerId));
     const dealer = snapshot.players.find(player => player.isDealer);
     const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
 
@@ -12,6 +16,7 @@ export class AIStateMapper {
       communityCards: snapshot.communityCards.map(card => ({ suit: card.suit, rank: card.rank })),
       pot: snapshot.pot,
       currentBet: snapshot.currentBet,
+      lastRaiseSize: snapshot.lastRaiseSize,
       minBet: snapshot.blinds.big,
       gameStage: this.mapStage(snapshot.state),
       currentPlayerId: currentPlayer?.id ?? humanPlayerId,
@@ -20,13 +25,18 @@ export class AIStateMapper {
     };
   }
 
-  private mapPlayer(player: PlayerState, humanPlayerId: number): AIPlayerState {
+  private mapPlayer(
+    player: PlayerState,
+    humanPlayerId: number,
+    viewerPlayerId?: number
+  ): AIPlayerState {
     const isAI = player.isAI ?? player.id !== humanPlayerId;
+    const canSeeCards = viewerPlayerId === undefined || player.id === viewerPlayerId;
     return {
       id: player.id,
       name: player.name,
       chips: player.chips,
-      cards: player.cards.map(card => ({ suit: card.suit, rank: card.rank })),
+      cards: canSeeCards ? player.cards.map(card => ({ suit: card.suit, rank: card.rank })) : [],
       isActive: player.isActive,
       inGame: player.inGame,
       chipsInPot: player.chipsInPot,

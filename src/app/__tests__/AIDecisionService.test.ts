@@ -71,6 +71,7 @@ describe('AIDecisionService', () => {
     communityCards: [],
     pot: 20,
     currentBet: 10,
+    lastRaiseSize: 10,
     currentPlayerIndex: 1,
     blinds: { small: 5, big: 10 },
     round: 1

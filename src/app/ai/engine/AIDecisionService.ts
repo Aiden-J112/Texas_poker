@@ -27,7 +27,7 @@ export class AIDecisionService {
     playerId: number,
     validActions: string[]
   ): AIActionDecision {
-    const aiState = this.mapper.mapSnapshot(snapshot, this.humanPlayerId);
+    const aiState = this.mapper.mapSnapshot(snapshot, this.humanPlayerId, playerId);
     const aiPlayer = aiState.players.find(player => player.id === playerId);
     if (!aiPlayer) {
       return { action: 'check', amount: 0, confidence: 0, reasoning: 'Missing player state.' };
@@ -59,7 +59,7 @@ export class AIDecisionService {
         return this.fallbackForUnavailableAction(supportsCall, supportsCheck, supportsFold, raw);
       }
 
-      const minRaise = Math.max(snapshot.blinds.big, snapshot.currentBet || snapshot.blinds.big);
+      const minRaise = Math.max(1, snapshot.lastRaiseSize || snapshot.blinds.big);
       const maxRaise = Math.max(0, player.chips - callAmount);
       const requestedRaise = Math.max(minRaise, Math.floor(raw.amount || minRaise));
       const raiseAmount = Math.min(requestedRaise, maxRaise);

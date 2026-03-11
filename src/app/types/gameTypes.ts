@@ -27,6 +27,7 @@ export interface GameStateSnapshot {
   communityCards: Card[];
   pot: number;
   currentBet: number;
+  lastRaiseSize: number;
   currentPlayerIndex: number;
   blinds: BlindStructure;
   round: number;

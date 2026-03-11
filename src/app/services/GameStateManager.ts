@@ -20,6 +20,7 @@ export class GameStateManager {
   private currentPlayerIndex: number = 0;
   private pot: number = 0;
   private currentBet: number = 0;
+  private lastRaiseSize: number = 0;
   private minBet: number = 0;
   private blinds: BlindStructure = { small: 0, big: 0 };
   private round: number = 0;
@@ -50,6 +51,7 @@ export class GameStateManager {
     this.currentPlayerIndex = 0;
     this.pot = 0;
     this.currentBet = 0;
+    this.lastRaiseSize = this.config.blinds.big;
     this.minBet = this.config.minBet;
     this.blinds = this.config.blinds;
     this.round = 0;
@@ -156,6 +158,7 @@ export class GameStateManager {
     this.round = 1;
     this.pot = 0;
     this.currentBet = this.blinds.big;
+    this.lastRaiseSize = this.blinds.big;
     this.communityCards = [];
     this.deck = this.createShuffledDeck();
     this.handContributions.clear();
@@ -306,6 +309,7 @@ export class GameStateManager {
    */
   public resetBettingRound(): void {
     this.currentBet = 0;
+    this.lastRaiseSize = this.blinds.big;
     for (const player of this.players) {
       player.chipsInPot = 0;
       player.hasActed = false;
@@ -370,7 +374,7 @@ export class GameStateManager {
    * @param amount 下注金额
    * @returns 操作结果
    */
-  public placeBet(playerId: number, amount: number): BettingActionResult {
+  public placeBet(playerId: number, amount: number, reopenAction?: boolean): BettingActionResult {
     const player = this.players.find(p => p.id === playerId);
     if (!player || !player.inGame || !player.isActive || this.state === 'waiting' || this.state === 'showdown') {
       return { success: false, message: 'Invalid player or player not in game' };
@@ -396,7 +400,9 @@ export class GameStateManager {
       this.currentBet = Math.max(this.currentBet, player.chipsInPot);
     }
 
-    if (this.currentBet - previousBet > epsilon) {
+    const betIncreased = this.currentBet - previousBet > epsilon;
+    const shouldReopen = reopenAction ?? betIncreased;
+    if (betIncreased && shouldReopen) {
       for (const other of this.players) {
         if (other.id !== playerId && other.inGame && other.isActive) {
           other.hasActed = false;
@@ -501,23 +507,34 @@ export class GameStateManager {
       return { success: false, message: 'Player not found' };
     }
 
-    const amountToCall = this.currentBet - player.chipsInPot;
-    const totalAmount = amountToCall + amount;
+    const amountToCall = Math.max(0, this.currentBet - player.chipsInPot);
     if (player.chips <= amountToCall) {
       return { success: false, message: 'Insufficient chips to raise' };
     }
 
-    // 检查是否满足最小加注要求
-    const minRaiseAmount = this.currentBet * 2;
+    const previousBet = this.currentBet;
+    const minRaiseSize = previousBet === 0 ? this.blinds.big : this.lastRaiseSize;
+    const minRaiseTotal = previousBet + minRaiseSize;
+    const intendedTotal = amountToCall + amount;
+    const totalAmount = Math.min(intendedTotal, player.chips);
+    const isAllIn = totalAmount >= player.chips;
+
     const epsilon = 0.001;
-    if (totalAmount < minRaiseAmount - epsilon) {
-      return { 
-        success: false, 
-        message: `Raise amount too small. Minimum raise is ${minRaiseAmount - this.currentBet}` 
+    if (totalAmount + epsilon < minRaiseTotal) {
+      if (isAllIn) {
+        return this.placeBet(playerId, totalAmount, false);
+      }
+      return {
+        success: false,
+        message: `Raise amount too small. Minimum raise size is ${minRaiseSize} (total to ${minRaiseTotal}).`
       };
     }
 
-    return this.placeBet(playerId, totalAmount);
+    const result = this.placeBet(playerId, totalAmount, true);
+    if (result.success && totalAmount - previousBet > epsilon) {
+      this.lastRaiseSize = totalAmount - previousBet;
+    }
+    return result;
   }
 
   /**
@@ -597,6 +614,7 @@ export class GameStateManager {
       communityCards: this.communityCards.map(c => ({ ...c })),
       pot: this.pot,
       currentBet: this.currentBet,
+      lastRaiseSize: this.lastRaiseSize,
       currentPlayerIndex: this.currentPlayerIndex,
       blinds: { ...this.blinds },
       round: this.round
@@ -619,7 +637,7 @@ export class GameStateManager {
     if (Math.abs(amountToCall) < 0.001) {
       // 没有待跟注金额
       actions.push('check');
-      if (player.chips > this.minBet) {
+      if (player.chips > 0) {
         actions.push('raise');
       }
     } else {

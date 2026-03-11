@@ -65,7 +65,7 @@ export class AIManager {
     
     // 计算跟注金额和最小加注金额
     const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
-    const minRaise = gameState.currentBet > 0 ? gameState.currentBet * 2 : gameState.minBet;
+    const minRaise = Math.max(1, gameState.lastRaiseSize || gameState.minBet);
     
     // 使用动作采样器生成最终决策
     const samplerDecision = this.actionSampler.makeDecision(player, callAmount, minRaise, validActions);
@@ -84,12 +84,14 @@ export class AIManager {
     if (player.chips > 0) {
       if (callAmount > 0) {
         actions.push('call');
+        if (player.chips > callAmount) {
+          actions.push('bet');
+        }
       } else {
         actions.push('check');
-      }
-
-      if (gameState.currentBet === 0 || player.chips >= gameState.currentBet * 2) {
-        actions.push('bet');
+        if (player.chips > 0) {
+          actions.push('bet');
+        }
       }
 
       actions.push('fold');

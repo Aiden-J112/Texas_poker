@@ -185,6 +185,29 @@ poker_ai/
 3. **概率调整**：根据风格调整各动作的概率分布
 4. **下注调整**：根据风格调整下注尺寸
 
+### 6.3 当前实现的打牌逻辑（代码现状）
+
+以下总结基于 `src/app/ai` 现有实现：
+
+1. **入口流程**：`SimpleGameAdapter.runBotAction` → `AIDecisionService.decideAction` → `AIStateMapper.mapSnapshot` → `AIManager.chooseAction`。
+2. **信息可见性**：AI 仅保留自身手牌，其它玩家（含人类玩家）手牌在 AI 视图中为空；公共牌完全可见。
+3. **关键评估**：
+   - `BoardAnalyzer` 计算牌面湿润度、听牌潜力与 `potential`。
+   - `HandEvaluator` 给出简化版的手牌强度 `strength`（当前为占位逻辑）。
+   - `EquityCalculator` 用 Monte Carlo 估算胜率（对手数 = `activePlayers - 1`）。
+4. **抽象状态**：`buildAbstractState` 生成 `equity / potOdds / SPR / stage / position / boardTexture / 听牌标记`。
+   - `stage` 映射：`betting -> preflop`。
+   - `position` 目前仅以 `BTN` 视为 `IP`，其余为 `OOP`。
+5. **动作集合**：策略层只会生成 `call/fold` 或 `check`，并在可下注时追加 `bet`；不直接生成 `raise`。
+6. **策略分布**：
+   - 若 `equity <= potOdds`：按 `looseFactor` 分配 `fold/call`。
+   - 否则按牌力桶（`nuts/strongMade/mediumMade/draw/weak/air`）与风格参数（`aggression/bluffRate/semiBluffRate/looseFactor`）生成概率分布。
+7. **动作采样**：按概率加权随机选择动作。
+8. **下注尺寸**：`bet` 金额 = `floor(pot * betSizing)`。
+9. **动作归一化**：`AIDecisionService` 把 `bet/raise` 归一成合法 `raise` 区间（`minRaise..maxRaise`），并在不合法时回退为 `call/check/fold`。
+10. **置信度与理由**：以 `handStrength / winRate / boardPotential` 的均值作为置信度；理由文本基于这些指标生成。
+11. **注意**：`ActionSampler` 目前未参与最终决策，`AIManager` 实际使用 `StrategyEngine` 的动作结果作为最终动作来源。
+
 ## 7. 技术亮点
 
 1. **真实 deck 模拟**：EquityCalculator 会构建排除已知牌的完整牌堆，确保模拟过程中不会出现重复的牌，更接近真实游戏。

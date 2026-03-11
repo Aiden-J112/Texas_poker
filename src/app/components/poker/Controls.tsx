@@ -10,6 +10,7 @@ interface ControlsProps {
   onRaise: (amount: number) => void;
   callAmount: number;
   currentBet: number;
+  minRaiseSize: number;
   playerChips: number;
   potSize: number;
   disabled?: boolean;
@@ -22,13 +23,14 @@ export const Controls: React.FC<ControlsProps> = ({
   onRaise, 
   callAmount,
   currentBet, 
+  minRaiseSize,
   playerChips,
   potSize,
   disabled 
 }) => {
-  const minRaise = currentBet > 0 ? currentBet * 2 : 20;
-  // Ensure we don't exceed player chips
-  const safeMinRaise = Math.min(minRaise, playerChips);
+  const normalizedMinRaise = Math.max(1, minRaiseSize);
+  // Ensure we don't exceed player chips (allow short all-in below min)
+  const safeMinRaise = Math.min(normalizedMinRaise, playerChips);
   
   const [raiseAmount, setRaiseAmount] = useState(safeMinRaise);
 
@@ -53,6 +55,7 @@ export const Controls: React.FC<ControlsProps> = ({
   };
 
   const isCheckAction = callAmount <= 0;
+  const isBetAction = currentBet <= 0;
 
   return (
     <div className={clsx(
@@ -75,7 +78,7 @@ export const Controls: React.FC<ControlsProps> = ({
       {/* Divider */}
       <div className="w-px h-10 bg-slate-700 mx-1 md:mx-2"></div>
 
-      {/* Raise Controls */}
+      {/* Bet / Raise Controls */}
       <div className="flex items-center gap-3 md:gap-4">
           <div className="flex flex-col w-32 md:w-48 gap-2">
             <div className="flex justify-between items-center text-xs font-medium text-slate-300">
@@ -115,7 +118,7 @@ export const Controls: React.FC<ControlsProps> = ({
             onClick={() => onRaise(raiseAmount)}
             className="px-4 md:px-6 py-2 bg-green-600 hover:bg-green-700 text-white font-bold rounded-lg shadow-lg active:scale-95 transition-all text-sm md:text-base whitespace-nowrap"
           >
-            Raise
+            {isBetAction ? 'Bet' : 'Raise'}
           </button>
       </div>
     </div>

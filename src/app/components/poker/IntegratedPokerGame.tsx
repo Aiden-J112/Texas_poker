@@ -33,9 +33,11 @@ interface GameStateData {
   communityCards: CardType[];
   pot: number;
   currentBet: number;
+  lastRaiseSize: number;
   currentPlayerIndex: number;
   currentPlayerId: number | null;
   amountToCall: number;
+  blinds: { small: number; big: number };
   potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[] }>;
   showdownSummary: {
     reason: 'fold' | 'cards';
@@ -88,9 +90,11 @@ export const IntegratedPokerGame: React.FC = () => {
     communityCards: [],
     pot: 0,
     currentBet: 0,
+    lastRaiseSize: 0,
     currentPlayerIndex: 0,
     currentPlayerId: null,
     amountToCall: 0,
+    blinds: { small: 0, big: 0 },
     potBreakdown: [],
     showdownSummary: null,
     canHumanAct: false,
@@ -483,7 +487,8 @@ export const IntegratedPokerGame: React.FC = () => {
             onCall={handleCall}
             onRaise={handleRaise}
             callAmount={gameState.amountToCall || 0}
-            currentBet={gameState.currentBet || 20}
+            currentBet={gameState.currentBet ?? 0}
+            minRaiseSize={gameState.lastRaiseSize || gameState.blinds?.big || 10}
             playerChips={legacyPlayers[0]?.chips || 1000}
             potSize={gameState.pot || 0}
             disabled={!gameState.canHumanAct}

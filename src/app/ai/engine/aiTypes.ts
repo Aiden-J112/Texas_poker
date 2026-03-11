@@ -21,6 +21,7 @@ export interface AIGameState {
   communityCards: AICard[];
   pot: number;
   currentBet: number;
+  lastRaiseSize: number;
   minBet: number;
   gameStage: 'preflop' | 'flop' | 'turn' | 'river' | 'showdown' | 'idle';
   currentPlayerId: number;

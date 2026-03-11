@@ -36,9 +36,11 @@ interface AdapterState {
   communityCards: Array<{ suit: string; rank: string; id?: string }>;
   pot: number;
   currentBet: number;
+  lastRaiseSize: number;
   currentPlayerIndex: number;
   currentPlayerId: number | null;
   amountToCall: number;
+  blinds: { small: number; big: number };
   potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[] }>;
   showdownSummary: ShowdownSummary | null;
   canHumanAct: boolean;
@@ -186,9 +188,11 @@ export class SimpleGameAdapter {
       communityCards: snapshot.communityCards,
       pot: snapshot.pot,
       currentBet: snapshot.currentBet,
+      lastRaiseSize: snapshot.lastRaiseSize,
       currentPlayerIndex: snapshot.currentPlayerIndex,
       currentPlayerId: currentPlayer?.id ?? null,
       amountToCall,
+      blinds: snapshot.blinds,
       potBreakdown: this.gameStateManager.getPotBreakdown(),
       showdownSummary: this.showdownSummary,
       canHumanAct: this.isHumanTurn(),
