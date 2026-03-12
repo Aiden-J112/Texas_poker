@@ -11,6 +11,8 @@ interface ControlsProps {
   callAmount: number;
   currentBet: number;
   minRaiseSize: number;
+  bigBlind: number;
+  gameStage: 'idle' | 'pre-flop' | 'flop' | 'turn' | 'river' | 'showdown';
   playerChips: number;
   potSize: number;
   disabled?: boolean;
@@ -24,6 +26,8 @@ export const Controls: React.FC<ControlsProps> = ({
   callAmount,
   currentBet, 
   minRaiseSize,
+  bigBlind,
+  gameStage,
   playerChips,
   potSize,
   disabled 
@@ -56,6 +60,18 @@ export const Controls: React.FC<ControlsProps> = ({
 
   const isCheckAction = callAmount <= 0;
   const isBetAction = currentBet <= 0;
+  const isPreflop = gameStage === 'pre-flop';
+  const targetThreeBbTotal = bigBlind * 3;
+  const targetThreeBbRaise = targetThreeBbTotal - currentBet;
+  const canQuickThreeBb = isPreflop
+    && bigBlind > 0
+    && targetThreeBbRaise >= normalizedMinRaise
+    && targetThreeBbRaise <= playerChips;
+
+  const handleThreeBb = () => {
+      if (!canQuickThreeBb) return;
+      setRaiseAmount(targetThreeBbRaise);
+  };
 
   return (
     <div className={clsx(
@@ -83,6 +99,14 @@ export const Controls: React.FC<ControlsProps> = ({
           <div className="flex flex-col w-32 md:w-48 gap-2">
             <div className="flex justify-between items-center text-xs font-medium text-slate-300">
                <div className="flex gap-1">
+                 {canQuickThreeBb && (
+                   <button 
+                      onClick={handleThreeBb} 
+                      className="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 rounded border border-slate-600 transition-colors"
+                   >
+                      3BB
+                   </button>
+                 )}
                  <button 
                     onClick={() => setPercentage(0.5)} 
                     className="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 rounded border border-slate-600 transition-colors"

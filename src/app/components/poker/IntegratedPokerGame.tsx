@@ -489,6 +489,8 @@ export const IntegratedPokerGame: React.FC = () => {
             callAmount={gameState.amountToCall || 0}
             currentBet={gameState.currentBet ?? 0}
             minRaiseSize={gameState.lastRaiseSize || gameState.blinds?.big || 10}
+            bigBlind={gameState.blinds?.big || 0}
+            gameStage={gameState.stage}
             playerChips={legacyPlayers[0]?.chips || 1000}
             potSize={gameState.pot || 0}
             disabled={!gameState.canHumanAct}

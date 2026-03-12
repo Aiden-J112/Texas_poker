@@ -515,14 +515,16 @@ export class GameStateManager {
     const previousBet = this.currentBet;
     const minRaiseSize = previousBet === 0 ? this.blinds.big : this.lastRaiseSize;
     const minRaiseTotal = previousBet + minRaiseSize;
-    const intendedTotal = amountToCall + amount;
-    const totalAmount = Math.min(intendedTotal, player.chips);
-    const isAllIn = totalAmount >= player.chips;
-
+    const requestedTotal = previousBet + amount;
+    const maxTotal = player.chipsInPot + player.chips;
+    const actualTotal = Math.min(requestedTotal, maxTotal);
+    const addAmount = Math.max(0, actualTotal - player.chipsInPot);
     const epsilon = 0.001;
-    if (totalAmount + epsilon < minRaiseTotal) {
+    const isAllIn = addAmount + epsilon >= player.chips;
+
+    if (actualTotal + epsilon < minRaiseTotal) {
       if (isAllIn) {
-        return this.placeBet(playerId, totalAmount, false);
+        return this.placeBet(playerId, addAmount, false);
       }
       return {
         success: false,
@@ -530,9 +532,9 @@ export class GameStateManager {
       };
     }
 
-    const result = this.placeBet(playerId, totalAmount, true);
-    if (result.success && totalAmount - previousBet > epsilon) {
-      this.lastRaiseSize = totalAmount - previousBet;
+    const result = this.placeBet(playerId, addAmount, true);
+    if (result.success && actualTotal - previousBet > epsilon) {
+      this.lastRaiseSize = actualTotal - previousBet;
     }
     return result;
   }

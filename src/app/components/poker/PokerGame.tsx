@@ -349,6 +349,8 @@ export const PokerGame: React.FC = () => {
                 callAmount={20}
                 currentBet={20}
                 minRaiseSize={20}
+                bigBlind={10}
+                gameStage={gameStage}
                 playerChips={players[0].chips}
                 potSize={pot}
               />

@@ -1,16 +1,28 @@
-// 动作采样器
-// 根据策略引擎输出的概率分布，采样动作并加入一定随机性，避免过于机械的决策
-import { AIPlayerState } from './aiTypes';
-import { AIConfig } from '../config/aiConfig';
+// action_sampler.ts
+// Sample a final action and amount from a strategy distribution.
 
-export interface ActionProbability {
-  action: string;
-  probability: number;
-}
+import { AIConfig } from '../config/aiConfig';
+import { BoardTexture } from '../strategy/abstractions';
+import { HandCategory } from '../strategy/buckets';
+import { AIStyleProfile } from '../strategy/styleProfile';
 
 export interface ActionDecision {
   action: string;
   amount: number;
+}
+
+export interface ActionSamplingContext {
+  distribution: Record<string, number>;
+  callAmount: number;
+  minRaiseSize: number;
+  maxRaise: number;
+  currentBet: number;
+  bigBlind: number;
+  gameStage: 'preflop' | 'flop' | 'turn' | 'river' | 'showdown' | 'idle';
+  pot: number;
+  handCategory: HandCategory;
+  boardTexture: BoardTexture;
+  style: AIStyleProfile;
 }
 
 export class ActionSampler {
@@ -20,83 +32,97 @@ export class ActionSampler {
     this.config = config;
   }
 
-  // 从概率分布中采样动作
-  sampleAction(probabilities: ActionProbability[]): string {
-    // 归一化概率
-    const totalProbability = probabilities.reduce((sum, p) => sum + p.probability, 0);
-    const normalizedProbabilities = probabilities.map(p => ({
-      action: p.action,
-      probability: p.probability / totalProbability
-    }));
+  makeDecision(context: ActionSamplingContext): ActionDecision {
+    const fallback = context.callAmount > 0 ? 'call' : 'check';
+    const action = this.pickAction(context.distribution, fallback);
 
-    // 生成随机数
-    const random = Math.random();
-    let cumulativeProbability = 0;
+    if (action === 'call') {
+      return { action: 'call', amount: context.callAmount };
+    }
 
-    // 根据概率选择动作
-    for (const p of normalizedProbabilities) {
-      cumulativeProbability += p.probability;
-      if (random <= cumulativeProbability) {
-        return p.action;
+    if (action === 'raise') {
+      const amount = this.calculateRaiseAmount(context);
+      if (amount <= 0) {
+        return {
+          action: fallback,
+          amount: fallback === 'call' ? context.callAmount : 0
+        };
+      }
+      return { action: 'raise', amount };
+    }
+
+    return { action, amount: 0 };
+  }
+
+  private pickAction(distribution: Record<string, number>, fallback: string): string {
+    const entries = Object.entries(distribution).filter(([, value]) => value > 0);
+    if (entries.length === 0) {
+      return fallback;
+    }
+
+    const total = entries.reduce((sum, [, value]) => sum + value, 0);
+    if (total <= 0) {
+      return fallback;
+    }
+
+    let roll = Math.random() * total;
+    for (const [action, value] of entries) {
+      roll -= value;
+      if (roll <= 0) {
+        return action;
       }
     }
 
-    // 默认返回第一个动作
-    return probabilities[0]?.action || 'fold';
+    return entries[0][0];
   }
 
-  // 生成动作概率分布
-  generateProbabilities(player: AIPlayerState, callAmount: number, validActions: string[]): ActionProbability[] {
-    const probabilities: ActionProbability[] = [];
+  private calculateRaiseAmount(context: ActionSamplingContext): number {
+    if (context.maxRaise <= 0) {
+      return 0;
+    }
 
-    // 根据AI配置和游戏状态生成概率
-    validActions.forEach(action => {
-      let probability = 0;
+    const preflopQuickRaise = this.getPreflopThreeBbRaise(context);
+    if (preflopQuickRaise > 0) {
+      return Math.min(preflopQuickRaise, context.maxRaise);
+    }
 
-      switch (action) {
-        case 'call':
-          // 初级AI几乎总是跟注
-          probability = 0.8;
-          break;
-        case 'check':
-          // 可以check时优先check
-          probability = 0.9;
-          break;
-        case 'bet':
-          // 偶尔下注
-          probability = 0.2;
-          break;
-        case 'fold':
-          // 很少弃牌
-          probability = 0.05;
-          break;
-      }
+    let baseAmount = 0;
 
-      probabilities.push({ action, probability });
-    });
-
-    return probabilities;
-  }
-
-  // 计算动作金额
-  calculateActionAmount(action: string, player: AIPlayerState, callAmount: number, minRaise: number): number {
-    switch (action) {
-      case 'call':
-        return callAmount;
-      case 'bet':
-      case 'raise':
-        return Math.min(minRaise, player.chips);
+    switch (context.handCategory) {
+      case 'nuts':
+      case 'strongMade':
+        baseAmount = context.pot * 0.9;
+        break;
+      case 'mediumMade':
+      case 'draw':
+        baseAmount = context.pot * 0.6;
+        break;
+      case 'weak':
+      case 'air':
+        baseAmount = context.pot * 0.4;
+        break;
       default:
-        return 0;
+        baseAmount = context.pot * 0.5;
+        break;
     }
+
+    const rawAmount = Math.max(context.minRaiseSize, Math.floor(baseAmount));
+    return Math.min(rawAmount, context.maxRaise);
   }
 
-  // 生成最终决策
-  makeDecision(player: AIPlayerState, callAmount: number, minRaise: number, validActions: string[]): ActionDecision {
-    const probabilities = this.generateProbabilities(player, callAmount, validActions);
-    const action = this.sampleAction(probabilities);
-    const amount = this.calculateActionAmount(action, player, callAmount, minRaise);
+  private getPreflopThreeBbRaise(context: ActionSamplingContext): number {
+    if (context.gameStage !== 'preflop') {
+      return 0;
+    }
+    if (context.bigBlind <= 0) {
+      return 0;
+    }
 
-    return { action, amount };
+    const targetTotal = context.bigBlind * 3;
+    const targetRaiseSize = targetTotal - context.currentBet;
+    if (targetRaiseSize < context.minRaiseSize) {
+      return 0;
+    }
+    return targetRaiseSize;
   }
 }

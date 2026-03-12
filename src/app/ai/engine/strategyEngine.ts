@@ -2,11 +2,17 @@
 
 import { AIPlayerState, AIGameState } from './aiTypes';
 import { EquityCalculator } from '../evaluation/equityCalculator';
-import { ActionDecision } from './actionSampler';
-import { AbstractState, buildAbstractState } from '../strategy/abstractions';
-import { getHandCategory } from '../strategy/buckets';
+import { AbstractState, BoardTexture, buildAbstractState } from '../strategy/abstractions';
+import { getHandCategory, HandCategory } from '../strategy/buckets';
 import { AIStyleProfile } from '../strategy/styleProfile';
 
+export interface StrategyResult {
+  distribution: Record<string, number>;
+  handCategory: HandCategory;
+  boardTexture: BoardTexture;
+  validActions: string[];
+  callAmount: number;
+}
 
 export class StrategyEngine {
   private equityCalculator: EquityCalculator;
@@ -17,7 +23,7 @@ export class StrategyEngine {
     this.style = style;
   }
 
-  generateDecision(player: AIPlayerState, gameState: AIGameState): ActionDecision {
+  generateDecision(player: AIPlayerState, gameState: AIGameState): StrategyResult {
     const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
     const validActions = this.getValidActions(player, gameState);
 
@@ -28,27 +34,44 @@ export class StrategyEngine {
       this.equityCalculator
     );
 
-    const strategy = this.computeStrategyDistribution(
-      abstractState,
-      validActions
+    const handCategory = getHandCategory(
+      abstractState.equity,
+      abstractState.hasFlushDraw || abstractState.hasStraightDraw
     );
 
-    return this.sampleAction(strategy, callAmount, gameState);
+    const distribution = this.computeStrategyDistribution(
+      abstractState,
+      validActions,
+      handCategory,
+      callAmount
+    );
+
+    return {
+      distribution,
+      handCategory,
+      boardTexture: abstractState.boardTexture,
+      validActions,
+      callAmount
+    };
   }
 
   private getValidActions(player: AIPlayerState, gameState: AIGameState): string[] {
     const actions: string[] = [];
     const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
 
-    if (callAmount > 0 && player.chips >= callAmount) {
-      actions.push('call');
-      actions.push('fold');
-    } else {
-      actions.push('check');
+    if (player.chips <= 0) {
+      return actions;
     }
 
-    if (player.chips > callAmount) {
-      actions.push('bet');
+    if (callAmount === 0) {
+      actions.push('check');
+      actions.push('raise');
+    } else {
+      actions.push('fold');
+      actions.push('call');
+      if (player.chips > callAmount) {
+        actions.push('raise');
+      }
     }
 
     return actions;
@@ -56,96 +79,81 @@ export class StrategyEngine {
 
   private computeStrategyDistribution(
     state: AbstractState,
-    validActions: string[]
+    validActions: string[],
+    category: HandCategory,
+    callAmount: number
   ): Record<string, number> {
     const { equity, potOdds } = state;
 
-
-
-    const category = getHandCategory(
-      state.equity,
-      state.hasFlushDraw || state.hasStraightDraw
-    );
-
-
     const dist: Record<string, number> = {};
 
-    // --- 基础 EV 判断 ---
+    // --- Base EV check ---
     const isPlusEV = equity > potOdds;
 
     if (!isPlusEV) {
-      dist['fold'] = 1 - this.style.looseFactor;
-      dist['call'] = this.style.looseFactor;
+      const foldCap = 0.75;
+      const fold = Math.min(1 - this.style.looseFactor, foldCap);
+      const call = 1 - fold;
+      dist['fold'] = fold;
+      dist['call'] = call;
+
+      if (category === 'draw') {
+        const raise = Math.min(0.12, this.style.semiBluffRate);
+        dist['raise'] = raise;
+        dist['call'] = Math.max(0, call - raise);
+      }
+
+      if (category === 'air') {
+        const raise = Math.min(0.1, Math.max(0.05, this.style.bluffRate));
+        dist['raise'] = raise;
+        dist['call'] = Math.max(0, (dist['call'] || 0) - raise);
+      }
     } else {
       switch (category) {
-
         case 'nuts':
-          dist['bet'] = 0.9;
-          dist['call'] = 0.1;
+          dist['raise'] = 0.95;
+          dist['call'] = 0.05;
           break;
 
         case 'strongMade':
-          dist['bet'] = this.style.aggression;
-          dist['call'] = 1 - this.style.aggression;
+          dist['raise'] = Math.max(0.55, this.style.aggression);
+          dist['call'] = 1 - dist['raise'];
           break;
 
         case 'mediumMade':
-          dist['call'] = 0.6;
-          dist['bet'] = this.style.semiBluffRate;
-          dist['fold'] = 1 - 0.6 - this.style.semiBluffRate;
+          dist['call'] = 0.55;
+          dist['raise'] = Math.min(0.35, this.style.semiBluffRate + 0.1);
+          dist['fold'] = Math.max(0, 1 - dist['call'] - dist['raise']);
           break;
 
         case 'draw':
-          dist['bet'] = this.style.semiBluffRate;
-          dist['call'] = 0.5;
-          dist['fold'] = 1 - this.style.semiBluffRate - 0.5;
+          dist['raise'] = Math.min(0.4, this.style.semiBluffRate + 0.15);
+          dist['call'] = 0.45;
+          dist['fold'] = Math.max(0, 1 - dist['raise'] - dist['call']);
           break;
 
         case 'weak':
-          dist['call'] = this.style.looseFactor;
-          dist['fold'] = 1 - this.style.looseFactor;
+          dist['call'] = Math.max(this.style.looseFactor, 0.2);
+          dist['fold'] = 1 - dist['call'];
           break;
 
         case 'air':
-          dist['bet'] = this.style.bluffRate;
-          dist['fold'] = 1 - this.style.bluffRate;
+          dist['raise'] = Math.min(0.35, Math.max(this.style.bluffRate, 0.15));
+          dist['fold'] = 1 - dist['raise'];
           break;
       }
+    }
 
+    if (callAmount === 0) {
+      const checkProbability = (dist['call'] || 0) + (dist['fold'] || 0);
+      if (checkProbability > 0) {
+        dist['check'] = (dist['check'] || 0) + checkProbability;
+      }
+      delete dist['call'];
+      delete dist['fold'];
     }
 
     return this.normalize(dist, validActions);
-  }
-
-  private sampleAction(
-    distribution: Record<string, number>,
-    callAmount: number,
-    gameState: AIGameState
-  ): ActionDecision {
-    const action = this.weightedRandom(distribution);
-
-    if (action === 'call') {
-      return { action: 'call', amount: callAmount };
-    }
-
-    if (action === 'bet') {
-      const betSize = Math.floor(gameState.pot * this.style.betSizing);
-      return { action: 'bet', amount: betSize };
-    }
-
-    return { action, amount: 0 };
-  }
-
-  private weightedRandom(dist: Record<string, number>): string {
-    const r = Math.random();
-    let sum = 0;
-
-    for (const key in dist) {
-      sum += dist[key];
-      if (r <= sum) return key;
-    }
-
-    return Object.keys(dist)[0];
   }
 
   private normalize(
@@ -155,7 +163,7 @@ export class StrategyEngine {
     let total = 0;
 
     for (const action of validActions) {
-      total += dist[action] || 0; 
+      total += dist[action] || 0;
     }
 
     if (total === 0) {

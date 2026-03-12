@@ -1,8 +1,8 @@
-// AI管理器
-// 整合所有AI模块，作为AI的核心入口
+// AI manager
+// Integrates AI modules and serves as the decision entry.
 import { AIPlayerState, AIGameState } from './aiTypes';
 import { StrategyEngine } from './strategyEngine';
-import { ActionSampler } from './actionSampler';
+import { ActionDecision, ActionSampler } from './actionSampler';
 import { AIConfig, defaultConfig } from '../config/aiConfig';
 import { HandEvaluator } from '../evaluation/handEvaluator';
 import { EquityCalculator } from '../evaluation/equityCalculator';
@@ -11,14 +11,15 @@ import { MonteCarloSimulator } from '../utils/monteCarlo';
 import { AIStyleProfile } from '../strategy/styleProfile';
 
 export interface AIDecision {
-  action: string; // 动作类型: 'fold', 'check', 'call', 'bet', 'raise'
-  amount: number; // 动作金额
-  confidence: number; // 决策置信度 (0-1)
-  reasoning: string; // 决策理由
+  action: string; // 'fold' | 'check' | 'call' | 'raise'
+  amount: number; // raise extra amount
+  confidence: number; // 0-1
+  reasoning: string;
 }
 
 export class AIManager {
   private config: AIConfig;
+  private styleProfile: AIStyleProfile;
   private strategyEngine: StrategyEngine;
   private actionSampler: ActionSampler;
   private handEvaluator: HandEvaluator;
@@ -28,17 +29,9 @@ export class AIManager {
 
   constructor(config: AIConfig = defaultConfig) {
     this.config = config;
-    
-    // 从 AIConfig 构建 AIStyleProfile
-    const styleProfile: AIStyleProfile = {
-      aggression: config.aggression,
-      bluffRate: config.bluffRate,
-      semiBluffRate: 0.2, // 默认值
-      looseFactor: 0.1, // 默认值
-      betSizing: 0.6 // 默认值
-    };
-    
-    this.strategyEngine = new StrategyEngine(styleProfile);
+    this.styleProfile = this.buildStyleProfile(config);
+
+    this.strategyEngine = new StrategyEngine(this.styleProfile);
     this.actionSampler = new ActionSampler(config);
     this.handEvaluator = new HandEvaluator();
     this.equityCalculator = new EquityCalculator(config.monteCarloSamples);
@@ -46,77 +39,47 @@ export class AIManager {
     this.monteCarloSimulator = new MonteCarloSimulator();
   }
 
-  // 为AI玩家选择动作
   chooseAction(player: AIPlayerState, gameState: AIGameState): AIDecision {
-    // 分析牌面
     const boardAnalysis = this.boardAnalyzer.analyzeBoard(gameState.communityCards);
-    
-    // 评估手牌强度
     const handRank = this.handEvaluator.evaluateHand(player.cards, gameState.communityCards);
-    
-    // 计算胜率
     const equityResult = this.equityCalculator.calculateEquity(player.cards, gameState.communityCards);
-    
-    // 使用策略引擎生成决策
-    const strategyDecision = this.strategyEngine.generateDecision(player, gameState);
-    
-    // 获取有效动作
-    const validActions = this.getValidActions(player, gameState);
-    
-    // 计算跟注金额和最小加注金额
-    const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
-    const minRaise = Math.max(1, gameState.lastRaiseSize || gameState.minBet);
-    
-    // 使用动作采样器生成最终决策
-    const samplerDecision = this.actionSampler.makeDecision(player, callAmount, minRaise, validActions);
-    
-    // 整合决策
-    const finalDecision = this.integrateDecisions(strategyDecision, samplerDecision, handRank, equityResult, boardAnalysis);
-    
-    return finalDecision;
+
+    const strategyResult = this.strategyEngine.generateDecision(player, gameState);
+    const callAmount = strategyResult.callAmount;
+    const minRaiseSize = Math.max(1, gameState.lastRaiseSize || gameState.minBet);
+    const maxRaise = Math.max(0, player.chips - callAmount);
+
+    const samplerDecision = this.actionSampler.makeDecision({
+      distribution: strategyResult.distribution,
+      callAmount,
+      minRaiseSize,
+      maxRaise,
+      currentBet: gameState.currentBet,
+      bigBlind: gameState.minBet,
+      gameStage: gameState.gameStage,
+      pot: gameState.pot,
+      handCategory: strategyResult.handCategory,
+      boardTexture: strategyResult.boardTexture,
+      style: this.styleProfile
+    });
+
+    return this.integrateDecisions(
+      samplerDecision,
+      handRank,
+      equityResult,
+      boardAnalysis
+    );
   }
 
-  // 获取有效动作
-  private getValidActions(player: AIPlayerState, gameState: AIGameState): string[] {
-    const actions: string[] = [];
-    const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
-
-    if (player.chips > 0) {
-      if (callAmount > 0) {
-        actions.push('call');
-        if (player.chips > callAmount) {
-          actions.push('bet');
-        }
-      } else {
-        actions.push('check');
-        if (player.chips > 0) {
-          actions.push('bet');
-        }
-      }
-
-      actions.push('fold');
-    }
-
-    return actions;
-  }
-
-  // 整合多个决策源的结果
   private integrateDecisions(
-    strategyDecision: any,
-    samplerDecision: any,
+    samplerDecision: ActionDecision,
     handRank: any,
     equityResult: any,
     boardAnalysis: any
   ): AIDecision {
-    // 简化版：使用策略引擎的决策
-    // 实际应用中应该基于多个决策源的权重进行整合
-    const action = strategyDecision.action;
-    const amount = strategyDecision.amount;
-    
-    // 计算置信度
+    const action = samplerDecision.action;
+    const amount = samplerDecision.amount;
     const confidence = this.calculateConfidence(handRank, equityResult, boardAnalysis);
-    
-    // 生成决策理由
     const reasoning = this.generateReasoning(action, handRank, equityResult, boardAnalysis);
 
     return {
@@ -127,57 +90,42 @@ export class AIManager {
     };
   }
 
-  // 计算决策置信度
   private calculateConfidence(handRank: any, equityResult: any, boardAnalysis: any): number {
-    // 基于手牌强度、胜率和牌面分析计算置信度
     const handStrength = handRank.strength || 0.5;
     const winRate = equityResult.winRate || 0.5;
     const boardPotential = boardAnalysis.potential || 0.5;
-    
+
     return (handStrength + winRate + boardPotential) / 3;
   }
 
-  // 生成决策理由
   private generateReasoning(action: string, handRank: any, equityResult: any, boardAnalysis: any): string {
     switch (action) {
       case 'call':
-        return `基于手牌强度 ${(handRank.strength * 100).toFixed(0)}% 和胜率 ${(equityResult.winRate * 100).toFixed(0)}%，选择跟注。`;
+        return `��������ǿ�� ${(handRank.strength * 100).toFixed(0)}% ��ʤ�� ${(equityResult.winRate * 100).toFixed(0)}%��ѡ���ע��`;
       case 'check':
-        return `当前无需跟注，选择check。`;
-      case 'bet':
-        return `基于牌面潜力 ${(boardAnalysis.potential * 100).toFixed(0)}%，选择下注。`;
+        return '��ǰ�����ע��ѡ�� check��';
+      case 'raise':
+        return `��������Ǳ�� ${(boardAnalysis.potential * 100).toFixed(0)}%��ѡ���ע��`;
       case 'fold':
-        return `手牌强度不足，选择弃牌。`;
+        return '����ǿ�Ȳ��㣬ѡ�����ơ�';
       default:
-        return `基于游戏状态选择 ${action}。`;
+        return `������Ϸ״̬��ѡ�� ${action}��`;
     }
   }
 
-  // 获取AI配置
   getConfig(): AIConfig {
     return { ...this.config };
   }
 
-  // 设置AI配置
   setConfig(config: AIConfig): void {
     this.config = config;
-    
-    // 从 AIConfig 构建 AIStyleProfile
-    const styleProfile: AIStyleProfile = {
-      aggression: config.aggression,
-      bluffRate: config.bluffRate,
-      semiBluffRate: 0.2, // 默认值
-      looseFactor: 0.1, // 默认值
-      betSizing: 0.6 // 默认值
-    };
-    
-    // 重新初始化依赖配置的模块
-    this.strategyEngine = new StrategyEngine(styleProfile);
+    this.styleProfile = this.buildStyleProfile(config);
+
+    this.strategyEngine = new StrategyEngine(this.styleProfile);
     this.actionSampler = new ActionSampler(config);
     this.equityCalculator = new EquityCalculator(config.monteCarloSamples);
   }
 
-  // 获取AI难度
   getDifficulty(): string {
     if (this.config.aggression < 0.4 && this.config.bluffRate < 0.2) {
       return 'easy';
@@ -188,10 +136,9 @@ export class AIManager {
     }
   }
 
-  // 设置AI难度
   setDifficulty(difficulty: string): void {
     let newConfig: AIConfig;
-    
+
     switch (difficulty) {
       case 'easy':
         newConfig = {
@@ -229,7 +176,17 @@ export class AIManager {
       default:
         newConfig = defaultConfig;
     }
-    
+
     this.setConfig(newConfig);
+  }
+
+  private buildStyleProfile(config: AIConfig): AIStyleProfile {
+    return {
+      aggression: config.aggression,
+      bluffRate: config.bluffRate,
+      semiBluffRate: 0.2,
+      looseFactor: 0.1,
+      betSizing: 0.6
+    };
   }
 }
