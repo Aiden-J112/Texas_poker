@@ -340,7 +340,7 @@ export const PokerGame: React.FC = () => {
 
       {/* Controls Fixed at bottom of screen or relative to player */}
       {gameStage !== 'idle' && gameStage !== 'showdown' && (
-          <div className="fixed bottom-4 md:bottom-8 z-40">
+          <div className="fixed bottom-4 md:bottom-8 left-1/2 -translate-x-[55%] z-40">
               <Controls 
                 onFold={handleFold}
                 onCheck={handleCheck}

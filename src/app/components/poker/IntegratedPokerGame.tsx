@@ -3,6 +3,7 @@ import { Player } from './Player';
 import { Controls } from './Controls';
 import { Card } from './Card';
 import { Card as CardType, HandResult } from './utils';
+import { Hand } from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
 import { clsx } from 'clsx';
@@ -79,6 +80,54 @@ const POSITION_COORDS = {
   top: { x: 0, y: -250 },
   left: { x: -400, y: 0 },
   right: { x: 400, y: 0 }
+};
+
+const toSolverCard = (card: CardType) => {
+  const suit = card.suit.charAt(0);
+  const rank = card.rank === '10' ? 'T' : card.rank;
+  return `${rank}${suit}`;
+};
+
+const getStreetLabel = (communityCount: number) => {
+  if (communityCount === 0) return '翻前';
+  if (communityCount === 3) return '翻牌';
+  if (communityCount === 4) return '转牌';
+  if (communityCount >= 5) return '河牌';
+  return '回合中';
+};
+
+const buildHandPreview = (holeCards: CardType[], communityCards: CardType[]) => {
+  const hole = holeCards || [];
+  const board = communityCards || [];
+
+  if (hole.length < 2) {
+    return {
+      title: '等待发牌',
+      description: '尚未拿到手牌。'
+    };
+  }
+
+  if (hole.length + board.length < 5) {
+    return {
+      title: `当前手牌（${getStreetLabel(board.length)}）`,
+      description: '未成牌，等待公共牌。'
+    };
+  }
+
+  try {
+    const solverCards = [...hole, ...board].map(toSolverCard);
+    // @ts-ignore pokersolver typing is loose
+    const solved = Hand.solve(solverCards);
+    return {
+      title: solved?.name || '手牌',
+      description: solved?.descr || '牌型识别中。'
+    };
+  } catch (error) {
+    return {
+      title: '手牌',
+      description: '牌型识别中。'
+    };
+  }
 };
 
 export const IntegratedPokerGame: React.FC = () => {
@@ -245,6 +294,8 @@ export const IntegratedPokerGame: React.FC = () => {
   const canStart = botCount >= 1;
   const seatPositions = getSeatPositions(seatCount);
   const playersById = new Map(legacyPlayers.map(player => [player.id, player]));
+  const humanPlayer = legacyPlayers.find(player => player.id === 0);
+  const handPreview = buildHandPreview(humanPlayer?.cards || [], gameState.communityCards || []);
 
   return (
     <div className="w-full h-screen bg-slate-900 flex items-center justify-center overflow-hidden p-2 md:p-8">
@@ -479,22 +530,32 @@ export const IntegratedPokerGame: React.FC = () => {
         )}
       </div>
 
-      {gameState.stage !== 'idle' && gameState.stage !== 'showdown' && (
-        <div className="fixed bottom-4 md:bottom-8 z-40">
-          <Controls
-            onFold={handleFold}
-            onCheck={handleCheck}
-            onCall={handleCall}
-            onRaise={handleRaise}
-            callAmount={gameState.amountToCall || 0}
-            currentBet={gameState.currentBet ?? 0}
-            minRaiseSize={gameState.lastRaiseSize || gameState.blinds?.big || 10}
-            bigBlind={gameState.blinds?.big || 0}
-            gameStage={gameState.stage}
-            playerChips={legacyPlayers[0]?.chips || 1000}
-            potSize={gameState.pot || 0}
-            disabled={!gameState.canHumanAct}
-          />
+      {gameState.stage !== 'idle' && (
+        <div className="fixed bottom-4 md:bottom-8 left-1/2 -translate-x-[55%] z-40 flex items-end gap-3">
+          {gameState.stage !== 'showdown' && (
+            <Controls
+              onFold={handleFold}
+              onCheck={handleCheck}
+              onCall={handleCall}
+              onRaise={handleRaise}
+              callAmount={gameState.amountToCall || 0}
+              currentBet={gameState.currentBet ?? 0}
+              minRaiseSize={gameState.lastRaiseSize || gameState.blinds?.big || 10}
+              bigBlind={gameState.blinds?.big || 0}
+              gameStage={gameState.stage}
+              playerChips={legacyPlayers[0]?.chips || 1000}
+              potSize={gameState.pot || 0}
+              disabled={!gameState.canHumanAct}
+            />
+          )}
+
+          {humanPlayer && (
+            <div className="bg-black/90 backdrop-blur-md text-white px-4 py-3 rounded-xl border border-yellow-500/40 shadow-2xl max-w-[260px]">
+              <div className="text-xs text-slate-400 tracking-widest uppercase">My Hand</div>
+              <div className="text-base font-bold text-yellow-400 leading-none mt-1">{handPreview.title}</div>
+              <div className="text-xs text-slate-200 mt-1">{handPreview.description}</div>
+            </div>
+          )}
         </div>
       )}
     </div>

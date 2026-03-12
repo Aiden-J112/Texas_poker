@@ -219,6 +219,18 @@ describe('GameStateManager', () => {
       expect(gameState.getCurrentBet()).toBe(50);
     });
 
+    test('小盲翻前最小加注可用', () => {
+      const players = gameState.getPlayers();
+      expect(players[0].chipsInPot).toBe(5); // 小盲
+      expect(gameState.getCurrentBet()).toBe(10); // 大盲
+
+      const result = gameState.raise(1, 10); // raiseSize=10，总额到20
+
+      expect(result.success).toBe(true);
+      expect(gameState.getPlayers()[0].chipsInPot).toBe(20); // 5 + 15
+      expect(gameState.getCurrentBet()).toBe(20);
+    });
+
     test('最小加注验证', () => {
       gameState.placeBet(2, 10); // currentBet = 20
       

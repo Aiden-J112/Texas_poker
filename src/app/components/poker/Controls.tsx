@@ -35,6 +35,7 @@ export const Controls: React.FC<ControlsProps> = ({
   const normalizedMinRaise = Math.max(1, minRaiseSize);
   // Ensure we don't exceed player chips (allow short all-in below min)
   const safeMinRaise = Math.min(normalizedMinRaise, playerChips);
+  const maxRaiseSize = Math.max(0, playerChips - callAmount);
   
   const [raiseAmount, setRaiseAmount] = useState(safeMinRaise);
 
@@ -66,7 +67,11 @@ export const Controls: React.FC<ControlsProps> = ({
   const canQuickThreeBb = isPreflop
     && bigBlind > 0
     && targetThreeBbRaise >= normalizedMinRaise
-    && targetThreeBbRaise <= playerChips;
+    && targetThreeBbRaise <= maxRaiseSize;
+  const actionContribution = Math.min(
+    playerChips,
+    isBetAction ? raiseAmount : callAmount + raiseAmount
+  );
 
   const handleThreeBb = () => {
       if (!canQuickThreeBb) return;
@@ -75,7 +80,7 @@ export const Controls: React.FC<ControlsProps> = ({
 
   return (
     <div className={clsx(
-      "absolute bottom-4 right-4 md:right-8 flex items-center gap-2 md:gap-4 p-3 md:p-4 bg-slate-900/90 backdrop-blur rounded-xl border border-slate-700 shadow-2xl transition-opacity",
+      "flex items-center gap-2 md:gap-4 p-3 md:p-4 bg-slate-900/90 backdrop-blur rounded-xl border border-slate-700 shadow-2xl transition-opacity",
       disabled && "opacity-50 pointer-events-none"
     )}>
       <button 
@@ -96,7 +101,7 @@ export const Controls: React.FC<ControlsProps> = ({
 
       {/* Bet / Raise Controls */}
       <div className="flex items-center gap-3 md:gap-4">
-          <div className="flex flex-col w-32 md:w-48 gap-2">
+          <div className="flex flex-col w-40 md:w-64 gap-2">
             <div className="flex justify-between items-center text-xs font-medium text-slate-300">
                <div className="flex gap-1">
                  {canQuickThreeBb && (
@@ -120,7 +125,9 @@ export const Controls: React.FC<ControlsProps> = ({
                     All In
                  </button>
                </div>
-               <span className="text-green-400 font-bold">${raiseAmount}</span>
+               <span className="text-green-400 font-bold whitespace-nowrap">
+                 本次投入 ${actionContribution}
+               </span>
             </div>
             
             <Slider.Root 
