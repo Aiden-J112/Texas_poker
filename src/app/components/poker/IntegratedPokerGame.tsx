@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+﻿import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Player } from './Player';
 import { Controls } from './Controls';
 import { Card } from './Card';
@@ -7,9 +7,34 @@ import { Hand } from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
 import { clsx } from 'clsx';
-import { SimpleGameAdapter } from '../../adapters/SimpleGameAdapter';
 
 type GameStage = 'idle' | 'pre-flop' | 'flop' | 'turn' | 'river' | 'showdown';
+
+type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
+
+type ServerMessage =
+  | { type: 'room_joined'; code: string; playerId: number; hostId: number; seatCount: number; botCount: number }
+  | { type: 'room_state'; code: string; hostId: number; seatCount: number; botCount: number; players: RoomPlayer[] }
+  | { type: 'game_state'; code: string; seatCount: number; botCount: number; state: GameStateData }
+  | { type: 'error'; message: string }
+  | { type: 'room_closed'; message: string }
+  | { type: 'kick'; message: string };
+
+type ClientMessage =
+  | { type: 'set_name'; name: string }
+  | { type: 'create_room'; seatCount?: number; botCount?: number }
+  | { type: 'join_room'; code: string }
+  | { type: 'leave_room' }
+  | { type: 'configure_room'; seatCount: number; botCount: number }
+  | { type: 'start_game' }
+  | { type: 'player_action'; action: 'fold' | 'check' | 'call' | 'raise'; amount?: number };
+
+interface RoomPlayer {
+  id: number;
+  name: string;
+  isAI: boolean;
+  seatIndex: number;
+}
 
 interface PlayerState {
   id: number;
@@ -20,6 +45,7 @@ interface PlayerState {
   position: 'bottom' | 'top' | 'left' | 'right' | 'top-left' | 'top-right';
   chipsInPot?: number;
   isDealer?: boolean;
+  seatIndex: number;
 }
 
 interface FlyingChip {
@@ -30,7 +56,18 @@ interface FlyingChip {
 
 interface GameStateData {
   stage: GameStage;
-  players: any[];
+  players: Array<{
+    id: number;
+    name: string;
+    chips: number;
+    cards: CardType[];
+    isActive: boolean;
+    chipsInPot: number;
+    isDealer: boolean;
+    isAI: boolean;
+    position: string;
+    seatIndex: number;
+  }>;
   communityCards: CardType[];
   pot: number;
   currentBet: number;
@@ -93,7 +130,7 @@ const getStreetLabel = (communityCount: number) => {
   if (communityCount === 3) return '翻牌';
   if (communityCount === 4) return '转牌';
   if (communityCount >= 5) return '河牌';
-  return '回合中';
+  return '回合中...';
 };
 
 const buildHandPreview = (holeCards: CardType[], communityCards: CardType[]) => {
@@ -130,81 +167,176 @@ const buildHandPreview = (holeCards: CardType[], communityCards: CardType[]) => 
   }
 };
 
+const initialGameState: GameStateData = {
+  stage: 'idle',
+  players: [],
+  communityCards: [],
+  pot: 0,
+  currentBet: 0,
+  lastRaiseSize: 0,
+  currentPlayerIndex: 0,
+  currentPlayerId: null,
+  amountToCall: 0,
+  blinds: { small: 0, big: 0 },
+  potBreakdown: [],
+  showdownSummary: null,
+  canHumanAct: false,
+  humanValidActions: [],
+  showdownWinnerId: null,
+  showdownReason: null
+};
+
+const getWebSocketUrl = () => {
+  if (typeof window === 'undefined') {
+    return 'ws://localhost:3000/ws';
+  }
+  const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+  return `${protocol}://${window.location.host}/ws`;
+};
+
 export const IntegratedPokerGame: React.FC = () => {
-  const [gameAdapter] = useState(() => new SimpleGameAdapter());
-
-  const [gameState, setGameState] = useState<GameStateData>({
-    stage: 'idle',
-    players: [],
-    communityCards: [],
-    pot: 0,
-    currentBet: 0,
-    lastRaiseSize: 0,
-    currentPlayerIndex: 0,
-    currentPlayerId: null,
-    amountToCall: 0,
-    blinds: { small: 0, big: 0 },
-    potBreakdown: [],
-    showdownSummary: null,
-    canHumanAct: false,
-    humanValidActions: [],
-    showdownWinnerId: null,
-    showdownReason: null
-  });
-
+  const socketRef = useRef<WebSocket | null>(null);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
+  const [playerId, setPlayerId] = useState<number | null>(null);
+  const [roomCode, setRoomCode] = useState<string | null>(null);
+  const [hostId, setHostId] = useState<number | null>(null);
+  const [roomPlayers, setRoomPlayers] = useState<RoomPlayer[]>([]);
+  const [gameState, setGameState] = useState<GameStateData>(initialGameState);
   const [seatCount, setSeatCount] = useState(3);
-  const [botCount, setBotCount] = useState(2);
-  const [autoFillBots, setAutoFillBots] = useState(true);
-
-  const [legacyPlayers, setLegacyPlayers] = useState<PlayerState[]>([
-    { id: 0, name: 'You', chips: 1000, cards: [], isActive: true, position: 'bottom' },
-    { id: 1, name: 'Bot 1', chips: 1000, cards: [], isActive: true, position: 'top-left' },
-    { id: 2, name: 'Bot 2', chips: 1000, cards: [], isActive: true, position: 'top-right' }
-  ]);
+  const [botCount, setBotCount] = useState(1);
+  const [nickname, setNickname] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [winnerIds, setWinnerIds] = useState<number[]>([]);
   const [handResults, setHandResults] = useState<HandResult[]>([]);
   const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
 
-  useEffect(() => {
-    const maxBots = Math.max(0, seatCount - 1);
-    if (autoFillBots) {
-      const next = Math.max(1, maxBots);
-      setBotCount(prev => (prev === next ? prev : next));
+  const isHost = playerId !== null && hostId === playerId;
+
+  const sendMessage = useCallback((message: ClientMessage) => {
+    const socket = socketRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
       return;
     }
-
-    setBotCount(prev => {
-      const next = Math.min(Math.max(0, prev), maxBots);
-      return prev === next ? prev : next;
-    });
-  }, [seatCount, autoFillBots]);
+    socket.send(JSON.stringify(message));
+  }, []);
 
   useEffect(() => {
-    gameAdapter.setOnUpdate((newState: any) => {
-      setGameState(newState);
+    const ws = new WebSocket(getWebSocketUrl());
+    socketRef.current = ws;
+    setConnectionStatus('connecting');
 
-      const updatedPlayers = newState.players.map((p: any) => ({
-        id: p.id,
-        name: p.name,
-        chips: p.chips,
-        cards: p.cards,
-        isActive: p.isActive,
-        position: getPositionByIndex(p.id, seatCount),
-        chipsInPot: p.chipsInPot || 0,
-        isDealer: p.isDealer || false
-      }));
-      setLegacyPlayers(updatedPlayers);
+    ws.onopen = () => {
+      setConnectionStatus('connected');
+    };
+
+    ws.onclose = () => {
+      setConnectionStatus('disconnected');
+    };
+
+    ws.onmessage = event => {
+      const message = JSON.parse(event.data) as ServerMessage;
+      switch (message.type) {
+        case 'room_joined':
+          setRoomCode(message.code);
+          setPlayerId(message.playerId);
+          setHostId(message.hostId);
+          setSeatCount(message.seatCount);
+          setBotCount(message.botCount);
+          setErrorMessage(null);
+          return;
+        case 'room_state':
+          setRoomPlayers(message.players || []);
+          setHostId(message.hostId);
+          setSeatCount(message.seatCount);
+          setBotCount(message.botCount);
+          setGameState(prev => {
+            if (prev.stage !== 'idle') {
+              return prev;
+            }
+            return {
+              ...prev,
+              players: (message.players || []).map(player => ({
+                id: player.id,
+                name: player.name,
+                chips: 1000,
+                cards: [],
+                isActive: true,
+                chipsInPot: 0,
+                isDealer: false,
+                isAI: player.isAI,
+                position: `Seat ${player.seatIndex + 1}`,
+                seatIndex: player.seatIndex
+              }))
+            };
+          });
+          return;
+        case 'game_state':
+          setSeatCount(message.seatCount);
+          setBotCount(message.botCount);
+          setGameState(message.state);
+          return;
+        case 'error':
+          setErrorMessage(message.message);
+          return;
+        case 'room_closed':
+          setRoomCode(null);
+          setRoomPlayers([]);
+          setGameState(initialGameState);
+          setErrorMessage(message.message);
+          return;
+        case 'kick':
+          setRoomCode(null);
+          setRoomPlayers([]);
+          setGameState(initialGameState);
+          setErrorMessage(message.message);
+          return;
+        default:
+          return;
+      }
+    };
+
+    return () => {
+      ws.close();
+    };
+  }, []);
+
+  const displayPlayers = useMemo(() => {
+    if (gameState.players.length > 0) {
+      return gameState.players;
+    }
+    return roomPlayers.map(player => ({
+      id: player.id,
+      name: player.name,
+      chips: 1000,
+      cards: [],
+      isActive: true,
+      chipsInPot: 0,
+      isDealer: false,
+      isAI: player.isAI,
+      position: `Seat ${player.seatIndex + 1}`,
+      seatIndex: player.seatIndex
+    }));
+  }, [gameState.players, roomPlayers]);
+
+  const legacyPlayers = useMemo(() => {
+    const basePlayers = displayPlayers;
+    const selfSeat = basePlayers.find(player => player.id === playerId)?.seatIndex ?? 0;
+    return basePlayers.map(player => {
+      const relativeSeat = ((player.seatIndex - selfSeat) % seatCount + seatCount) % seatCount;
+      return {
+        id: player.id,
+        name: player.name,
+        chips: player.chips,
+        cards: player.cards,
+        isActive: player.isActive,
+        chipsInPot: player.chipsInPot || 0,
+        isDealer: player.isDealer || false,
+        seatIndex: relativeSeat,
+        position: getPositionByIndex(relativeSeat, seatCount)
+      };
     });
-  }, [gameAdapter, seatCount]);
-
-  useEffect(() => {
-    setLegacyPlayers(prev =>
-      prev.map(player => ({
-        ...player,
-        position: getPositionByIndex(player.id, seatCount)
-      }))
-    );
-  }, [seatCount]);
+  }, [displayPlayers, playerId, seatCount]);
 
   const animateBet = (position: PlayerState['position']) => {
     const id = Math.random().toString(36).slice(2, 11);
@@ -223,46 +355,38 @@ export const IntegratedPokerGame: React.FC = () => {
     }
 
     legacyPlayers.forEach(p => {
-      if (p.isActive && p.id !== 0) {
+      if (p.isActive && p.id !== playerId) {
         setTimeout(() => animateBet(p.position), Math.random() * 500);
       }
     });
   };
 
-  const startNewHand = useCallback((useSetup: boolean) => {
-    setWinnerIds([]);
-    setHandResults([]);
-    if (useSetup) {
-      gameAdapter.configurePlayers({ seatCount, botCount });
-    }
-    gameAdapter.startGame();
-  }, [botCount, gameAdapter, seatCount]);
+  const startGame = useCallback(() => {
+    if (!isHost) return;
+    sendMessage({ type: 'start_game' });
+  }, [isHost, sendMessage]);
 
   const handleFold = useCallback(() => {
     if (!gameState.canHumanAct) return;
-    gameAdapter.playerAction('fold');
-  }, [gameAdapter, gameState.canHumanAct]);
+    sendMessage({ type: 'player_action', action: 'fold' });
+  }, [gameState.canHumanAct, sendMessage]);
 
   const handleCheck = useCallback(() => {
     if (!gameState.canHumanAct) return;
-    gameAdapter.playerAction('check');
-  }, [gameAdapter, gameState.canHumanAct]);
+    sendMessage({ type: 'player_action', action: 'check' });
+  }, [gameState.canHumanAct, sendMessage]);
 
   const handleCall = useCallback(() => {
     if (!gameState.canHumanAct) return;
-    const success = gameAdapter.playerAction('call');
-    if (success) {
-      addToPotAnimation('bottom');
-    }
-  }, [addToPotAnimation, gameAdapter, gameState.canHumanAct]);
+    sendMessage({ type: 'player_action', action: 'call' });
+    addToPotAnimation('bottom');
+  }, [addToPotAnimation, gameState.canHumanAct, sendMessage]);
 
   const handleRaise = useCallback((amount: number) => {
     if (!gameState.canHumanAct) return;
-    const success = gameAdapter.playerAction('raise', amount);
-    if (success) {
-      addToPotAnimation('bottom');
-    }
-  }, [addToPotAnimation, gameAdapter, gameState.canHumanAct]);
+    sendMessage({ type: 'player_action', action: 'raise', amount });
+    addToPotAnimation('bottom');
+  }, [addToPotAnimation, gameState.canHumanAct, sendMessage]);
 
   useEffect(() => {
     if (gameState.stage === 'showdown') {
@@ -289,13 +413,49 @@ export const IntegratedPokerGame: React.FC = () => {
   const shouldShowSplitDetails =
     (gameState.showdownSummary?.allInPlayerIds?.length || 0) > 1 &&
     (gameState.showdownSummary?.pots?.length || 0) > 1;
-  const maxBots = Math.max(0, seatCount - 1);
-  const emptySeatCount = Math.max(0, seatCount - 1 - botCount);
-  const canStart = botCount >= 1;
   const seatPositions = getSeatPositions(seatCount);
-  const playersById = new Map(legacyPlayers.map(player => [player.id, player]));
-  const humanPlayer = legacyPlayers.find(player => player.id === 0);
+  const playersBySeat = new Map(legacyPlayers.map(player => [player.seatIndex, player]));
+  const humanPlayer = legacyPlayers.find(player => player.id === playerId);
   const handPreview = buildHandPreview(humanPlayer?.cards || [], gameState.communityCards || []);
+  const canStartGame = isHost && displayPlayers.length >= 2;
+
+  const handleCreateRoom = () => {
+    if (nickname.trim()) {
+      sendMessage({ type: 'set_name', name: nickname.trim() });
+    }
+    sendMessage({ type: 'create_room', seatCount, botCount });
+  };
+
+  const handleJoinRoom = () => {
+    if (!joinCode.trim()) {
+      setErrorMessage('请输入房间邀请码');
+      return;
+    }
+    if (nickname.trim()) {
+      sendMessage({ type: 'set_name', name: nickname.trim() });
+    }
+    sendMessage({ type: 'join_room', code: joinCode.trim().toUpperCase() });
+  };
+
+  const handleSeatCountChange = (value: number) => {
+    setSeatCount(value);
+    if (isHost) {
+      sendMessage({ type: 'configure_room', seatCount: value, botCount });
+    }
+  };
+
+  const handleBotCountChange = (value: number) => {
+    setBotCount(value);
+    if (isHost) {
+      sendMessage({ type: 'configure_room', seatCount, botCount: value });
+    }
+  };
+
+  const lobbyStatus = connectionStatus === 'connected'
+    ? '在线'
+    : connectionStatus === 'connecting'
+      ? '连接中...'
+      : '已断开';
 
   return (
     <div className="w-full h-screen bg-slate-900 flex items-center justify-center overflow-hidden p-2 md:p-8">
@@ -359,7 +519,7 @@ export const IntegratedPokerGame: React.FC = () => {
         </div>
 
         {seatPositions.map((position, seatId) => {
-          const player = playersById.get(seatId);
+          const player = playersBySeat.get(seatId);
           return (
             <div
               key={`seat-${seatId}`}
@@ -383,7 +543,7 @@ export const IntegratedPokerGame: React.FC = () => {
                   isCurrentTurn={gameState.currentPlayerId === player.id && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
                   isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
                   handDescription={handResults.find(r => r.playerId === player.id)?.handName}
-                  isMe={player.id === 0}
+                  isMe={player.id === playerId}
                   isDealer={player.isDealer || false}
                 />
               ) : (
@@ -444,27 +604,85 @@ export const IntegratedPokerGame: React.FC = () => {
               </div>
             )}
 
-            <button
-              onClick={() => startNewHand(false)}
-              className="ml-2 px-5 py-2 bg-yellow-500 text-black text-sm font-bold rounded-full hover:bg-yellow-400 transition-colors whitespace-nowrap"
-            >
-              Play Again
-            </button>
+            {isHost && (
+              <button
+                onClick={startGame}
+                className="ml-2 px-5 py-2 bg-yellow-500 text-black text-sm font-bold rounded-full hover:bg-yellow-400 transition-colors whitespace-nowrap"
+              >
+                Play Again
+              </button>
+            )}
           </motion.div>
         )}
 
-        {gameState.stage === 'idle' && (
+        {!roomCode && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/50 backdrop-blur-sm rounded-[60px]">
+            <div className="w-full max-w-xl mx-4 bg-black/70 border border-white/10 rounded-2xl p-6 md:p-8 shadow-2xl">
+              <div className="text-center text-white text-xl md:text-2xl font-bold mb-6">联机对战</div>
+
+              <div className="grid grid-cols-1 gap-4">
+                <div className="flex flex-col gap-2">
+                  <label className="text-xs uppercase tracking-widest text-slate-300">昵称</label>
+                  <input
+                    value={nickname}
+                    onChange={event => setNickname(event.target.value)}
+                    placeholder="输入昵称"
+                    className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <label className="text-xs uppercase tracking-widest text-slate-300">房间邀请码</label>
+                  <input
+                    value={joinCode}
+                    onChange={event => setJoinCode(event.target.value)}
+                    placeholder="例如 ABC12"
+                    className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
+                  />
+                </div>
+              </div>
+
+              <div className="mt-6 flex items-center gap-3">
+                <button
+                  onClick={handleCreateRoom}
+                  className="flex-1 px-6 py-3 bg-gradient-to-r from-yellow-600 to-yellow-400 text-black font-bold rounded-full"
+                >
+                  创建房间
+                </button>
+                <button
+                  onClick={handleJoinRoom}
+                  className="flex-1 px-6 py-3 bg-slate-800 border border-slate-600 text-white font-bold rounded-full"
+                >
+                  加入房间
+                </button>
+              </div>
+
+              <div className="mt-4 text-xs text-slate-400 text-center">
+                状态：{lobbyStatus}
+              </div>
+              {errorMessage && (
+                <div className="mt-2 text-xs text-red-300 text-center">{errorMessage}</div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {roomCode && gameState.stage === 'idle' && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-sm rounded-[60px]">
             <div className="w-full max-w-xl mx-4 bg-black/70 border border-white/10 rounded-2xl p-6 md:p-8 shadow-2xl">
-              <div className="text-center text-white text-xl md:text-2xl font-bold mb-6">Game Setup</div>
+              <div className="flex items-center justify-between mb-4">
+                <div className="text-white text-xl font-bold">房间 {roomCode}</div>
+                <div className="text-xs text-slate-300">{isHost ? '房主' : '玩家'}</div>
+              </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="flex flex-col gap-2">
                   <label className="text-xs uppercase tracking-widest text-slate-300">Seats</label>
                   <select
                     value={seatCount}
-                    onChange={event => setSeatCount(Number(event.target.value))}
-                    className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
+                    onChange={event => handleSeatCountChange(Number(event.target.value))}
+                    disabled={!isHost}
+                    className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
                   >
                     {[2, 3, 4, 5, 6].map(count => (
                       <option key={count} value={count}>
@@ -478,11 +696,11 @@ export const IntegratedPokerGame: React.FC = () => {
                   <label className="text-xs uppercase tracking-widest text-slate-300">Bots</label>
                   <select
                     value={botCount}
-                    disabled={autoFillBots}
-                    onChange={event => setBotCount(Number(event.target.value))}
+                    onChange={event => handleBotCountChange(Number(event.target.value))}
+                    disabled={!isHost}
                     className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
                   >
-                    {Array.from({ length: maxBots + 1 }, (_, index) => index).map(count => (
+                    {Array.from({ length: seatCount }, (_, index) => index).map(count => (
                       <option key={count} value={count}>
                         {count}
                       </option>
@@ -491,46 +709,41 @@ export const IntegratedPokerGame: React.FC = () => {
                 </div>
               </div>
 
-              <div className="mt-4 flex flex-col gap-2 text-sm text-slate-200">
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={autoFillBots}
-                    onChange={event => setAutoFillBots(event.target.checked)}
-                    className="h-4 w-4 accent-yellow-400"
-                  />
-                  Auto fill bots to match seat count
-                </label>
-                {!autoFillBots && (
-                  <div className="text-xs text-slate-400">
-                    Empty seats: {emptySeatCount}
+              <div className="mt-4 text-sm text-slate-200">
+                当前玩家：{displayPlayers.map(player => player.name).join(' / ') || '等待加入'}
+              </div>
+
+              <div className="mt-6 flex flex-col items-center gap-2">
+                {isHost ? (
+                  <motion.button
+                    initial={{ scale: 0.95 }}
+                    animate={{ scale: 1 }}
+                    whileHover={canStartGame ? { scale: 1.03 } : undefined}
+                    onClick={startGame}
+                    disabled={!canStartGame}
+                    className="px-8 py-4 bg-gradient-to-r from-yellow-600 to-yellow-400 text-black text-lg font-bold rounded-full shadow-[0_0_30px_rgba(234,179,8,0.4)] border-4 border-yellow-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    Start Game
+                  </motion.button>
+                ) : (
+                  <div className="text-sm text-slate-300">等待房主开始游戏...</div>
+                )}
+                {!canStartGame && isHost && (
+                  <div className="text-xs text-red-300">
+                    至少需要 2 名玩家（含机器人）才能开始。
                   </div>
                 )}
               </div>
 
-              <div className="mt-6 flex flex-col items-center gap-2">
-                <motion.button
-                  initial={{ scale: 0.95 }}
-                  animate={{ scale: 1 }}
-                  whileHover={canStart ? { scale: 1.03 } : undefined}
-                  onClick={() => startNewHand(true)}
-                  disabled={!canStart}
-                  className="px-8 py-4 bg-gradient-to-r from-yellow-600 to-yellow-400 text-black text-lg font-bold rounded-full shadow-[0_0_30px_rgba(234,179,8,0.4)] border-4 border-yellow-200 disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  Start Game
-                </motion.button>
-                {!canStart && (
-                  <div className="text-xs text-red-300">
-                    Add at least 1 bot to start an offline hand.
-                  </div>
-                )}
-              </div>
+              {errorMessage && (
+                <div className="mt-2 text-xs text-red-300 text-center">{errorMessage}</div>
+              )}
             </div>
           </div>
         )}
       </div>
 
-      {gameState.stage !== 'idle' && (
+      {gameState.stage !== 'idle' && roomCode && (
         <div className="fixed bottom-4 md:bottom-8 left-1/2 -translate-x-[55%] z-40 flex items-end gap-3">
           {gameState.stage !== 'showdown' && (
             <Controls
@@ -543,7 +756,7 @@ export const IntegratedPokerGame: React.FC = () => {
               minRaiseSize={gameState.lastRaiseSize || gameState.blinds?.big || 10}
               bigBlind={gameState.blinds?.big || 0}
               gameStage={gameState.stage}
-              playerChips={legacyPlayers[0]?.chips || 1000}
+              playerChips={humanPlayer?.chips || 0}
               potSize={gameState.pot || 0}
               disabled={!gameState.canHumanAct}
             />
@@ -561,3 +774,8 @@ export const IntegratedPokerGame: React.FC = () => {
     </div>
   );
 };
+
+
+
+
+

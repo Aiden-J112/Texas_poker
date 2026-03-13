@@ -2,6 +2,8 @@ import { GameStateSnapshot } from '../../types/gameTypes';
 import { AIConfig, defaultConfig } from '../config/aiConfig';
 import { AIDecision, AIManager } from './AIManager';
 import { AIStateMapper } from './AIStateMapper';
+import { OpponentModel } from '../learning/opponentModel';
+import { AIStyleProfile } from '../strategy/styleProfile';
 
 export type AIAction = 'fold' | 'check' | 'call' | 'raise';
 
@@ -16,10 +18,13 @@ export class AIDecisionService {
   private readonly mapper = new AIStateMapper();
   private readonly manager: AIManager;
   private readonly humanPlayerId: number;
+  private readonly opponentModel = new OpponentModel();
+  private readonly baseStyle: AIStyleProfile;
 
   constructor(config: AIConfig = defaultConfig, humanPlayerId: number = 0) {
     this.manager = new AIManager(config);
     this.humanPlayerId = humanPlayerId;
+    this.baseStyle = this.buildStyleProfile(config);
   }
 
   public decideAction(
@@ -27,6 +32,13 @@ export class AIDecisionService {
     playerId: number,
     validActions: string[]
   ): AIActionDecision {
+    const adaptiveStyle = this.opponentModel.getAdaptiveStyle(
+      this.baseStyle,
+      playerId,
+      snapshot.players.filter(player => player.inGame && player.isActive).map(player => player.id)
+    );
+    this.manager.setStyleProfile(adaptiveStyle);
+
     const aiState = this.mapper.mapSnapshot(snapshot, this.humanPlayerId, playerId);
     const aiPlayer = aiState.players.find(player => player.id === playerId);
     if (!aiPlayer) {
@@ -35,6 +47,23 @@ export class AIDecisionService {
 
     const raw = this.manager.chooseAction(aiPlayer, aiState);
     return this.normalizeDecision(raw, snapshot, playerId, validActions);
+  }
+
+  public beginHand(snapshot: GameStateSnapshot): void {
+    this.opponentModel.beginHand(snapshot.players.map(player => player.id));
+  }
+
+  public recordAction(snapshot: GameStateSnapshot, playerId: number, action: string): void {
+    const player = snapshot.players.find(item => item.id === playerId);
+    if (!player) {
+      return;
+    }
+    const amountToCall = Math.max(0, snapshot.currentBet - player.chipsInPot);
+    this.opponentModel.recordAction(playerId, snapshot.state, action, amountToCall);
+  }
+
+  public resetLearning(): void {
+    this.opponentModel.reset();
   }
 
   private normalizeDecision(
@@ -105,6 +134,16 @@ export class AIDecisionService {
       return { action: 'fold', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
     }
     return { action: 'check', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+  }
+
+  private buildStyleProfile(config: AIConfig): AIStyleProfile {
+    return {
+      aggression: config.aggression,
+      bluffRate: config.bluffRate,
+      semiBluffRate: 0.2,
+      looseFactor: 0.1,
+      betSizing: 0.6
+    };
   }
 }
 
