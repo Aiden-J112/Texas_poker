@@ -5,7 +5,7 @@ import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GameStateManager } from '../src/app/services/GameStateManager';
 import { AIDecisionService, AIAction } from '../src/app/ai/engine/AIDecisionService';
-import { Hand } from 'pokersolver';
+import pokersolver from 'pokersolver';
 import { GameStateSnapshot } from '../src/app/types/gameTypes';
 
 interface ClientMessageBase {
@@ -148,6 +148,7 @@ interface Room {
   nextBotId: number;
 }
 
+const { Hand } = pokersolver;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
