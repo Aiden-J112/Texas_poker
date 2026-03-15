@@ -89,6 +89,7 @@ export class SimpleGameAdapter {
       this.resolvedShowdownHandCounter = -1;
       const result = this.gameStateManager.startGame();
       if (result) {
+        this.aiDecisionService.beginHand(this.gameStateManager.getSnapshot());
         this.notifyUpdate();
         this.autoPlayFromCurrentTurn();
       }
@@ -334,6 +335,7 @@ export class SimpleGameAdapter {
     amount: number
   ): boolean {
     let result;
+    const snapshot = this.gameStateManager.getSnapshot();
 
     switch (action) {
       case 'fold':
@@ -350,6 +352,10 @@ export class SimpleGameAdapter {
         break;
       default:
         return false;
+    }
+
+    if (result?.success) {
+      this.aiDecisionService.recordAction(snapshot, playerId, action);
     }
 
     return !!result?.success;
@@ -395,6 +401,7 @@ export class SimpleGameAdapter {
     if (normalized.aiConfig) {
       this.aiDecisionService = new AIDecisionService(normalized.aiConfig, this.humanPlayerId);
     }
+    this.aiDecisionService.resetLearning();
 
     this.clearPendingStageTransition();
     this.gameStateManager.reset();

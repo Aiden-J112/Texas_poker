@@ -8,6 +8,10 @@
 
 目标：补齐动作完整度、让策略更像人类，并加入轻量自适应学习。
 
+### 进度标记
+- 已完成：动作用 raise 统一、StrategyEngine 只产出分布、ActionSampler 负责采样与额外加注额计算、AIManager 使用采样结果作为最终动作来源。
+- 进行中：自适应学习（对手建模 + 参数调节）。
+
 ### 1. 决策链条统一
 - `StrategyEngine` 输出包含 `fold/call/check/raise` 的动作分布。
 - `ActionSampler` 参与最终决策，作为采样与金额计算核心。

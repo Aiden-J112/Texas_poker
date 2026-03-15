@@ -54,9 +54,6 @@ export class AIManager {
       callAmount,
       minRaiseSize,
       maxRaise,
-      currentBet: gameState.currentBet,
-      bigBlind: gameState.minBet,
-      gameStage: gameState.gameStage,
       pot: gameState.pot,
       handCategory: strategyResult.handCategory,
       boardTexture: strategyResult.boardTexture,
@@ -188,5 +185,10 @@ export class AIManager {
       looseFactor: 0.1,
       betSizing: 0.6
     };
+  }
+
+  setStyleProfile(style: AIStyleProfile): void {
+    this.styleProfile = style;
+    this.strategyEngine = new StrategyEngine(this.styleProfile);
   }
 }

@@ -1,7 +1,7 @@
-﻿# 项目结构与阶段梳理（AI 维护版，2026-03-12）
+﻿# 项目结构与阶段梳理（AI 维护版，2026-03-13）
 
-> 版本：v2.0
-> 更新日期：2026-03-12
+> 版本：v2.1
+> 更新日期：2026-03-13
 > 目标：在一次对话内让新进入的协作者快速理解“现在做什么、哪里改、要注意什么”。
 > 约定：本文件是当前状态与开发注意事项的“单点来源”，提交重要改动后要同步更新。
 
@@ -11,6 +11,9 @@
   - 加注最小金额与参数语义不一致（已在 `docs/德州扑克流程与行为逻辑规范.md` 标注为偏差）。
   - 需要统一 `raise` 的参数语义（增量 `raiseSize` vs 总额 `totalTo`），并同步 UI 与 AI。
 - 最新进展：
+  - 新增联机权威服务器（WebSocket + 静态站点），负责房间、AI 与结算。
+  - 前端改为联机大厅 + WebSocket 推送状态。
+  - 新增联机部署指南：`docs/联机对战部署指南.md`。
   - 已新增开局人数与机器人设置面板（2-6 人）。
   - 支持自动填充机器人或手动选择机器人数量；空位仅作 UI 占位，预留未来联机真人加入。
   - `SimpleGameAdapter` 支持 `configurePlayers` 动态初始化人类与机器人玩家，并保持当前设置用于“再玩一局”。
@@ -24,23 +27,22 @@
 - UI 主入口：`src/app/App.tsx` -> `IntegratedPokerGame`
 - UI 主界面：`src/app/components/poker/IntegratedPokerGame.tsx`
 - 控制面板：`src/app/components/poker/Controls.tsx`
+- 联机服务器入口：`server/index.ts`
 - 核心规则与状态机：`src/app/services/GameStateManager.ts`
-- 适配层（状态 -> UI）：`src/app/adapters/SimpleGameAdapter.ts`
+- 适配层（离线参考）：`src/app/adapters/SimpleGameAdapter.ts`
 - AI 入口：`src/app/ai/engine/AIDecisionService.ts`
 - AI 采样/策略：`src/app/ai/engine/actionSampler.ts`, `strategyEngine.ts`
 - 类型定义：`src/app/types/gameTypes.ts`
+- 部署说明：`docs/联机对战部署指南.md`
 - 测试：`src/app/__tests__/GameStateManager.test.ts`
 
-## 3. 数据流与回合推进（实际运行路径）
-1. UI 点击开始 -> `SimpleGameAdapter.startGame()`
-2. `GameStateManager.startGame()` 初始化新手牌：
-   - 轮转庄家、盲注、发手牌、设置 `currentBet = bigBlind`
-3. `SimpleGameAdapter` 监听状态快照并渲染 UI
-4. 玩家动作 -> `SimpleGameAdapter.playerAction()` -> `GameStateManager` 执行动作
-5. 每次动作后：
-   - 若仅剩 1 人在局 -> 进入 showdown
-   - 若下注轮完成 -> 进入下个街
-   - 否则切换到下一位玩家
+## 3. 数据流与回合推进（联机实际运行路径）
+1. UI 连接 WebSocket -> 创建/加入房间
+2. 房主开始游戏 -> 服务器创建 `GameStateManager`
+3. 服务器推送 `game_state` -> UI 渲染
+4. 玩家动作 -> `player_action` -> 服务器校验与执行
+5. 服务器驱动回合推进与 AI 行动
+6. Showdown 由服务器结算并广播
 
 ## 4. 下注与加注语义（项目约定）
 - `callAmount = currentBet - player.chipsInPot`
@@ -86,11 +88,9 @@
    - 规则对齐 + 行为更接近真实玩家
 2. AI 难度选择
    - UI：开始游戏前选择难度
-   - 逻辑：通过 configurePlayers 传入 iConfig
+   - 逻辑：通过 configurePlayers 传入  aiConfig
+
 ## 9. 维护约定（重要）
 - 改动规则或动作语义时：先改 `docs/德州扑克流程与行为逻辑规范.md`，再改代码。
 - 每次合并关键逻辑后：必须更新本文件的“当前在做什么”与“已确认问题”。
-
-
-
 

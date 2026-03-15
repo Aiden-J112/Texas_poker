@@ -1,0 +1,2471 @@
+// server/index.ts
+import express from "express";
+import http from "http";
+import path from "path";
+import { fileURLToPath } from "url";
+import { WebSocketServer, WebSocket } from "ws";
+
+// src/app/services/GameStateManager.ts
+var GameStateManager = class {
+  constructor(config) {
+    this.state = "waiting";
+    this.players = [];
+    this.communityCards = [];
+    this.deck = [];
+    this.currentPlayerIndex = 0;
+    this.pot = 0;
+    this.currentBet = 0;
+    this.lastRaiseSize = 0;
+    this.minBet = 0;
+    this.blinds = { small: 0, big: 0 };
+    this.round = 0;
+    this.handContributions = /* @__PURE__ */ new Map();
+    this.suits = ["hearts", "diamonds", "clubs", "spades"];
+    this.ranks = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
+    this.config = {
+      minBet: config?.minBet || 10,
+      blinds: config?.blinds || { small: 5, big: 10 },
+      maxPlayers: config?.maxPlayers || 6,
+      startingChips: config?.startingChips || 1e3
+    };
+    this.reset();
+  }
+  /**
+   * 重置游戏状态到初始状态
+   */
+  reset() {
+    this.state = "waiting";
+    this.players = [];
+    this.communityCards = [];
+    this.deck = [];
+    this.currentPlayerIndex = 0;
+    this.pot = 0;
+    this.currentBet = 0;
+    this.lastRaiseSize = this.config.blinds.big;
+    this.minBet = this.config.minBet;
+    this.blinds = this.config.blinds;
+    this.round = 0;
+    this.handContributions.clear();
+  }
+  /**
+   * 设置庄家
+   * @param playerId 玩家ID
+   */
+  setDealer(playerId) {
+    for (const player2 of this.players) {
+      player2.isDealer = false;
+    }
+    const player = this.players.find((p) => p.id === playerId);
+    if (player) {
+      player.isDealer = true;
+    }
+  }
+  /**
+   * 轮转庄家到下一位玩家
+   */
+  rotateDealer() {
+    if (this.players.length < 2) return;
+    const currentDealerIndex = this.players.findIndex((p) => p.isDealer);
+    let nextDealerIndex;
+    if (currentDealerIndex === -1) {
+      nextDealerIndex = 0;
+    } else {
+      nextDealerIndex = (currentDealerIndex + 1) % this.players.length;
+    }
+    this.setDealer(this.players[nextDealerIndex].id);
+  }
+  /**
+   * 添加玩家
+   * @param player 玩家信息
+   * @returns 是否添加成功
+   */
+  addPlayer(player) {
+    if (this.state !== "waiting") {
+      return false;
+    }
+    if (this.players.length >= this.config.maxPlayers) {
+      return false;
+    }
+    if (this.players.some((p) => p.id === player.id)) {
+      return false;
+    }
+    const newPlayer = {
+      ...player,
+      cards: [],
+      inGame: true,
+      chipsInPot: 0,
+      isActive: false,
+      hasActed: false,
+      isAI: player.isAI ?? false,
+      chips: player.chips || this.config.startingChips
+    };
+    this.players.push(newPlayer);
+    return true;
+  }
+  /**
+   * 移除玩家
+   * @param playerId 玩家ID
+   * @returns 是否移除成功
+   */
+  removePlayer(playerId) {
+    const initialLength = this.players.length;
+    this.players = this.players.filter((player) => player.id !== playerId);
+    return this.players.length < initialLength;
+  }
+  /**
+   * 开始游戏
+   * @returns 是否开始成功
+   */
+  startGame() {
+    if (this.players.length < 2) {
+      return false;
+    }
+    this.state = "betting";
+    this.round = 1;
+    this.pot = 0;
+    this.currentBet = this.blinds.big;
+    this.lastRaiseSize = this.blinds.big;
+    this.communityCards = [];
+    this.deck = this.createShuffledDeck();
+    this.handContributions.clear();
+    for (const player of this.players) {
+      player.inGame = true;
+      player.chipsInPot = 0;
+      player.isActive = true;
+      player.hasActed = false;
+      player.cards = [];
+      this.handContributions.set(player.id, 0);
+    }
+    this.rotateDealer();
+    this.dealHoleCards();
+    if (this.players.length >= 2) {
+      const dealerIndex = this.players.findIndex((p) => p.isDealer);
+      const smallBlindIndex = this.getSmallBlindIndex(dealerIndex);
+      const bigBlindIndex = this.getBigBlindIndex(dealerIndex);
+      const smallBlindPlayer = this.players[smallBlindIndex];
+      const smallBlindAmount = Math.min(this.blinds.small, smallBlindPlayer.chips);
+      smallBlindPlayer.chips -= smallBlindAmount;
+      smallBlindPlayer.chipsInPot += smallBlindAmount;
+      this.pot += smallBlindAmount;
+      this.addContribution(smallBlindPlayer.id, smallBlindAmount);
+      const bigBlindPlayer = this.players[bigBlindIndex];
+      const bigBlindAmount = Math.min(this.blinds.big, bigBlindPlayer.chips);
+      bigBlindPlayer.chips -= bigBlindAmount;
+      bigBlindPlayer.chipsInPot += bigBlindAmount;
+      this.pot += bigBlindAmount;
+      this.addContribution(bigBlindPlayer.id, bigBlindAmount);
+      this.currentPlayerIndex = this.findNextActivePlayerIndex((bigBlindIndex + 1) % this.players.length);
+    }
+    return true;
+  }
+  createShuffledDeck() {
+    const deck = [];
+    for (const suit of this.suits) {
+      for (const rank of this.ranks) {
+        deck.push({
+          suit,
+          rank,
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}-${rank}-${suit}`
+        });
+      }
+    }
+    for (let i = deck.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [deck[i], deck[j]] = [deck[j], deck[i]];
+    }
+    return deck;
+  }
+  dealHoleCards() {
+    for (const player of this.players) {
+      if (this.deck.length >= 2) {
+        player.cards = [this.deck.pop(), this.deck.pop()];
+      } else {
+        player.cards = [];
+      }
+    }
+  }
+  dealCommunityCards(count) {
+    if (count <= 0 || this.deck.length === 0) return;
+    this.deck.pop();
+    for (let i = 0; i < count; i++) {
+      const card = this.deck.pop();
+      if (!card) break;
+      this.communityCards.push(card);
+    }
+  }
+  getSmallBlindIndex(dealerIndex) {
+    if (this.players.length === 2) {
+      return dealerIndex;
+    }
+    return (dealerIndex + 1) % this.players.length;
+  }
+  getBigBlindIndex(dealerIndex) {
+    if (this.players.length === 2) {
+      return (dealerIndex + 1) % this.players.length;
+    }
+    return (dealerIndex + 2) % this.players.length;
+  }
+  /**
+   * 进入下一游戏阶段
+   */
+  nextState() {
+    if (this.getActiveInGamePlayers().length <= 1 && this.state !== "waiting") {
+      this.state = "showdown";
+      return;
+    }
+    if (this.state === "betting") {
+      this.state = "flop";
+      this.round++;
+      this.dealCommunityCards(3);
+      this.resetBettingRound();
+      return;
+    }
+    if (this.state === "flop") {
+      this.state = "turn";
+      this.round++;
+      this.dealCommunityCards(1);
+      this.resetBettingRound();
+      return;
+    }
+    if (this.state === "turn") {
+      this.state = "river";
+      this.round++;
+      this.dealCommunityCards(1);
+      this.resetBettingRound();
+      return;
+    }
+    if (this.state === "river") {
+      this.state = "showdown";
+      this.round++;
+      return;
+    }
+    if (this.state === "showdown") {
+      this.state = "waiting";
+    }
+  }
+  /**
+   * 重置下注轮次
+   */
+  resetBettingRound() {
+    this.currentBet = 0;
+    this.lastRaiseSize = this.blinds.big;
+    for (const player of this.players) {
+      player.chipsInPot = 0;
+      player.hasActed = false;
+    }
+    const dealerIndex = this.players.findIndex((p) => p.isDealer);
+    if (dealerIndex >= 0) {
+      const firstToActIndex = (dealerIndex + 1) % this.players.length;
+      this.currentPlayerIndex = this.findNextActivePlayerIndex(firstToActIndex);
+    } else {
+      this.currentPlayerIndex = this.findNextActivePlayerIndex(0);
+    }
+  }
+  findNextActivePlayerIndex(startIndex) {
+    if (this.players.length === 0) return 0;
+    let attempts = 0;
+    let index = (startIndex % this.players.length + this.players.length) % this.players.length;
+    while (attempts < this.players.length) {
+      const player = this.players[index];
+      if (this.canPlayerActInCurrentRound(player)) {
+        return index;
+      }
+      index = (index + 1) % this.players.length;
+      attempts++;
+    }
+    return startIndex % this.players.length;
+  }
+  /**
+   * 获取下一个玩家
+   */
+  nextPlayer() {
+    let attempts = 0;
+    const maxAttempts = this.players.length;
+    do {
+      this.currentPlayerIndex = (this.currentPlayerIndex + 1) % this.players.length;
+      attempts++;
+      if (attempts > maxAttempts) {
+        break;
+      }
+    } while (!this.canPlayerActInCurrentRound(this.players[this.currentPlayerIndex]));
+  }
+  /**
+   * 获取当前玩家
+   */
+  getCurrentPlayer() {
+    return this.players[this.currentPlayerIndex];
+  }
+  /**
+   * 下注操作 - 改进版，解决浮点数精度问题
+   * @param playerId 玩家ID
+   * @param amount 下注金额
+   * @returns 操作结果
+   */
+  placeBet(playerId, amount, reopenAction) {
+    const player = this.players.find((p) => p.id === playerId);
+    if (!player || !player.inGame || !player.isActive || this.state === "waiting" || this.state === "showdown") {
+      return { success: false, message: "Invalid player or player not in game" };
+    }
+    const previousBet = this.currentBet;
+    const actualAmount = Math.min(amount, player.chips);
+    if (actualAmount <= 0) {
+      return { success: false, message: "Player has no chips to bet" };
+    }
+    player.chips -= actualAmount;
+    player.chipsInPot += actualAmount;
+    this.pot += actualAmount;
+    this.addContribution(player.id, actualAmount);
+    const epsilon = 1e-3;
+    if (Math.abs(player.chipsInPot - this.currentBet) > epsilon) {
+      this.currentBet = Math.max(this.currentBet, player.chipsInPot);
+    }
+    const betIncreased = this.currentBet - previousBet > epsilon;
+    const shouldReopen = reopenAction ?? betIncreased;
+    if (betIncreased && shouldReopen) {
+      for (const other of this.players) {
+        if (other.id !== playerId && other.inGame && other.isActive) {
+          other.hasActed = false;
+        }
+      }
+    }
+    player.hasActed = true;
+    return {
+      success: true,
+      message: `Player ${playerId} bet ${actualAmount}`,
+      newState: this.getSnapshot()
+    };
+  }
+  /**
+   * 弃牌操作
+   * @param playerId 玩家ID
+   * @returns 操作结果
+   */
+  fold(playerId) {
+    const player = this.players.find((p) => p.id === playerId);
+    if (!player || !player.inGame || !player.isActive || this.state === "waiting" || this.state === "showdown") {
+      return { success: false, message: "Player not found" };
+    }
+    player.inGame = false;
+    player.isActive = false;
+    player.hasActed = true;
+    if (this.getActiveInGamePlayers().length <= 1) {
+      this.state = "showdown";
+    }
+    return {
+      success: true,
+      message: `Player ${playerId} folded`,
+      newState: this.getSnapshot()
+    };
+  }
+  /**
+   * 过牌操作
+   * @param playerId 玩家ID
+   * @returns 操作结果
+   */
+  check(playerId) {
+    const player = this.players.find((p) => p.id === playerId);
+    if (!player || !player.inGame || !player.isActive || this.state === "waiting" || this.state === "showdown") {
+      return { success: false, message: "Player not found" };
+    }
+    if (player.chips <= 0) {
+      return { success: false, message: "All-in player cannot check" };
+    }
+    const epsilon = 1e-3;
+    if (Math.abs(player.chipsInPot - this.currentBet) > epsilon) {
+      return { success: false, message: "Cannot check when there is an outstanding bet" };
+    }
+    player.hasActed = true;
+    return {
+      success: true,
+      message: `Player ${playerId} checked`,
+      newState: this.getSnapshot()
+    };
+  }
+  /**
+   * 跟注操作
+   * @param playerId 玩家ID
+   * @returns 操作结果
+   */
+  call(playerId) {
+    const player = this.players.find((p) => p.id === playerId);
+    if (!player || !player.inGame || !player.isActive || this.state === "waiting" || this.state === "showdown") {
+      return { success: false, message: "Player not found" };
+    }
+    const amountToCall = this.currentBet - player.chipsInPot;
+    if (amountToCall <= 0) {
+      return this.check(playerId);
+    }
+    return this.placeBet(playerId, amountToCall);
+  }
+  /**
+   * 加注操作
+   * @param playerId 玩家ID
+   * @param amount 加注金额（额外金额）
+   * @returns 操作结果
+   */
+  raise(playerId, amount) {
+    const player = this.players.find((p) => p.id === playerId);
+    if (!player || !player.inGame || !player.isActive || this.state === "waiting" || this.state === "showdown") {
+      return { success: false, message: "Player not found" };
+    }
+    const amountToCall = Math.max(0, this.currentBet - player.chipsInPot);
+    if (player.chips <= amountToCall) {
+      return { success: false, message: "Insufficient chips to raise" };
+    }
+    const previousBet = this.currentBet;
+    const minRaiseSize = previousBet === 0 ? this.blinds.big : this.lastRaiseSize;
+    const minRaiseTotal = previousBet + minRaiseSize;
+    const requestedTotal = previousBet + amount;
+    const maxTotal = player.chipsInPot + player.chips;
+    const actualTotal = Math.min(requestedTotal, maxTotal);
+    const addAmount = Math.max(0, actualTotal - player.chipsInPot);
+    const epsilon = 1e-3;
+    const isAllIn = addAmount + epsilon >= player.chips;
+    if (actualTotal + epsilon < minRaiseTotal) {
+      if (isAllIn) {
+        return this.placeBet(playerId, addAmount, false);
+      }
+      return {
+        success: false,
+        message: `Raise amount too small. Minimum raise size is ${minRaiseSize} (total to ${minRaiseTotal}).`
+      };
+    }
+    const result = this.placeBet(playerId, addAmount, true);
+    if (result.success && actualTotal - previousBet > epsilon) {
+      this.lastRaiseSize = actualTotal - previousBet;
+    }
+    return result;
+  }
+  /**
+   * 判断下注轮次是否完成
+   * @returns 是否完成
+   */
+  isBettingRoundComplete() {
+    const activePlayers = this.players.filter((p) => p.inGame && p.isActive);
+    if (activePlayers.length <= 1) {
+      return true;
+    }
+    const playersAbleToAct = activePlayers.filter((player) => player.chips > 0);
+    if (playersAbleToAct.length <= 1) {
+      return true;
+    }
+    const epsilon = 1e-3;
+    return playersAbleToAct.every(
+      (p) => p.hasActed && Math.abs(p.chipsInPot - this.currentBet) <= epsilon
+    );
+  }
+  /**
+   * 分配底池奖励
+   * @param winnerId 获胜者ID，null表示平分
+   */
+  awardPot(winnerId) {
+    if (winnerId !== null) {
+      const winner = this.players.find((p) => p.id === winnerId);
+      if (winner) {
+        winner.chips += this.pot;
+      }
+    } else {
+      const activePlayers = this.players.filter((p) => p.inGame);
+      if (activePlayers.length > 0) {
+        const splitAmount = Math.floor(this.pot / activePlayers.length);
+        activePlayers.forEach((player) => {
+          player.chips += splitAmount;
+        });
+      }
+    }
+    this.pot = 0;
+  }
+  /**
+   * 按分配结果发放底池（支持主池/边池汇总后的分配）
+   */
+  settlePayouts(payouts) {
+    let distributed = 0;
+    for (const payout of payouts) {
+      if (payout.amount <= 0) continue;
+      const player = this.players.find((item) => item.id === payout.playerId);
+      if (!player) continue;
+      player.chips += payout.amount;
+      distributed += payout.amount;
+    }
+    this.pot = Math.max(0, this.pot - distributed);
+    if (this.pot < 1e-3) {
+      this.pot = 0;
+    }
+  }
+  /**
+   * 获取游戏状态快照
+   * @returns 状态快照
+   */
+  getSnapshot() {
+    return {
+      state: this.state,
+      players: this.players.map((p) => ({ ...p })),
+      communityCards: this.communityCards.map((c) => ({ ...c })),
+      pot: this.pot,
+      currentBet: this.currentBet,
+      lastRaiseSize: this.lastRaiseSize,
+      currentPlayerIndex: this.currentPlayerIndex,
+      blinds: { ...this.blinds },
+      round: this.round
+    };
+  }
+  /**
+   * 获取有效动作列表
+   * @param playerId 玩家ID
+   * @returns 有效动作列表
+   */
+  getValidActions(playerId) {
+    const player = this.players.find((p) => p.id === playerId);
+    if (!player || !player.inGame || !player.isActive || this.state === "waiting" || this.state === "showdown") return [];
+    if (player.chips <= 0) return [];
+    const actions = [];
+    const amountToCall = this.currentBet - player.chipsInPot;
+    if (Math.abs(amountToCall) < 1e-3) {
+      actions.push("check");
+      if (player.chips > 0) {
+        actions.push("raise");
+      }
+    } else {
+      actions.push("fold");
+      actions.push("call");
+      if (player.chips > amountToCall) {
+        actions.push("raise");
+      }
+    }
+    return actions;
+  }
+  // Getter方法
+  getState() {
+    return this.state;
+  }
+  getPlayers() {
+    return [...this.players];
+  }
+  getActiveInGamePlayers() {
+    return this.players.filter((player) => player.inGame && player.isActive);
+  }
+  getSingleRemainingPlayer() {
+    const activePlayers = this.getActiveInGamePlayers();
+    return activePlayers.length === 1 ? activePlayers[0] : null;
+  }
+  getPotBreakdown() {
+    const committedPlayers = this.players.map((player) => ({ player, committed: this.handContributions.get(player.id) || 0 })).filter((entry) => entry.committed > 0);
+    if (committedPlayers.length === 0) {
+      return [];
+    }
+    const levels = Array.from(new Set(committedPlayers.map((entry) => entry.committed))).sort((a, b) => a - b);
+    const pots = [];
+    let previousLevel = 0;
+    for (const level of levels) {
+      const participants = committedPlayers.filter((entry) => entry.committed >= level).map((entry) => entry.player);
+      const amount = (level - previousLevel) * participants.length;
+      if (amount > 0) {
+        pots.push({
+          amount,
+          eligiblePlayerIds: participants.filter((player) => player.inGame).map((player) => player.id)
+        });
+      }
+      previousLevel = level;
+    }
+    return pots;
+  }
+  forceShowdown() {
+    if (this.state !== "waiting") {
+      this.state = "showdown";
+    }
+  }
+  getPot() {
+    return this.pot;
+  }
+  getCurrentBet() {
+    return this.currentBet;
+  }
+  getCurrentPlayerIndex() {
+    return this.currentPlayerIndex;
+  }
+  getCommunityCards() {
+    return [...this.communityCards];
+  }
+  getBlinds() {
+    return { ...this.blinds };
+  }
+  getRound() {
+    return this.round;
+  }
+  canPlayerActInCurrentRound(player) {
+    return player.inGame && player.isActive && player.chips > 0;
+  }
+  addContribution(playerId, amount) {
+    if (amount <= 0) return;
+    const current = this.handContributions.get(playerId) || 0;
+    this.handContributions.set(playerId, current + amount);
+  }
+};
+
+// src/app/ai/config/aiConfig.ts
+var defaultConfig = {
+  // 初级AI配置 - 自动call任何牌
+  aggression: 0.3,
+  bluffRate: 0.1,
+  tightness: 0.2,
+  minBet: 10,
+  bigBlind: 20,
+  smallBlind: 10,
+  callThreshold: 0.1,
+  // 很低的跟注阈值，几乎总是跟注
+  raiseThreshold: 0.8,
+  // 很高的加注阈值，很少加注
+  foldThreshold: 0.05,
+  // 很低的弃牌阈值，几乎从不弃牌
+  monteCarloSamples: 1e3
+};
+
+// src/app/ai/evaluation/handEvaluator.ts
+var HandEvaluator = class {
+  // 评估手牌强度
+  evaluateHand(holeCards, communityCards) {
+    const allCards = [...holeCards, ...communityCards];
+    const cardCount = allCards.length;
+    if (cardCount === 7) {
+      return this.evaluateCompleteHand(allCards);
+    } else if (cardCount === 5) {
+      return this.evaluateFlopHand(allCards);
+    } else if (cardCount === 6) {
+      return this.evaluateTurnHand(allCards);
+    } else {
+      return this.evaluatePreflopHand(holeCards);
+    }
+  }
+  // 评估完整手牌（河牌阶段）
+  evaluateCompleteHand(cards) {
+    return {
+      rank: 4,
+      // STRAIGHT
+      name: "Straight",
+      description: "\u4E94\u5F20\u8FDE\u7EED\u7684\u724C",
+      strength: 0.6
+    };
+  }
+  // 评估翻牌阶段手牌
+  evaluateFlopHand(cards) {
+    return {
+      rank: 2,
+      // TWO_PAIR
+      name: "Two Pair",
+      description: "\u4E24\u5BF9",
+      strength: 0.4
+    };
+  }
+  // 评估转牌阶段手牌
+  evaluateTurnHand(cards) {
+    return {
+      rank: 3,
+      // THREE_OF_A_KIND
+      name: "Three of a Kind",
+      description: "\u4E09\u6761",
+      strength: 0.5
+    };
+  }
+  // 评估翻牌前手牌
+  evaluatePreflopHand(holeCards) {
+    if (holeCards.length !== 2) {
+      return {
+        rank: 0,
+        // HIGH_CARD
+        name: "High Card",
+        description: "\u9AD8\u724C",
+        strength: 0.2
+      };
+    }
+    return {
+      rank: 1,
+      // ONE_PAIR
+      name: "One Pair",
+      description: "\u4E00\u5BF9",
+      strength: 0.3
+    };
+  }
+  // 比较两手牌的强度
+  compareHands(hand1, hand2) {
+    if (hand1.rank > hand2.rank) return 1;
+    if (hand1.rank < hand2.rank) return -1;
+    if (hand1.strength > hand2.strength) return 1;
+    if (hand1.strength < hand2.strength) return -1;
+    return 0;
+  }
+};
+// 牌型等级定义 (从高到低)
+HandEvaluator.HAND_RANKS = {
+  ROYAL_FLUSH: 9,
+  STRAIGHT_FLUSH: 8,
+  FOUR_OF_A_KIND: 7,
+  FULL_HOUSE: 6,
+  FLUSH: 5,
+  STRAIGHT: 4,
+  THREE_OF_A_KIND: 3,
+  TWO_PAIR: 2,
+  ONE_PAIR: 1,
+  HIGH_CARD: 0
+};
+
+// src/app/ai/evaluation/equityCalculator.ts
+var EquityCalculator = class {
+  constructor(simulations = 600) {
+    this.suits = ["hearts", "spades", "clubs", "diamonds"];
+    this.ranks = [
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "J",
+      "Q",
+      "K",
+      "A"
+    ];
+    this.handEvaluator = new HandEvaluator();
+    this.simulations = simulations;
+  }
+  // =========================
+  // 主接口
+  // =========================
+  calculateEquity(holeCards, communityCards, opponents = 1) {
+    let wins = 0;
+    let ties = 0;
+    for (let i = 0; i < this.simulations; i++) {
+      const knownCards = [...holeCards, ...communityCards];
+      const deck = this.buildDeckExcluding(knownCards);
+      const opponentHands = [];
+      for (let o = 0; o < opponents; o++) {
+        opponentHands.push(this.drawRandomCards(deck, 2));
+      }
+      const remainingBoardCount = 5 - communityCards.length;
+      const fullBoard = [
+        ...communityCards,
+        ...this.drawRandomCards(deck, remainingBoardCount)
+      ];
+      const playerHand = this.handEvaluator.evaluateHand(
+        holeCards,
+        fullBoard
+      );
+      let playerBeaten = false;
+      let tie = false;
+      for (const opp of opponentHands) {
+        const oppHand = this.handEvaluator.evaluateHand(
+          opp,
+          fullBoard
+        );
+        const result = this.handEvaluator.compareHands(
+          playerHand,
+          oppHand
+        );
+        if (result < 0) {
+          playerBeaten = true;
+          break;
+        }
+        if (result === 0) {
+          tie = true;
+        }
+      }
+      if (!playerBeaten && !tie) {
+        wins++;
+      } else if (!playerBeaten && tie) {
+        ties++;
+      }
+    }
+    const winRate = wins / this.simulations;
+    const tieRate = ties / this.simulations;
+    const loseRate = 1 - winRate - tieRate;
+    const equity = winRate + tieRate * 0.5;
+    return {
+      winRate,
+      tieRate,
+      loseRate,
+      equity,
+      simulations: this.simulations
+    };
+  }
+  // =========================
+  // 构建牌堆（移除已知牌）
+  // =========================
+  buildDeckExcluding(excluded) {
+    const deck = [];
+    for (const suit of this.suits) {
+      for (const rank of this.ranks) {
+        const card = { suit, rank };
+        if (!this.containsCard(excluded, card)) {
+          deck.push(card);
+        }
+      }
+    }
+    return deck;
+  }
+  // =========================
+  // 抽随机牌（不会重复）
+  // =========================
+  drawRandomCards(deck, count) {
+    const drawn = [];
+    for (let i = 0; i < count; i++) {
+      const index = Math.floor(Math.random() * deck.length);
+      drawn.push(deck[index]);
+      deck.splice(index, 1);
+    }
+    return drawn;
+  }
+  // =========================
+  // 工具函数
+  // =========================
+  containsCard(cards, target) {
+    return cards.some(
+      (c) => c.suit === target.suit && c.rank === target.rank
+    );
+  }
+  // 可选保留：标准 pot odds
+  calculatePotOdds(pot, callAmount) {
+    if (callAmount === 0) return 0;
+    return callAmount / (pot + callAmount);
+  }
+};
+
+// src/app/ai/strategy/abstractions.ts
+function buildAbstractState(player, gameState, callAmount, equityCalculator) {
+  const equityResult = equityCalculator.calculateEquity(
+    player.cards,
+    gameState.communityCards,
+    gameState.activePlayers - 1
+  );
+  const equity = equityResult.equity;
+  const potOdds = callAmount === 0 ? 0 : callAmount / (gameState.pot + callAmount);
+  const spr = gameState.pot > 0 ? player.chips / gameState.pot : 0;
+  const { texture, hasFlushDraw, hasStraightDraw } = analyzeBoard(gameState.communityCards);
+  return {
+    equity,
+    potOdds,
+    spr,
+    stage: gameState.gameStage === "showdown" || gameState.gameStage === "idle" ? "river" : gameState.gameStage,
+    position: player.position === "BTN" ? "IP" : "OOP",
+    boardTexture: texture,
+    hasFlushDraw,
+    hasStraightDraw
+  };
+}
+function analyzeBoard(cards) {
+  if (cards.length < 3) {
+    return {
+      texture: "dry",
+      hasFlushDraw: false,
+      hasStraightDraw: false
+    };
+  }
+  const suitsCount = {};
+  const ranks = cards.map((c) => rankToNumber(c.rank)).sort((a, b) => a - b);
+  for (const c of cards) {
+    suitsCount[c.suit] = (suitsCount[c.suit] || 0) + 1;
+  }
+  const maxSuit = Math.max(...Object.values(suitsCount));
+  const hasFlushDraw = maxSuit >= 3;
+  const hasStraightDraw = detectStraightPotential(ranks);
+  let texture = "dry";
+  if (hasFlushDraw && hasStraightDraw) {
+    texture = "wet";
+  } else if (hasFlushDraw || hasStraightDraw) {
+    texture = "semiWet";
+  }
+  return {
+    texture,
+    hasFlushDraw,
+    hasStraightDraw
+  };
+}
+function rankToNumber(rank) {
+  const map = {
+    "2": 2,
+    "3": 3,
+    "4": 4,
+    "5": 5,
+    "6": 6,
+    "7": 7,
+    "8": 8,
+    "9": 9,
+    "10": 10,
+    "J": 11,
+    "Q": 12,
+    "K": 13,
+    "A": 14
+  };
+  return map[rank];
+}
+function detectStraightPotential(ranks) {
+  if (ranks.length < 3) return false;
+  for (let i = 0; i < ranks.length - 2; i++) {
+    if (ranks[i + 1] - ranks[i] <= 2 && ranks[i + 2] - ranks[i + 1] <= 2) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// src/app/ai/strategy/buckets.ts
+function getHandCategory(equity, hasDraw) {
+  if (equity > 0.85) return "nuts";
+  if (equity > 0.7) return "strongMade";
+  if (equity > 0.5) return "mediumMade";
+  if (hasDraw && equity > 0.25) return "draw";
+  if (equity > 0.25) return "weak";
+  return "air";
+}
+
+// src/app/ai/engine/strategyEngine.ts
+var StrategyEngine = class {
+  constructor(style) {
+    this.equityCalculator = new EquityCalculator(600);
+    this.style = style;
+  }
+  generateDecision(player, gameState) {
+    const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
+    const validActions = this.getValidActions(player, gameState);
+    const abstractState = buildAbstractState(
+      player,
+      gameState,
+      callAmount,
+      this.equityCalculator
+    );
+    const handCategory = getHandCategory(
+      abstractState.equity,
+      abstractState.hasFlushDraw || abstractState.hasStraightDraw
+    );
+    const distribution = this.computeStrategyDistribution(
+      abstractState,
+      validActions,
+      handCategory,
+      callAmount
+    );
+    return {
+      distribution,
+      handCategory,
+      boardTexture: abstractState.boardTexture,
+      validActions,
+      callAmount
+    };
+  }
+  getValidActions(player, gameState) {
+    const actions = [];
+    const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
+    if (player.chips <= 0) {
+      return actions;
+    }
+    if (callAmount === 0) {
+      actions.push("check");
+      actions.push("raise");
+    } else {
+      actions.push("fold");
+      actions.push("call");
+      if (player.chips > callAmount) {
+        actions.push("raise");
+      }
+    }
+    return actions;
+  }
+  computeStrategyDistribution(state, validActions, category, callAmount) {
+    const { equity, potOdds } = state;
+    const dist = {};
+    const isPlusEV = equity > potOdds;
+    if (!isPlusEV) {
+      const foldCap = 0.75;
+      const fold = Math.min(1 - this.style.looseFactor, foldCap);
+      const call = 1 - fold;
+      dist["fold"] = fold;
+      dist["call"] = call;
+      if (category === "draw") {
+        const raise = Math.min(0.12, this.style.semiBluffRate);
+        dist["raise"] = raise;
+        dist["call"] = Math.max(0, call - raise);
+      }
+      if (category === "air") {
+        const raise = Math.min(0.1, Math.max(0.05, this.style.bluffRate));
+        dist["raise"] = raise;
+        dist["call"] = Math.max(0, (dist["call"] || 0) - raise);
+      }
+    } else {
+      switch (category) {
+        case "nuts":
+          dist["raise"] = 0.95;
+          dist["call"] = 0.05;
+          break;
+        case "strongMade":
+          dist["raise"] = Math.max(0.55, this.style.aggression);
+          dist["call"] = 1 - dist["raise"];
+          break;
+        case "mediumMade":
+          dist["call"] = 0.55;
+          dist["raise"] = Math.min(0.35, this.style.semiBluffRate + 0.1);
+          dist["fold"] = Math.max(0, 1 - dist["call"] - dist["raise"]);
+          break;
+        case "draw":
+          dist["raise"] = Math.min(0.4, this.style.semiBluffRate + 0.15);
+          dist["call"] = 0.45;
+          dist["fold"] = Math.max(0, 1 - dist["raise"] - dist["call"]);
+          break;
+        case "weak":
+          dist["call"] = Math.max(this.style.looseFactor, 0.2);
+          dist["fold"] = 1 - dist["call"];
+          break;
+        case "air":
+          dist["raise"] = Math.min(0.35, Math.max(this.style.bluffRate, 0.15));
+          dist["fold"] = 1 - dist["raise"];
+          break;
+      }
+    }
+    if (callAmount === 0) {
+      const checkProbability = (dist["call"] || 0) + (dist["fold"] || 0);
+      if (checkProbability > 0) {
+        dist["check"] = (dist["check"] || 0) + checkProbability;
+      }
+      delete dist["call"];
+      delete dist["fold"];
+    }
+    return this.normalize(dist, validActions);
+  }
+  normalize(dist, validActions) {
+    let total = 0;
+    for (const action of validActions) {
+      total += dist[action] || 0;
+    }
+    if (total === 0) {
+      const equal = 1 / validActions.length;
+      const fallback = {};
+      validActions.forEach((a) => fallback[a] = equal);
+      return fallback;
+    }
+    const normalized = {};
+    validActions.forEach((a) => {
+      normalized[a] = (dist[a] || 0) / total;
+    });
+    return normalized;
+  }
+};
+
+// src/app/ai/engine/actionSampler.ts
+var ActionSampler = class {
+  constructor(config) {
+    this.config = config;
+  }
+  makeDecision(context) {
+    const fallback = context.callAmount > 0 ? "call" : "check";
+    const action = this.pickAction(context.distribution, fallback);
+    if (action === "call") {
+      return { action: "call", amount: context.callAmount };
+    }
+    if (action === "raise") {
+      const amount = this.calculateRaiseAmount(context);
+      if (amount <= 0) {
+        return {
+          action: fallback,
+          amount: fallback === "call" ? context.callAmount : 0
+        };
+      }
+      return { action: "raise", amount };
+    }
+    return { action, amount: 0 };
+  }
+  pickAction(distribution, fallback) {
+    const entries = Object.entries(distribution).filter(([, value]) => value > 0);
+    if (entries.length === 0) {
+      return fallback;
+    }
+    const total = entries.reduce((sum, [, value]) => sum + value, 0);
+    if (total <= 0) {
+      return fallback;
+    }
+    let roll = Math.random() * total;
+    for (const [action, value] of entries) {
+      roll -= value;
+      if (roll <= 0) {
+        return action;
+      }
+    }
+    return entries[0][0];
+  }
+  calculateRaiseAmount(context) {
+    if (context.maxRaise <= 0) {
+      return 0;
+    }
+    const preflopQuickRaise = this.getPreflopThreeBbRaise(context);
+    if (preflopQuickRaise > 0) {
+      return Math.min(preflopQuickRaise, context.maxRaise);
+    }
+    let baseAmount = 0;
+    switch (context.handCategory) {
+      case "nuts":
+      case "strongMade":
+        baseAmount = context.pot * 0.9;
+        break;
+      case "mediumMade":
+      case "draw":
+        baseAmount = context.pot * 0.6;
+        break;
+      case "weak":
+      case "air":
+        baseAmount = context.pot * 0.4;
+        break;
+      default:
+        baseAmount = context.pot * 0.5;
+        break;
+    }
+    const rawAmount = Math.max(context.minRaiseSize, Math.floor(baseAmount));
+    return Math.min(rawAmount, context.maxRaise);
+  }
+  getPreflopThreeBbRaise(context) {
+    if (context.gameStage !== "preflop") {
+      return 0;
+    }
+    if (context.bigBlind <= 0) {
+      return 0;
+    }
+    const targetTotal = context.bigBlind * 3;
+    const targetRaiseSize = targetTotal - context.currentBet;
+    if (targetRaiseSize < context.minRaiseSize) {
+      return 0;
+    }
+    return targetRaiseSize;
+  }
+};
+
+// src/app/ai/board/boardAnalyzer.ts
+var BoardAnalyzer = class {
+  // 分析牌面
+  analyzeBoard(communityCards) {
+    if (communityCards.length === 0) {
+      return this.getEmptyBoardAnalysis();
+    }
+    const suits = this.countSuits(communityCards);
+    const ranks = this.countRanks(communityCards);
+    const isWet = this.isBoardWet(communityCards, suits, ranks);
+    const hasFlushDraw = this.hasFlushPotential(suits);
+    const hasStraightDraw = this.hasStraightPotential(ranks);
+    const hasPair = this.hasPairOnBoard(ranks);
+    const hasThreeOfAKind = this.hasThreeOfAKindOnBoard(ranks);
+    const highCard = this.getHighCard(communityCards);
+    const potential = this.calculateBoardPotential(isWet, hasFlushDraw, hasStraightDraw, hasPair, hasThreeOfAKind);
+    return {
+      isWet,
+      hasFlushDraw,
+      hasStraightDraw,
+      hasPair,
+      hasThreeOfAKind,
+      highCard,
+      suits,
+      ranks,
+      potential
+    };
+  }
+  // 获取空牌面分析
+  getEmptyBoardAnalysis() {
+    return {
+      isWet: false,
+      hasFlushDraw: false,
+      hasStraightDraw: false,
+      hasPair: false,
+      hasThreeOfAKind: false,
+      highCard: "2",
+      suits: {},
+      ranks: {},
+      potential: 0
+    };
+  }
+  // 统计花色
+  countSuits(cards) {
+    const suits = {};
+    cards.forEach((card) => {
+      suits[card.suit] = (suits[card.suit] || 0) + 1;
+    });
+    return suits;
+  }
+  // 统计牌值
+  countRanks(cards) {
+    const ranks = {};
+    cards.forEach((card) => {
+      ranks[card.rank] = (ranks[card.rank] || 0) + 1;
+    });
+    return ranks;
+  }
+  // 判断牌面是否湿润
+  isBoardWet(cards, suits, ranks) {
+    return this.hasFlushPotential(suits) || this.hasStraightPotential(ranks) || this.hasPairOnBoard(ranks);
+  }
+  // 判断是否有同花潜力
+  hasFlushPotential(suits) {
+    return Object.values(suits).some((count) => count >= 3);
+  }
+  // 判断是否有顺子潜力
+  hasStraightPotential(ranks) {
+    return Object.keys(ranks).length >= 3;
+  }
+  // 判断牌面是否有对子
+  hasPairOnBoard(ranks) {
+    return Object.values(ranks).some((count) => count >= 2);
+  }
+  // 判断牌面是否有三条
+  hasThreeOfAKindOnBoard(ranks) {
+    return Object.values(ranks).some((count) => count >= 3);
+  }
+  // 获取牌面最大的牌
+  getHighCard(cards) {
+    const rankOrder = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
+    let highCard = "2";
+    let highIndex = 0;
+    cards.forEach((card) => {
+      const index = rankOrder.indexOf(card.rank);
+      if (index > highIndex) {
+        highIndex = index;
+        highCard = card.rank;
+      }
+    });
+    return highCard;
+  }
+  // 计算牌面潜力值
+  calculateBoardPotential(isWet, hasFlushDraw, hasStraightDraw, hasPair, hasThreeOfAKind) {
+    let potential = 0;
+    if (isWet) potential += 0.3;
+    if (hasFlushDraw) potential += 0.2;
+    if (hasStraightDraw) potential += 0.2;
+    if (hasPair) potential += 0.15;
+    if (hasThreeOfAKind) potential += 0.25;
+    return Math.min(1, potential);
+  }
+  // 分析牌面对特定手牌的影响
+  analyzeBoardForHand(communityCards, holeCards) {
+    const allCards = [...communityCards, ...holeCards];
+    return this.analyzeBoard(allCards);
+  }
+};
+
+// src/app/ai/utils/monteCarlo.ts
+var MonteCarloSimulator = class {
+  constructor() {
+    this.handEvaluator = new HandEvaluator();
+  }
+  // 模拟手牌胜率
+  simulate(holeCards, communityCards, opponents = 1, simulations = 1e3) {
+    let wins = 0;
+    let ties = 0;
+    let losses = 0;
+    for (let i = 0; i < simulations; i++) {
+      const opponentHoleCards = this.simulateOpponentHoleCards(holeCards, communityCards, opponents);
+      const simulatedCommunityCards = this.simulateCommunityCards(communityCards);
+      const playerHand = this.handEvaluator.evaluateHand(holeCards, simulatedCommunityCards);
+      let bestOpponentHand = null;
+      for (const opponentCards of opponentHoleCards) {
+        const opponentHand = this.handEvaluator.evaluateHand(opponentCards, simulatedCommunityCards);
+        if (!bestOpponentHand || this.handEvaluator.compareHands(opponentHand, bestOpponentHand) > 0) {
+          bestOpponentHand = opponentHand;
+        }
+      }
+      if (bestOpponentHand) {
+        const result = this.handEvaluator.compareHands(playerHand, bestOpponentHand);
+        if (result > 0) {
+          wins++;
+        } else if (result < 0) {
+          losses++;
+        } else {
+          ties++;
+        }
+      }
+    }
+    const winRate = wins / simulations;
+    const tieRate = ties / simulations;
+    const loseRate = losses / simulations;
+    const confidence = 1 - 1 / Math.sqrt(simulations);
+    return {
+      winRate,
+      tieRate,
+      loseRate,
+      simulations,
+      confidence
+    };
+  }
+  // 模拟对手手牌
+  simulateOpponentHoleCards(holeCards, communityCards, opponents) {
+    const opponentHoleCards = [];
+    for (let i = 0; i < opponents; i++) {
+      opponentHoleCards.push([
+        { suit: "hearts", rank: "A" },
+        { suit: "spades", rank: "K" }
+      ]);
+    }
+    return opponentHoleCards;
+  }
+  // 模拟剩余的公共牌
+  simulateCommunityCards(communityCards) {
+    const additionalCards = [];
+    const currentCount = communityCards.length;
+    const neededCount = 5 - currentCount;
+    for (let i = 0; i < neededCount; i++) {
+      additionalCards.push({
+        suit: ["hearts", "spades", "clubs", "diamonds"][Math.floor(Math.random() * 4)],
+        rank: ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"][Math.floor(Math.random() * 13)]
+      });
+    }
+    return [...communityCards, ...additionalCards];
+  }
+  // 并行模拟（提高性能）
+  async parallelSimulate(holeCards, communityCards, opponents = 1, simulations = 1e3, threads = 4) {
+    return this.simulate(holeCards, communityCards, opponents, simulations);
+  }
+};
+
+// src/app/ai/engine/AIManager.ts
+var AIManager = class {
+  constructor(config = defaultConfig) {
+    this.config = config;
+    this.styleProfile = this.buildStyleProfile(config);
+    this.strategyEngine = new StrategyEngine(this.styleProfile);
+    this.actionSampler = new ActionSampler(config);
+    this.handEvaluator = new HandEvaluator();
+    this.equityCalculator = new EquityCalculator(config.monteCarloSamples);
+    this.boardAnalyzer = new BoardAnalyzer();
+    this.monteCarloSimulator = new MonteCarloSimulator();
+  }
+  chooseAction(player, gameState) {
+    const boardAnalysis = this.boardAnalyzer.analyzeBoard(gameState.communityCards);
+    const handRank = this.handEvaluator.evaluateHand(player.cards, gameState.communityCards);
+    const equityResult = this.equityCalculator.calculateEquity(player.cards, gameState.communityCards);
+    const strategyResult = this.strategyEngine.generateDecision(player, gameState);
+    const callAmount = strategyResult.callAmount;
+    const minRaiseSize = Math.max(1, gameState.lastRaiseSize || gameState.minBet);
+    const maxRaise = Math.max(0, player.chips - callAmount);
+    const samplerDecision = this.actionSampler.makeDecision({
+      distribution: strategyResult.distribution,
+      callAmount,
+      minRaiseSize,
+      maxRaise,
+      pot: gameState.pot,
+      handCategory: strategyResult.handCategory,
+      boardTexture: strategyResult.boardTexture,
+      style: this.styleProfile
+    });
+    return this.integrateDecisions(
+      samplerDecision,
+      handRank,
+      equityResult,
+      boardAnalysis
+    );
+  }
+  integrateDecisions(samplerDecision, handRank, equityResult, boardAnalysis) {
+    const action = samplerDecision.action;
+    const amount = samplerDecision.amount;
+    const confidence = this.calculateConfidence(handRank, equityResult, boardAnalysis);
+    const reasoning = this.generateReasoning(action, handRank, equityResult, boardAnalysis);
+    return {
+      action,
+      amount,
+      confidence,
+      reasoning
+    };
+  }
+  calculateConfidence(handRank, equityResult, boardAnalysis) {
+    const handStrength = handRank.strength || 0.5;
+    const winRate = equityResult.winRate || 0.5;
+    const boardPotential = boardAnalysis.potential || 0.5;
+    return (handStrength + winRate + boardPotential) / 3;
+  }
+  generateReasoning(action, handRank, equityResult, boardAnalysis) {
+    switch (action) {
+      case "call":
+        return `\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u01FF\uFFFD\uFFFD ${(handRank.strength * 100).toFixed(0)}% \uFFFD\uFFFD\u02A4\uFFFD\uFFFD ${(equityResult.winRate * 100).toFixed(0)}%\uFFFD\uFFFD\u0461\uFFFD\uFFFD\uFFFD\uFFFD\u05E2\uFFFD\uFFFD`;
+      case "check":
+        return "\uFFFD\uFFFD\u01F0\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u05E2\uFFFD\uFFFD\u0461\uFFFD\uFFFD check\uFFFD\uFFFD";
+      case "raise":
+        return `\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u01F1\uFFFD\uFFFD ${(boardAnalysis.potential * 100).toFixed(0)}%\uFFFD\uFFFD\u0461\uFFFD\uFFFD\uFFFD\uFFFD\u05E2\uFFFD\uFFFD`;
+      case "fold":
+        return "\uFFFD\uFFFD\uFFFD\uFFFD\u01FF\uFFFD\u0232\uFFFD\uFFFD\u38EC\u0461\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u01A1\uFFFD";
+      default:
+        return `\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u03F7\u05F4\u032C\uFFFD\uFFFD\u0461\uFFFD\uFFFD ${action}\uFFFD\uFFFD`;
+    }
+  }
+  getConfig() {
+    return { ...this.config };
+  }
+  setConfig(config) {
+    this.config = config;
+    this.styleProfile = this.buildStyleProfile(config);
+    this.strategyEngine = new StrategyEngine(this.styleProfile);
+    this.actionSampler = new ActionSampler(config);
+    this.equityCalculator = new EquityCalculator(config.monteCarloSamples);
+  }
+  getDifficulty() {
+    if (this.config.aggression < 0.4 && this.config.bluffRate < 0.2) {
+      return "easy";
+    } else if (this.config.aggression < 0.7 && this.config.bluffRate < 0.4) {
+      return "medium";
+    } else {
+      return "hard";
+    }
+  }
+  setDifficulty(difficulty) {
+    let newConfig;
+    switch (difficulty) {
+      case "easy":
+        newConfig = {
+          ...defaultConfig,
+          aggression: 0.3,
+          bluffRate: 0.1,
+          tightness: 0.2,
+          callThreshold: 0.1,
+          raiseThreshold: 0.8,
+          foldThreshold: 0.05
+        };
+        break;
+      case "medium":
+        newConfig = {
+          ...defaultConfig,
+          aggression: 0.5,
+          bluffRate: 0.2,
+          tightness: 0.5,
+          callThreshold: 0.3,
+          raiseThreshold: 0.6,
+          foldThreshold: 0.2
+        };
+        break;
+      case "hard":
+        newConfig = {
+          ...defaultConfig,
+          aggression: 0.7,
+          bluffRate: 0.3,
+          tightness: 0.7,
+          callThreshold: 0.5,
+          raiseThreshold: 0.4,
+          foldThreshold: 0.3
+        };
+        break;
+      default:
+        newConfig = defaultConfig;
+    }
+    this.setConfig(newConfig);
+  }
+  buildStyleProfile(config) {
+    return {
+      aggression: config.aggression,
+      bluffRate: config.bluffRate,
+      semiBluffRate: 0.2,
+      looseFactor: 0.1,
+      betSizing: 0.6
+    };
+  }
+  setStyleProfile(style) {
+    this.styleProfile = style;
+    this.strategyEngine = new StrategyEngine(this.styleProfile);
+  }
+};
+
+// src/app/ai/engine/AIStateMapper.ts
+var AIStateMapper = class {
+  mapSnapshot(snapshot, humanPlayerId = 0, viewerPlayerId) {
+    const players = snapshot.players.map((player) => this.mapPlayer(player, humanPlayerId, viewerPlayerId));
+    const dealer = snapshot.players.find((player) => player.isDealer);
+    const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
+    return {
+      players,
+      communityCards: snapshot.communityCards.map((card) => ({ suit: card.suit, rank: card.rank })),
+      pot: snapshot.pot,
+      currentBet: snapshot.currentBet,
+      lastRaiseSize: snapshot.lastRaiseSize,
+      minBet: snapshot.blinds.big,
+      gameStage: this.mapStage(snapshot.state),
+      currentPlayerId: currentPlayer?.id ?? humanPlayerId,
+      dealerId: dealer?.id ?? humanPlayerId,
+      activePlayers: players.filter((player) => player.inGame && player.isActive).length
+    };
+  }
+  mapPlayer(player, humanPlayerId, viewerPlayerId) {
+    const isAI = player.isAI ?? player.id !== humanPlayerId;
+    const canSeeCards = viewerPlayerId === void 0 || player.id === viewerPlayerId;
+    return {
+      id: player.id,
+      name: player.name,
+      chips: player.chips,
+      cards: canSeeCards ? player.cards.map((card) => ({ suit: card.suit, rank: card.rank })) : [],
+      isActive: player.isActive,
+      inGame: player.inGame,
+      chipsInPot: player.chipsInPot,
+      hasActed: player.hasActed,
+      isAI,
+      position: player.position ?? "Unknown"
+    };
+  }
+  mapStage(state) {
+    if (state === "waiting") return "idle";
+    if (state === "betting") return "preflop";
+    return state;
+  }
+};
+
+// src/app/ai/learning/opponentModel.ts
+var OpponentModel = class {
+  constructor() {
+    this.alpha = 0.1;
+    this.minHandsForAdapt = 20;
+    this.stats = /* @__PURE__ */ new Map();
+  }
+  reset() {
+    this.stats.clear();
+  }
+  beginHand(playerIds) {
+    for (const id of playerIds) {
+      const stat = this.ensureStats(id);
+      if (stat.handsSeen > 0) {
+        this.updateMetric(stat.vpip, stat.current.vpip ? 1 : 0);
+        this.updateMetric(stat.pfr, stat.current.pfr ? 1 : 0);
+      }
+      stat.handsSeen += 1;
+      stat.current = { vpip: false, pfr: false };
+    }
+  }
+  recordAction(playerId, stage, action, amountToCall) {
+    const stat = this.ensureStats(playerId);
+    if (stage === "betting") {
+      if ((action === "call" || action === "raise") && amountToCall > 0) {
+        stat.current.vpip = true;
+      }
+      if (action === "raise") {
+        stat.current.pfr = true;
+      }
+    }
+    if (stage === "flop" || stage === "turn" || stage === "river") {
+      if (action === "raise") {
+        this.updateMetric(stat.afq, 1);
+      } else if (action === "call" || action === "check") {
+        this.updateMetric(stat.afq, 0);
+      }
+    }
+    if (amountToCall > 0) {
+      if (action === "fold") {
+        this.updateMetric(stat.foldToBet, 1);
+      } else if (action === "call" || action === "raise") {
+        this.updateMetric(stat.foldToBet, 0);
+      }
+    }
+  }
+  getAdaptiveStyle(baseStyle, viewerId, activePlayerIds) {
+    const aggregate = this.getOpponentAggregate(viewerId, activePlayerIds);
+    if (!aggregate) {
+      return baseStyle;
+    }
+    const style = { ...baseStyle };
+    if (aggregate.foldToBet > 0.55) {
+      style.bluffRate += 0.05;
+      style.semiBluffRate += 0.05;
+    } else if (aggregate.foldToBet < 0.35) {
+      style.bluffRate -= 0.05;
+    }
+    if (aggregate.vpip > 0.35) {
+      style.bluffRate -= 0.05;
+      style.aggression += 0.05;
+    } else if (aggregate.vpip < 0.22) {
+      style.bluffRate += 0.05;
+    }
+    if (aggregate.afq > 0.45) {
+      style.looseFactor -= 0.05;
+    } else if (aggregate.afq < 0.25) {
+      style.looseFactor += 0.05;
+      style.aggression += 0.05;
+    }
+    style.aggression = this.clamp(style.aggression, 0.05, 0.95);
+    style.bluffRate = this.clamp(style.bluffRate, 0.05, 0.95);
+    style.semiBluffRate = this.clamp(style.semiBluffRate, 0.05, 0.95);
+    style.looseFactor = this.clamp(style.looseFactor, 0.05, 0.95);
+    style.betSizing = this.clamp(style.betSizing, 0.05, 0.95);
+    return style;
+  }
+  getOpponentAggregate(viewerId, activePlayerIds) {
+    let weightSum = 0;
+    let vpip = 0;
+    let pfr = 0;
+    let afq = 0;
+    let foldToBet = 0;
+    for (const id of activePlayerIds) {
+      if (id === viewerId) {
+        continue;
+      }
+      const stat = this.stats.get(id);
+      if (!stat || stat.handsSeen < this.minHandsForAdapt) {
+        continue;
+      }
+      const weight = stat.handsSeen;
+      weightSum += weight;
+      vpip += stat.vpip.value * weight;
+      pfr += stat.pfr.value * weight;
+      afq += stat.afq.value * weight;
+      foldToBet += stat.foldToBet.value * weight;
+    }
+    if (weightSum <= 0) {
+      return null;
+    }
+    return {
+      vpip: vpip / weightSum,
+      pfr: pfr / weightSum,
+      afq: afq / weightSum,
+      foldToBet: foldToBet / weightSum,
+      handsSeen: weightSum
+    };
+  }
+  ensureStats(playerId) {
+    const existing = this.stats.get(playerId);
+    if (existing) {
+      return existing;
+    }
+    const stat = {
+      handsSeen: 0,
+      vpip: { value: 0, samples: 0 },
+      pfr: { value: 0, samples: 0 },
+      afq: { value: 0, samples: 0 },
+      foldToBet: { value: 0, samples: 0 },
+      current: { vpip: false, pfr: false }
+    };
+    this.stats.set(playerId, stat);
+    return stat;
+  }
+  updateMetric(metric, value) {
+    if (metric.samples === 0) {
+      metric.value = value;
+    } else {
+      metric.value = this.alpha * value + (1 - this.alpha) * metric.value;
+    }
+    metric.samples += 1;
+  }
+  clamp(value, min, max) {
+    if (value < min) return min;
+    if (value > max) return max;
+    return value;
+  }
+};
+
+// src/app/ai/engine/AIDecisionService.ts
+var AIDecisionService = class {
+  constructor(config = defaultConfig, humanPlayerId = 0) {
+    this.mapper = new AIStateMapper();
+    this.opponentModel = new OpponentModel();
+    this.manager = new AIManager(config);
+    this.humanPlayerId = humanPlayerId;
+    this.baseStyle = this.buildStyleProfile(config);
+  }
+  decideAction(snapshot, playerId, validActions) {
+    const adaptiveStyle = this.opponentModel.getAdaptiveStyle(
+      this.baseStyle,
+      playerId,
+      snapshot.players.filter((player) => player.inGame && player.isActive).map((player) => player.id)
+    );
+    this.manager.setStyleProfile(adaptiveStyle);
+    const aiState = this.mapper.mapSnapshot(snapshot, this.humanPlayerId, playerId);
+    const aiPlayer = aiState.players.find((player) => player.id === playerId);
+    if (!aiPlayer) {
+      return { action: "check", amount: 0, confidence: 0, reasoning: "Missing player state." };
+    }
+    const raw = this.manager.chooseAction(aiPlayer, aiState);
+    return this.normalizeDecision(raw, snapshot, playerId, validActions);
+  }
+  beginHand(snapshot) {
+    this.opponentModel.beginHand(snapshot.players.map((player) => player.id));
+  }
+  recordAction(snapshot, playerId, action) {
+    const player = snapshot.players.find((item) => item.id === playerId);
+    if (!player) {
+      return;
+    }
+    const amountToCall = Math.max(0, snapshot.currentBet - player.chipsInPot);
+    this.opponentModel.recordAction(playerId, snapshot.state, action, amountToCall);
+  }
+  resetLearning() {
+    this.opponentModel.reset();
+  }
+  normalizeDecision(raw, snapshot, playerId, validActions) {
+    const player = snapshot.players.find((item) => item.id === playerId);
+    if (!player) {
+      return { action: "check", amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+    }
+    const callAmount = Math.max(0, snapshot.currentBet - player.chipsInPot);
+    const supportsRaise = validActions.includes("raise") || validActions.includes("bet");
+    const supportsCall = validActions.includes("call");
+    const supportsCheck = validActions.includes("check");
+    const supportsFold = validActions.includes("fold");
+    if (raw.action === "raise" || raw.action === "bet") {
+      if (!supportsRaise) {
+        return this.fallbackForUnavailableAction(supportsCall, supportsCheck, supportsFold, raw);
+      }
+      const minRaise = Math.max(1, snapshot.lastRaiseSize || snapshot.blinds.big);
+      const maxRaise = Math.max(0, player.chips - callAmount);
+      const requestedRaise = Math.max(minRaise, Math.floor(raw.amount || minRaise));
+      const raiseAmount = Math.min(requestedRaise, maxRaise);
+      if (raiseAmount > 0) {
+        return {
+          action: "raise",
+          amount: raiseAmount,
+          confidence: raw.confidence,
+          reasoning: raw.reasoning
+        };
+      }
+    }
+    if (raw.action === "call" && supportsCall) {
+      return { action: "call", amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+    }
+    if (raw.action === "check" && supportsCheck) {
+      return { action: "check", amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+    }
+    if (raw.action === "fold" && supportsFold) {
+      return { action: "fold", amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+    }
+    return this.fallbackForUnavailableAction(supportsCall, supportsCheck, supportsFold, raw);
+  }
+  fallbackForUnavailableAction(supportsCall, supportsCheck, supportsFold, raw) {
+    if (supportsCall) {
+      return { action: "call", amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+    }
+    if (supportsCheck) {
+      return { action: "check", amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+    }
+    if (supportsFold) {
+      return { action: "fold", amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+    }
+    return { action: "check", amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+  }
+  buildStyleProfile(config) {
+    return {
+      aggression: config.aggression,
+      bluffRate: config.bluffRate,
+      semiBluffRate: 0.2,
+      looseFactor: 0.1,
+      betSizing: 0.6
+    };
+  }
+};
+
+// server/index.ts
+import pokersolver from "pokersolver";
+var { Hand } = pokersolver;
+var __filename = fileURLToPath(import.meta.url);
+var __dirname = path.dirname(__filename);
+var app = express();
+var server = http.createServer(app);
+var wss = new WebSocketServer({ server, path: "/ws" });
+var rooms = /* @__PURE__ */ new Map();
+var connections = /* @__PURE__ */ new Map();
+var nextConnectionId = 1;
+var DEFAULT_SEAT_COUNT = 3;
+var DEFAULT_BOT_COUNT = 1;
+var MAX_SEAT_COUNT = 6;
+var distDir = path.resolve(__dirname, "../dist");
+app.use(express.static(distDir));
+app.get("*", (req, res) => {
+  res.sendFile(path.join(distDir, "index.html"));
+});
+var send = (ws, payload) => {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
+};
+var sendError = (ws, message) => {
+  send(ws, { type: "error", message });
+};
+var broadcastRoom = (room, payload) => {
+  for (const connection of room.connections.values()) {
+    send(connection.ws, payload);
+  }
+};
+var generateRoomCode = () => {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 5; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return code;
+};
+var normalizeSeatCount = (value) => {
+  const raw = Number.isFinite(value) ? Math.floor(value) : DEFAULT_SEAT_COUNT;
+  return Math.min(MAX_SEAT_COUNT, Math.max(2, raw));
+};
+var normalizeBotCount = (seatCount, value) => {
+  const raw = Number.isFinite(value) ? Math.floor(value) : DEFAULT_BOT_COUNT;
+  return Math.min(seatCount - 1, Math.max(0, raw));
+};
+var getRoomSeatAssignments = (room) => {
+  const humanIds = room.joinOrder.filter((id) => room.connections.has(id));
+  const players = [];
+  let seatIndex = 0;
+  for (const id of humanIds) {
+    const connection = room.connections.get(id);
+    if (!connection) continue;
+    players.push({
+      id,
+      name: connection.name,
+      isAI: false,
+      seatIndex
+    });
+    seatIndex += 1;
+  }
+  for (let i = 0; i < room.botCount && seatIndex < room.seatCount; i += 1) {
+    players.push({
+      id: -1e3 - i,
+      name: `Bot ${i + 1}`,
+      isAI: true,
+      seatIndex
+    });
+    seatIndex += 1;
+  }
+  return players;
+};
+var buildRoomState = (room) => {
+  const players = room.game ? Array.from(room.seatIndexByPlayerId.entries()).map(([playerId, seatIndex]) => {
+    const isAI = room.botPlayerIds.includes(playerId);
+    const connection = room.connections.get(playerId);
+    const name = connection?.name ?? (isAI ? `Bot ${room.botPlayerIds.indexOf(playerId) + 1}` : `Player ${playerId}`);
+    return { id: playerId, name, isAI, seatIndex };
+  }) : getRoomSeatAssignments(room);
+  return {
+    type: "room_state",
+    code: room.code,
+    hostId: room.hostId,
+    seatCount: room.seatCount,
+    botCount: room.botCount,
+    players
+  };
+};
+var mapStage = (stage) => {
+  const mapping = {
+    waiting: "idle",
+    betting: "pre-flop",
+    flop: "flop",
+    turn: "turn",
+    river: "river",
+    showdown: "showdown"
+  };
+  return mapping[stage] || "idle";
+};
+var toSolverCard = (card) => {
+  const suit = card.suit.charAt(0);
+  const rank = card.rank === "10" ? "T" : card.rank;
+  return `${rank}${suit}`;
+};
+var splitPot = (amount, winnerIds, snapshot, payouts) => {
+  if (amount <= 0 || winnerIds.length === 0) {
+    return;
+  }
+  const seatOrder = snapshot.players.map((player) => player.id);
+  const orderedWinnerIds = [...winnerIds].sort((a, b) => seatOrder.indexOf(a) - seatOrder.indexOf(b));
+  const share = Math.floor(amount / orderedWinnerIds.length);
+  let remainder = amount - share * orderedWinnerIds.length;
+  for (const winnerId of orderedWinnerIds) {
+    let payout = share;
+    if (remainder > 0) {
+      payout += 1;
+      remainder -= 1;
+    }
+    payouts.set(winnerId, (payouts.get(winnerId) || 0) + payout);
+  }
+};
+var resolveShowdownIfNeeded = (room, snapshot) => {
+  if (snapshot.state !== "showdown" || !room.game) {
+    return;
+  }
+  if (room.resolvedShowdownHandCounter === room.handCounter && room.showdownSummary) {
+    return;
+  }
+  const potBreakdown = room.game.getPotBreakdown();
+  const totalPot = potBreakdown.reduce((sum, pot) => sum + pot.amount, 0);
+  const activePlayers = snapshot.players.filter((player) => player.inGame && player.isActive);
+  const allInPlayerIds = activePlayers.filter((player) => player.chips === 0).map((player) => player.id);
+  const payouts = /* @__PURE__ */ new Map();
+  const potResults = [];
+  let handResults = [];
+  if (activePlayers.length <= 1) {
+    const winnerId = activePlayers[0]?.id ?? null;
+    for (const pot of potBreakdown) {
+      if (winnerId !== null) {
+        potResults.push({ ...pot, winnerIds: [winnerId] });
+        payouts.set(winnerId, (payouts.get(winnerId) || 0) + pot.amount);
+      } else {
+        potResults.push({ ...pot, winnerIds: [] });
+      }
+    }
+    if (winnerId !== null) {
+      handResults = [{
+        playerId: winnerId,
+        handName: "Fold Win",
+        rank: 0,
+        isWinner: true,
+        description: "All opponents folded"
+      }];
+    }
+    const summary2 = commitShowdown(room, "fold", totalPot, allInPlayerIds, payouts, potResults, handResults);
+    room.showdownSummary = summary2;
+    return;
+  }
+  const solvedHands = /* @__PURE__ */ new Map();
+  for (const player of activePlayers) {
+    try {
+      const cards = [...player.cards, ...snapshot.communityCards].map(toSolverCard);
+      solvedHands.set(player.id, Hand.solve(cards));
+    } catch (error) {
+      console.error("Failed to solve hand for player:", player.id, error);
+    }
+  }
+  for (const pot of potBreakdown) {
+    const eligibleIds = pot.eligiblePlayerIds.filter((id) => solvedHands.has(id));
+    if (eligibleIds.length === 0) {
+      potResults.push({ ...pot, winnerIds: [] });
+      continue;
+    }
+    const eligibleHands = eligibleIds.map((id) => solvedHands.get(id));
+    const winners = Hand.winners(eligibleHands);
+    const winnerIds = eligibleIds.filter((id) => winners.includes(solvedHands.get(id)));
+    potResults.push({ ...pot, winnerIds });
+    splitPot(pot.amount, winnerIds, snapshot, payouts);
+  }
+  handResults = activePlayers.map((player) => {
+    const solved = solvedHands.get(player.id);
+    return {
+      playerId: player.id,
+      handName: solved?.name || "Unknown",
+      rank: solved?.rank || 0,
+      description: solved?.descr || "Hand unavailable",
+      isWinner: (payouts.get(player.id) || 0) > 0
+    };
+  });
+  const summary = commitShowdown(room, "cards", totalPot, allInPlayerIds, payouts, potResults, handResults);
+  room.showdownSummary = summary;
+};
+var commitShowdown = (room, reason, totalPot, allInPlayerIds, payoutsMap, pots, handResults) => {
+  const payouts = Array.from(payoutsMap.entries()).map(([playerId, amount]) => ({ playerId, amount })).filter((payout) => payout.amount > 0);
+  room.game?.settlePayouts(payouts);
+  room.resolvedShowdownHandCounter = room.handCounter;
+  return {
+    reason,
+    totalPot,
+    allInPlayerIds,
+    payouts,
+    pots,
+    handResults
+  };
+};
+var buildGameStateForPlayer = (room, viewerId) => {
+  if (!room.game) {
+    return null;
+  }
+  let snapshot = room.game.getSnapshot();
+  if (snapshot.state === "showdown") {
+    resolveShowdownIfNeeded(room, snapshot);
+    snapshot = room.game.getSnapshot();
+  }
+  const viewer = snapshot.players.find((player) => player.id === viewerId);
+  const amountToCall = Math.max(0, (snapshot.currentBet || 0) - (viewer?.chipsInPot || 0));
+  const activePlayers = snapshot.players.filter((player) => player.inGame && player.isActive);
+  const showdownWinnerId = snapshot.state === "showdown" ? room.showdownSummary?.payouts.find((payout) => payout.amount > 0)?.playerId ?? (activePlayers.length === 1 ? activePlayers[0].id : null) : null;
+  const showdownReason = snapshot.state !== "showdown" ? null : room.showdownSummary?.reason ?? (showdownWinnerId !== null ? "fold" : "cards");
+  const canHumanAct = (() => {
+    if (!viewer || snapshot.state === "waiting" || snapshot.state === "showdown") {
+      return false;
+    }
+    const currentPlayer2 = snapshot.players[snapshot.currentPlayerIndex];
+    if (!currentPlayer2 || currentPlayer2.id !== viewerId || !currentPlayer2.inGame || !currentPlayer2.isActive) {
+      return false;
+    }
+    return room.game?.getValidActions(viewerId).length > 0;
+  })();
+  const humanValidActions = canHumanAct ? room.game?.getValidActions(viewerId) ?? [] : [];
+  const players = snapshot.players.map((player) => {
+    const seatIndex = room.seatIndexByPlayerId.get(player.id) ?? 0;
+    const canReveal = snapshot.state === "showdown" && player.inGame && player.isActive;
+    const canSeeCards = player.id === viewerId || canReveal;
+    return {
+      id: player.id,
+      name: player.name,
+      chips: player.chips,
+      cards: canSeeCards ? player.cards : [],
+      isActive: player.inGame && player.isActive,
+      chipsInPot: player.chipsInPot,
+      isDealer: player.isDealer || false,
+      isAI: player.isAI ?? false,
+      position: player.position || `Seat ${seatIndex + 1}`,
+      seatIndex
+    };
+  });
+  const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
+  return {
+    stage: mapStage(snapshot.state),
+    players,
+    communityCards: snapshot.communityCards,
+    pot: snapshot.pot,
+    currentBet: snapshot.currentBet,
+    lastRaiseSize: snapshot.lastRaiseSize,
+    currentPlayerIndex: snapshot.currentPlayerIndex,
+    currentPlayerId: currentPlayer?.id ?? null,
+    amountToCall,
+    blinds: snapshot.blinds,
+    potBreakdown: room.game.getPotBreakdown(),
+    showdownSummary: room.showdownSummary,
+    canHumanAct,
+    humanValidActions,
+    showdownWinnerId,
+    showdownReason
+  };
+};
+var broadcastGameState = (room) => {
+  for (const connection of room.connections.values()) {
+    const state = buildGameStateForPlayer(room, connection.id);
+    if (!state) continue;
+    const payload = {
+      type: "game_state",
+      code: room.code,
+      seatCount: room.seatCount,
+      botCount: room.botCount,
+      state
+    };
+    send(connection.ws, payload);
+  }
+};
+var clearPendingStageTransition = (room) => {
+  if (room.pendingStageTransition) {
+    clearTimeout(room.pendingStageTransition);
+    room.pendingStageTransition = null;
+  }
+};
+var finalizeHandIfSinglePlayerRemaining = (room) => {
+  if (!room.game) return false;
+  const state = room.game.getState();
+  if (state === "waiting" || state === "showdown") {
+    return false;
+  }
+  if (room.game.getActiveInGamePlayers().length > 1) {
+    return false;
+  }
+  clearPendingStageTransition(room);
+  room.game.forceShowdown();
+  return true;
+};
+var runBotAction = (room, playerId) => {
+  if (!room.game || !room.aiDecisionService) return false;
+  const player = room.game.getPlayers().find((p) => p.id === playerId);
+  if (!player || !player.inGame || !player.isActive) {
+    return true;
+  }
+  const snapshot = room.game.getSnapshot();
+  const validActions = room.game.getValidActions(playerId);
+  if (validActions.length === 0) {
+    return true;
+  }
+  const botDecision = room.aiDecisionService.decideAction(snapshot, playerId, validActions);
+  const success = executeAction(room, playerId, botDecision.action, botDecision.amount);
+  if (success) {
+    return true;
+  }
+  const fallback = validActions.includes("check") ? "check" : validActions.includes("call") ? "call" : "fold";
+  return executeAction(room, playerId, fallback, 0);
+};
+var executeAction = (room, playerId, action, amount) => {
+  if (!room.game) return false;
+  let result;
+  const snapshot = room.game.getSnapshot();
+  switch (action) {
+    case "fold":
+      result = room.game.fold(playerId);
+      break;
+    case "check":
+      result = room.game.check(playerId);
+      break;
+    case "call":
+      result = room.game.call(playerId);
+      break;
+    case "raise":
+      result = room.game.raise(playerId, amount);
+      break;
+    default:
+      return false;
+  }
+  if (result?.success) {
+    room.aiDecisionService?.recordAction(snapshot, playerId, action);
+  }
+  return !!result?.success;
+};
+var scheduleNextState = (room) => {
+  if (!room.game) return;
+  if (finalizeHandIfSinglePlayerRemaining(room)) {
+    broadcastGameState(room);
+    return;
+  }
+  const state = room.game.getState();
+  if (state === "waiting" || state === "showdown") {
+    return;
+  }
+  if (room.pendingStageTransition) {
+    return;
+  }
+  room.pendingStageTransition = setTimeout(() => {
+    room.pendingStageTransition = null;
+    if (!room.game) return;
+    if (finalizeHandIfSinglePlayerRemaining(room)) {
+      broadcastGameState(room);
+      return;
+    }
+    room.game.nextState();
+    broadcastGameState(room);
+    autoPlayFromCurrentTurn(room);
+  }, 600);
+};
+var autoPlayFromCurrentTurn = (room) => {
+  if (!room.game) return;
+  const state = room.game.getState();
+  if (state === "waiting" || state === "showdown") {
+    return;
+  }
+  if (finalizeHandIfSinglePlayerRemaining(room)) {
+    broadcastGameState(room);
+    return;
+  }
+  let autoActionCount = 0;
+  const maxAutoActionsPerTurn = 24;
+  while (autoActionCount < maxAutoActionsPerTurn) {
+    if (!room.game) return;
+    if (finalizeHandIfSinglePlayerRemaining(room)) {
+      broadcastGameState(room);
+      return;
+    }
+    if (room.game.isBettingRoundComplete()) {
+      scheduleNextState(room);
+      return;
+    }
+    const currentPlayer = room.game.getCurrentPlayer();
+    if (!currentPlayer) {
+      return;
+    }
+    if (!currentPlayer.isAI) {
+      return;
+    }
+    if (!runBotAction(room, currentPlayer.id)) {
+      return;
+    }
+    broadcastGameState(room);
+    if (room.game.isBettingRoundComplete()) {
+      scheduleNextState(room);
+      return;
+    }
+    room.game.nextPlayer();
+    broadcastGameState(room);
+    autoActionCount += 1;
+  }
+};
+var handleStartGame = (room) => {
+  const humanIds = room.joinOrder.filter((id) => room.connections.has(id));
+  const maxHumans = room.seatCount - room.botCount;
+  if (humanIds.length > maxHumans) {
+    throw new Error("Room is full for current seat/bot settings.");
+  }
+  const totalPlayers = humanIds.length + room.botCount;
+  if (totalPlayers < 2) {
+    throw new Error("Need at least 2 players (including bots) to start.");
+  }
+  clearPendingStageTransition(room);
+  room.handCounter += 1;
+  room.resolvedShowdownHandCounter = -1;
+  room.showdownSummary = null;
+  room.game = new GameStateManager({
+    minBet: 10,
+    blinds: { small: 5, big: 10 },
+    maxPlayers: room.seatCount,
+    startingChips: 1e3
+  });
+  room.aiDecisionService = new AIDecisionService(void 0, -1);
+  room.aiDecisionService.resetLearning();
+  room.seatIndexByPlayerId.clear();
+  room.botPlayerIds = [];
+  let seatIndex = 0;
+  for (const id of humanIds) {
+    const connection = room.connections.get(id);
+    if (!connection) continue;
+    room.game.addPlayer({
+      id,
+      name: connection.name,
+      chips: 1e3,
+      isDealer: id === room.lastDealerId,
+      isAI: false,
+      position: `Seat ${seatIndex + 1}`
+    });
+    room.seatIndexByPlayerId.set(id, seatIndex);
+    seatIndex += 1;
+  }
+  for (let i = 0; i < room.botCount && seatIndex < room.seatCount; i += 1) {
+    const botId = room.nextBotId--;
+    room.game.addPlayer({
+      id: botId,
+      name: `Bot ${i + 1}`,
+      chips: 1e3,
+      isDealer: botId === room.lastDealerId,
+      isAI: true,
+      position: `Seat ${seatIndex + 1}`
+    });
+    room.seatIndexByPlayerId.set(botId, seatIndex);
+    room.botPlayerIds.push(botId);
+    seatIndex += 1;
+  }
+  const started = room.game.startGame();
+  if (!started) {
+    throw new Error("Failed to start game.");
+  }
+  room.aiDecisionService.beginHand(room.game.getSnapshot());
+  const dealer = room.game.getPlayers().find((player) => player.isDealer);
+  room.lastDealerId = dealer?.id ?? null;
+  broadcastRoom(room, buildRoomState(room));
+  broadcastGameState(room);
+  autoPlayFromCurrentTurn(room);
+};
+var handlePlayerAction = (room, playerId, action, amount) => {
+  if (!room.game) {
+    throw new Error("Game has not started.");
+  }
+  const currentPlayer = room.game.getCurrentPlayer();
+  if (!currentPlayer || currentPlayer.id !== playerId) {
+    throw new Error("Not your turn.");
+  }
+  const validActions = room.game.getValidActions(playerId);
+  if (!validActions.includes(action)) {
+    throw new Error("Action not allowed.");
+  }
+  const success = executeAction(room, playerId, action, amount);
+  if (!success) {
+    throw new Error("Action failed.");
+  }
+  clearPendingStageTransition(room);
+  broadcastGameState(room);
+  if (finalizeHandIfSinglePlayerRemaining(room)) {
+    broadcastGameState(room);
+    return;
+  }
+  if (room.game.isBettingRoundComplete()) {
+    scheduleNextState(room);
+    return;
+  }
+  room.game.nextPlayer();
+  broadcastGameState(room);
+  autoPlayFromCurrentTurn(room);
+};
+var closeRoom = (room, reason) => {
+  const payload = { type: "room_closed", message: reason };
+  broadcastRoom(room, payload);
+  for (const connection of room.connections.values()) {
+    connection.roomCode = void 0;
+  }
+  rooms.delete(room.code);
+};
+var leaveRoom = (connection) => {
+  if (!connection.roomCode) return;
+  const room = rooms.get(connection.roomCode);
+  if (!room) return;
+  room.connections.delete(connection.id);
+  room.joinOrder = room.joinOrder.filter((id) => id !== connection.id);
+  connection.roomCode = void 0;
+  if (room.game) {
+    const player = room.game.getPlayers().find((p) => p.id === connection.id);
+    if (player && player.inGame && player.isActive) {
+      room.game.fold(connection.id);
+    }
+  }
+  if (room.hostId === connection.id) {
+    closeRoom(room, "Room closed because host left.");
+    return;
+  }
+  broadcastRoom(room, buildRoomState(room));
+  if (room.game) {
+    broadcastGameState(room);
+  }
+};
+wss.on("connection", (ws) => {
+  const connectionId = nextConnectionId++;
+  const connection = {
+    id: connectionId,
+    name: `Player ${connectionId}`,
+    ws
+  };
+  connections.set(connectionId, connection);
+  ws.on("message", (message) => {
+    let payload;
+    try {
+      payload = JSON.parse(message.toString());
+    } catch (error) {
+      sendError(ws, "Invalid message format.");
+      return;
+    }
+    switch (payload.type) {
+      case "set_name": {
+        if (payload.name) {
+          connection.name = payload.name.slice(0, 20);
+        }
+        if (connection.roomCode) {
+          const room = rooms.get(connection.roomCode);
+          if (room) {
+            broadcastRoom(room, buildRoomState(room));
+            if (room.game) {
+              broadcastGameState(room);
+            }
+          }
+        }
+        return;
+      }
+      case "create_room": {
+        if (connection.roomCode) {
+          sendError(ws, "Already in a room.");
+          return;
+        }
+        let code = generateRoomCode();
+        while (rooms.has(code)) {
+          code = generateRoomCode();
+        }
+        const seatCount = normalizeSeatCount(payload.seatCount);
+        const botCount = normalizeBotCount(seatCount, payload.botCount);
+        const room = {
+          code,
+          hostId: connection.id,
+          seatCount,
+          botCount,
+          connections: /* @__PURE__ */ new Map([[connection.id, connection]]),
+          joinOrder: [connection.id],
+          game: null,
+          aiDecisionService: null,
+          pendingStageTransition: null,
+          handCounter: 0,
+          resolvedShowdownHandCounter: -1,
+          showdownSummary: null,
+          seatIndexByPlayerId: /* @__PURE__ */ new Map(),
+          botPlayerIds: [],
+          lastDealerId: null,
+          nextBotId: -1
+        };
+        rooms.set(code, room);
+        connection.roomCode = code;
+        const joinedPayload = {
+          type: "room_joined",
+          code,
+          playerId: connection.id,
+          hostId: room.hostId,
+          seatCount: room.seatCount,
+          botCount: room.botCount
+        };
+        send(ws, joinedPayload);
+        broadcastRoom(room, buildRoomState(room));
+        return;
+      }
+      case "join_room": {
+        if (!payload.code) {
+          sendError(ws, "Room code required.");
+          return;
+        }
+        if (connection.roomCode) {
+          sendError(ws, "Already in a room.");
+          return;
+        }
+        const code = payload.code.toUpperCase();
+        const room = rooms.get(code);
+        if (!room) {
+          sendError(ws, "Room not found.");
+          return;
+        }
+        const humanIds = room.joinOrder.filter((id) => room.connections.has(id));
+        const maxHumans = room.seatCount - room.botCount;
+        if (humanIds.length >= maxHumans) {
+          sendError(ws, "Room is full.");
+          return;
+        }
+        room.connections.set(connection.id, connection);
+        room.joinOrder.push(connection.id);
+        connection.roomCode = room.code;
+        const joinedPayload = {
+          type: "room_joined",
+          code: room.code,
+          playerId: connection.id,
+          hostId: room.hostId,
+          seatCount: room.seatCount,
+          botCount: room.botCount
+        };
+        send(ws, joinedPayload);
+        broadcastRoom(room, buildRoomState(room));
+        if (room.game) {
+          broadcastGameState(room);
+        }
+        return;
+      }
+      case "leave_room": {
+        leaveRoom(connection);
+        return;
+      }
+      case "configure_room": {
+        if (!connection.roomCode) {
+          sendError(ws, "Not in a room.");
+          return;
+        }
+        const room = rooms.get(connection.roomCode);
+        if (!room) return;
+        if (room.hostId !== connection.id) {
+          sendError(ws, "Only host can configure room.");
+          return;
+        }
+        const seatCount = normalizeSeatCount(payload.seatCount);
+        let botCount = normalizeBotCount(seatCount, payload.botCount);
+        const humanCount = room.joinOrder.filter((id) => room.connections.has(id)).length;
+        if (humanCount > seatCount - botCount) {
+          botCount = Math.max(0, seatCount - humanCount);
+        }
+        room.seatCount = seatCount;
+        room.botCount = botCount;
+        broadcastRoom(room, buildRoomState(room));
+        return;
+      }
+      case "start_game": {
+        if (!connection.roomCode) {
+          sendError(ws, "Not in a room.");
+          return;
+        }
+        const room = rooms.get(connection.roomCode);
+        if (!room) return;
+        if (room.hostId !== connection.id) {
+          sendError(ws, "Only host can start the game.");
+          return;
+        }
+        try {
+          handleStartGame(room);
+        } catch (error) {
+          sendError(ws, error?.message || "Failed to start game.");
+        }
+        return;
+      }
+      case "player_action": {
+        if (!connection.roomCode) {
+          sendError(ws, "Not in a room.");
+          return;
+        }
+        const room = rooms.get(connection.roomCode);
+        if (!room) return;
+        if (!payload.action) {
+          sendError(ws, "Missing action.");
+          return;
+        }
+        try {
+          handlePlayerAction(room, connection.id, payload.action, payload.amount || 0);
+        } catch (error) {
+          sendError(ws, error?.message || "Action failed.");
+        }
+        return;
+      }
+      default:
+        sendError(ws, "Unknown message type.");
+    }
+  });
+  ws.on("close", () => {
+    connections.delete(connectionId);
+    leaveRoom(connection);
+  });
+});
+var PORT = Number(process.env.PORT) || 3e3;
+server.listen(PORT, () => {
+  console.log(`Server listening on http://localhost:${PORT}`);
+});
