@@ -405,7 +405,7 @@ export const IntegratedPokerGame: React.FC = () => {
         setWinnerIds([]);
         setHandResults([]);
       }
-    } else if (gameState.stage === 'idle') {
+    } else {
       setWinnerIds([]);
       setHandResults([]);
     }
