@@ -96,20 +96,27 @@ export class AIManager {
   }
 
   private generateReasoning(action: string, handRank: any, equityResult: any, boardAnalysis: any): string {
+    const safeRatio = (value: any) => {
+      const num = typeof value === 'number' && Number.isFinite(value) ? value : 0.5;
+      return Math.min(1, Math.max(0, num));
+    };
+    const handStrength = safeRatio(handRank?.strength);
+    const winRate = safeRatio(equityResult?.winRate);
+    const boardPotential = safeRatio(boardAnalysis?.potential);
+
     switch (action) {
       case 'call':
-        return `基于手牌强度 ${(handRank.strength * 100).toFixed(0)}% 和胜率 ${(equityResult.winRate * 100).toFixed(0)}%，选择跟注。`;
+        return `手牌强度约 ${(handStrength * 100).toFixed(0)}%，胜率约 ${(winRate * 100).toFixed(0)}%，建议跟注。`;
       case 'check':
-        return '当前无需跟注，选择 check。';
+        return '当前无需跟注，选择过牌以控制底池。';
       case 'raise':
-        return `基于牌面潜力 ${(boardAnalysis.potential * 100).toFixed(0)}%，选择加注。`;
+        return `牌面潜力约 ${(boardPotential * 100).toFixed(0)}%，具备进攻价值，建议加注。`;
       case 'fold':
-        return '手牌强度不足，选择弃牌。';
+        return '手牌强度与胜率偏低，选择弃牌。';
       default:
-        return `基于游戏状态，选择 ${action}。`;
+        return `根据当前局面选择 ${action}。`;
     }
   }
-
   getConfig(): AIConfig {
     return { ...this.config };
   }
@@ -192,3 +199,6 @@ export class AIManager {
     this.strategyEngine = new StrategyEngine(this.styleProfile);
   }
 }
+
+
+

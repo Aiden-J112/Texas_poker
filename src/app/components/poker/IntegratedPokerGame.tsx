@@ -226,173 +226,6 @@ export const IntegratedPokerGame: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const ws = new WebSocket(getWebSocketUrl());
-    socketRef.current = ws;
-    setConnectionStatus('connecting');
-
-    ws.onopen = () => {
-      setConnectionStatus('connected');
-    };
-
-    ws.onclose = () => {
-      setConnectionStatus('disconnected');
-    };
-
-    ws.onmessage = event => {
-      const message = JSON.parse(event.data) as ServerMessage;
-      switch (message.type) {
-        case 'room_joined':
-          setRoomCode(message.code);
-          setPlayerId(message.playerId);
-          setHostId(message.hostId);
-          setSeatCount(message.seatCount);
-          setBotCount(message.botCount);
-          setErrorMessage(null);
-          return;
-        case 'room_state':
-          setRoomPlayers(message.players || []);
-          setHostId(message.hostId);
-          setSeatCount(message.seatCount);
-          setBotCount(message.botCount);
-          setGameState(prev => {
-            if (prev.stage !== 'idle') {
-              return prev;
-            }
-            return {
-              ...prev,
-              players: (message.players || []).map(player => ({
-                id: player.id,
-                name: player.name,
-                chips: 1000,
-                cards: [],
-                isActive: true,
-                chipsInPot: 0,
-                isDealer: false,
-                isAI: player.isAI,
-                position: `Seat ${player.seatIndex + 1}`,
-                seatIndex: player.seatIndex
-              }))
-            };
-          });
-          return;
-        case 'game_state':
-          setSeatCount(message.seatCount);
-          setBotCount(message.botCount);
-          setGameState(message.state);
-          return;
-        case 'error':
-          setErrorMessage(message.message);
-          return;
-        case 'room_closed':
-          setRoomCode(null);
-          setRoomPlayers([]);
-          setGameState(initialGameState);
-          setErrorMessage(message.message);
-          return;
-        case 'kick':
-          setRoomCode(null);
-          setRoomPlayers([]);
-          setGameState(initialGameState);
-          setErrorMessage(message.message);
-          return;
-        default:
-          return;
-      }
-    };
-
-    return () => {
-      ws.close();
-    };
-  }, []);
-
-  const displayPlayers = useMemo(() => {
-    if (gameState.players.length > 0) {
-      return gameState.players;
-    }
-    return roomPlayers.map(player => ({
-      id: player.id,
-      name: player.name,
-      chips: 1000,
-      cards: [],
-      isActive: true,
-      chipsInPot: 0,
-      isDealer: false,
-      isAI: player.isAI,
-      position: `Seat ${player.seatIndex + 1}`,
-      seatIndex: player.seatIndex
-    }));
-  }, [gameState.players, roomPlayers]);
-
-  const legacyPlayers = useMemo(() => {
-    const basePlayers = displayPlayers;
-    const selfSeat = basePlayers.find(player => player.id === playerId)?.seatIndex ?? 0;
-    return basePlayers.map(player => {
-      const relativeSeat = ((player.seatIndex - selfSeat) % seatCount + seatCount) % seatCount;
-      return {
-        id: player.id,
-        name: player.name,
-        chips: player.chips,
-        cards: player.cards,
-        isActive: player.isActive,
-        chipsInPot: player.chipsInPot || 0,
-        isDealer: player.isDealer || false,
-        seatIndex: relativeSeat,
-        position: getPositionByIndex(relativeSeat, seatCount)
-      };
-    });
-  }, [displayPlayers, playerId, seatCount]);
-
-  const animateBet = (position: PlayerState['position']) => {
-    const id = Math.random().toString(36).slice(2, 11);
-    const coords = POSITION_COORDS[position];
-    setFlyingChips(prev => [...prev, { id, fromX: coords.x, fromY: coords.y }]);
-
-    setTimeout(() => {
-      setFlyingChips(prev => prev.filter(c => c.id !== id));
-    }, 1000);
-  };
-
-  const addToPotAnimation = (sourcePosition?: PlayerState['position']) => {
-    if (sourcePosition) {
-      animateBet(sourcePosition);
-      return;
-    }
-
-    legacyPlayers.forEach(p => {
-      if (p.isActive && p.id !== playerId) {
-        setTimeout(() => animateBet(p.position), Math.random() * 500);
-      }
-    });
-  };
-
-  const startGame = useCallback(() => {
-    if (!isHost) return;
-    sendMessage({ type: 'start_game' });
-  }, [isHost, sendMessage]);
-
-  const handleFold = useCallback(() => {
-    if (!gameState.canHumanAct) return;
-    sendMessage({ type: 'player_action', action: 'fold' });
-  }, [gameState.canHumanAct, sendMessage]);
-
-  const handleCheck = useCallback(() => {
-    if (!gameState.canHumanAct) return;
-    sendMessage({ type: 'player_action', action: 'check' });
-  }, [gameState.canHumanAct, sendMessage]);
-
-  const handleCall = useCallback(() => {
-    if (!gameState.canHumanAct) return;
-    sendMessage({ type: 'player_action', action: 'call' });
-    addToPotAnimation('bottom');
-  }, [addToPotAnimation, gameState.canHumanAct, sendMessage]);
-
-  const handleRaise = useCallback((amount: number) => {
-    if (!gameState.canHumanAct) return;
-    sendMessage({ type: 'player_action', action: 'raise', amount });
-    addToPotAnimation('bottom');
-  }, [addToPotAnimation, gameState.canHumanAct, sendMessage]);
-
-  useEffect(() => {
     if (gameState.stage === 'showdown') {
       const summary = gameState.showdownSummary;
       if (summary) {
@@ -405,10 +238,11 @@ export const IntegratedPokerGame: React.FC = () => {
         setWinnerIds([]);
         setHandResults([]);
       }
-    } else {
-      setWinnerIds([]);
-      setHandResults([]);
+      return;
     }
+
+    setWinnerIds([]);
+    setHandResults([]);
   }, [gameState.stage, gameState.showdownSummary]);
 
   const displayPot = gameState.stage === 'showdown'
@@ -549,6 +383,7 @@ export const IntegratedPokerGame: React.FC = () => {
                   handDescription={handResults.find(r => r.playerId === player.id)?.handName}
                   isMe={player.id === playerId}
                   isDealer={player.isDealer || false}
+                  gameStage={gameState.stage}
                 />
               ) : (
                 <div className="flex flex-col items-center gap-2 opacity-60">
@@ -778,6 +613,8 @@ export const IntegratedPokerGame: React.FC = () => {
     </div>
   );
 };
+
+
 
 
 

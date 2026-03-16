@@ -25,6 +25,7 @@ export class StrategyEngine {
 
   generateDecision(player: AIPlayerState, gameState: AIGameState): StrategyResult {
     const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
+    const bigBlind = Math.max(1, gameState.minBet);
     const validActions = this.getValidActions(player, gameState);
 
     const abstractState = buildAbstractState(
@@ -43,7 +44,8 @@ export class StrategyEngine {
       abstractState,
       validActions,
       handCategory,
-      callAmount
+      callAmount,
+      bigBlind
     );
 
     return {
@@ -81,7 +83,8 @@ export class StrategyEngine {
     state: AbstractState,
     validActions: string[],
     category: HandCategory,
-    callAmount: number
+    callAmount: number,
+    bigBlind: number
   ): Record<string, number> {
     const { equity, potOdds } = state;
 
@@ -151,6 +154,29 @@ export class StrategyEngine {
       }
       delete dist['call'];
       delete dist['fold'];
+    }
+
+    if (callAmount > 0 && state.stage === 'preflop' && bigBlind > 0) {
+      const openSize = callAmount / bigBlind;
+      if (openSize <= 3.5) {
+        const fold = dist['fold'] || 0;
+        if (fold > 0) {
+          const shift = Math.min(0.2, fold * 0.6);
+          if (category === 'nuts' || category === 'strongMade') {
+            dist['raise'] = (dist['raise'] || 0) + shift * 0.5;
+            dist['call'] = (dist['call'] || 0) + shift * 0.5;
+          } else if (category === 'mediumMade' || category === 'draw') {
+            dist['call'] = (dist['call'] || 0) + shift * 0.8;
+            dist['raise'] = (dist['raise'] || 0) + shift * 0.2;
+          } else if (category === 'weak') {
+            dist['call'] = (dist['call'] || 0) + shift;
+          } else {
+            dist['call'] = (dist['call'] || 0) + shift * 0.4;
+            dist['raise'] = (dist['raise'] || 0) + shift * 0.1;
+          }
+          dist['fold'] = Math.max(0, fold - shift);
+        }
+      }
     }
 
     return this.normalize(dist, validActions);

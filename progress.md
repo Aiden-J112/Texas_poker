@@ -12,3 +12,9 @@ Playwright 脚本运行失败：缺少 chromium_headless_shell，需执行 npx p
 2026-03-16: 更新 docs/迁移后存在的BUG列表.md 与 docs/项目结构与阶段梳理_AI.md 记录弃牌后结算弹层残留问题修复。
 
 2026-03-16: 测试尝试：npm run dev:solo 启动失败（vite/esbuild spawn EPERM）。Playwright 客户端需要浏览器二进制，npx playwright install 多次超时/权限问题，暂未跑通自动化。
+
+2026-03-16: 单机模式新增 AI 建议面板（玩家回合显示动作/金额/置信度/理由），SimpleGameAdapter 暴露 humanSuggestion。
+2026-03-16: AIManager 理由文案改为中文说明，包含手牌强度/胜率/牌面潜力。
+2026-03-16: 测试未运行（dev:solo/Playwright 需要环境支持，当前未执行）。
+
+2026-03-16: AI 建议面板精简为仅显示动作（若加注则显示加注额）与置信度，移除理由与本次投入显示。

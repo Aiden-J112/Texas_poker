@@ -1,6 +1,5 @@
-
-import React from 'react';
-import { motion } from 'framer-motion';
+﻿import React from 'react';
+import { motion } from 'motion/react';
 import { Card as CardType } from './utils';
 import { clsx } from 'clsx';
 
@@ -14,14 +13,14 @@ const suitSymbols: Record<string, string> = {
   hearts: '♥',
   diamonds: '♦',
   clubs: '♣',
-  spades: '♠',
+  spades: '♠'
 };
 
 const suitColors: Record<string, string> = {
   hearts: 'text-red-500',
   diamonds: 'text-red-500',
   clubs: 'text-gray-900',
-  spades: 'text-gray-900',
+  spades: 'text-gray-900'
 };
 
 export const Card: React.FC<CardProps> = ({ card, hidden = false, className }) => {
@@ -33,13 +32,13 @@ export const Card: React.FC<CardProps> = ({ card, hidden = false, className }) =
       initial={{ scale: 0.8, opacity: 0 }}
       animate={{ scale: 1, opacity: 1 }}
       className={clsx(
-        "relative w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 shadow-md flex items-center justify-center select-none bg-white",
-        !isFaceUp && "bg-blue-800 border-white", // Back of card style
+        'relative w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 shadow-md flex items-center justify-center select-none bg-white',
+        !isFaceUp && 'bg-blue-800 border-white',
         className
       )}
     >
       {isFaceUp ? (
-        <div className={clsx("flex flex-col items-center justify-between w-full h-full p-1 md:p-1.5", suitColors[card.suit])}>
+        <div className={clsx('flex flex-col items-center justify-between w-full h-full p-1 md:p-1.5', suitColors[card.suit])}>
           <div className="self-start text-xs md:text-sm font-bold leading-none flex flex-col items-center">
             <span>{card.rank}</span>
             <div className="text-[10px] md:text-xs leading-none">{suitSymbols[card.suit]}</div>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+﻿import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Player } from './Player';
 import { Controls } from './Controls';
 import { Card } from './Card';
@@ -61,6 +61,12 @@ interface GameStateData {
   } | null;
   canHumanAct: boolean;
   humanValidActions: string[];
+  humanSuggestion: {
+    action: 'fold' | 'check' | 'call' | 'raise';
+    amount: number;
+    confidence: number;
+    reasoning: string;
+  } | null;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
 }
@@ -156,6 +162,7 @@ const initialGameState: GameStateData = {
   showdownSummary: null,
   canHumanAct: false,
   humanValidActions: [],
+  humanSuggestion: null,
   showdownWinnerId: null,
   showdownReason: null
 };
@@ -179,62 +186,6 @@ export const SoloPokerGame: React.FC = () => {
   const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
 
   useEffect(() => {
-    const adapter = adapterRef.current!;
-    adapter.setOnUpdate(state => setGameState(state));
-    setGameState(adapter.getCurrentState());
-    return () => {
-      adapter.setOnUpdate(() => {});
-    };
-  }, []);
-
-  const applySetup = useCallback((nextSeatCount: number, nextBotCount: number) => {
-    const normalizedBots = clampBots(nextBotCount, nextSeatCount);
-    setSeatCount(nextSeatCount);
-    setBotCount(normalizedBots);
-    adapterRef.current?.configurePlayers({ seatCount: nextSeatCount, botCount: normalizedBots });
-  }, []);
-
-  const startGame = useCallback(() => {
-    adapterRef.current?.startGame();
-  }, []);
-
-  const resetGame = useCallback(() => {
-    adapterRef.current?.resetGame();
-  }, []);
-
-  const handleSeatCountChange = (value: number) => {
-    if (gameState.stage !== 'idle') return;
-    applySetup(value, botCount);
-  };
-
-  const handleBotCountChange = (value: number) => {
-    if (gameState.stage !== 'idle') return;
-    applySetup(seatCount, value);
-  };
-
-  const handleFold = useCallback(() => {
-    if (!gameState.canHumanAct || !gameState.humanValidActions.includes('fold')) return;
-    adapterRef.current?.playerAction('fold');
-  }, [gameState.canHumanAct, gameState.humanValidActions]);
-
-  const handleCheck = useCallback(() => {
-    if (!gameState.canHumanAct || !gameState.humanValidActions.includes('check')) return;
-    adapterRef.current?.playerAction('check');
-  }, [gameState.canHumanAct, gameState.humanValidActions]);
-
-  const handleCall = useCallback(() => {
-    if (!gameState.canHumanAct || !gameState.humanValidActions.includes('call')) return;
-    adapterRef.current?.playerAction('call');
-    addToPotAnimation('bottom');
-  }, [gameState.canHumanAct, gameState.humanValidActions]);
-
-  const handleRaise = useCallback((amount: number) => {
-    if (!gameState.canHumanAct || !gameState.humanValidActions.includes('raise')) return;
-    adapterRef.current?.playerAction('raise', amount);
-    addToPotAnimation('bottom');
-  }, [gameState.canHumanAct, gameState.humanValidActions]);
-
-  useEffect(() => {
     if (gameState.stage === 'showdown') {
       const summary = gameState.showdownSummary;
       if (summary) {
@@ -247,11 +198,70 @@ export const SoloPokerGame: React.FC = () => {
         setWinnerIds([]);
         setHandResults([]);
       }
-    } else {
-      setWinnerIds([]);
-      setHandResults([]);
+      return;
     }
+
+    setWinnerIds([]);
+    setHandResults([]);
   }, [gameState.stage, gameState.showdownSummary]);
+
+  useEffect(() => {
+    const adapter = adapterRef.current;
+    if (!adapter) return;
+    adapter.setOnUpdate(setGameState);
+    setGameState(adapter.getCurrentState());
+  }, []);
+
+  const applySetup = useCallback((nextSeatCount: number, nextBotCount: number) => {
+    const adapter = adapterRef.current;
+    if (!adapter) return;
+    adapter.configurePlayers({ seatCount: nextSeatCount, botCount: nextBotCount });
+  }, []);
+
+  const handleSeatCountChange = useCallback((value: number) => {
+    const nextSeatCount = Math.min(6, Math.max(2, Math.floor(value)));
+    const nextBotCount = clampBots(botCount, nextSeatCount);
+    setSeatCount(nextSeatCount);
+    setBotCount(nextBotCount);
+    applySetup(nextSeatCount, nextBotCount);
+  }, [botCount, applySetup]);
+
+  const handleBotCountChange = useCallback((value: number) => {
+    const nextBotCount = clampBots(value, seatCount);
+    setBotCount(nextBotCount);
+    applySetup(seatCount, nextBotCount);
+  }, [seatCount, applySetup]);
+
+  const startGame = useCallback(() => {
+    const adapter = adapterRef.current;
+    if (!adapter) return;
+    adapter.configurePlayers({ seatCount, botCount });
+    adapter.startGame();
+    setGameState(adapter.getCurrentState());
+  }, [seatCount, botCount]);
+
+  const resetGame = useCallback(() => {
+    const adapter = adapterRef.current;
+    if (!adapter) return;
+    adapter.resetGame();
+    setGameState(adapter.getCurrentState());
+  }, []);
+
+  const handleFold = useCallback(() => {
+    adapterRef.current?.playerAction('fold');
+  }, []);
+
+  const handleCheck = useCallback(() => {
+    adapterRef.current?.playerAction('check');
+  }, []);
+
+  const handleCall = useCallback(() => {
+    adapterRef.current?.playerAction('call');
+  }, []);
+
+  const handleRaise = useCallback((amount: number) => {
+    adapterRef.current?.playerAction('raise', amount);
+  }, []);
 
   const displayPlayers = useMemo(() => {
     return gameState.players || [];
@@ -316,6 +326,16 @@ export const SoloPokerGame: React.FC = () => {
   const humanPlayer = legacyPlayers.find(player => player.id === 0);
   const handPreview = buildHandPreview(humanPlayer?.cards || [], gameState.communityCards || []);
   const canStartGame = displayPlayers.length >= 2;
+  const suggestion = gameState.humanSuggestion;
+  const suggestionActionLabel = suggestion
+    ? {
+      fold: '弃牌',
+      check: '过牌',
+      call: '跟注',
+      raise: '加注'
+    }[suggestion.action]
+    : '';
+  const suggestionRaiseAmount = suggestion?.action === 'raise' ? suggestion.amount : 0;
 
   return (
     <div className="w-full h-screen bg-slate-900 flex items-center justify-center overflow-hidden p-2 md:p-8">
@@ -405,6 +425,7 @@ export const SoloPokerGame: React.FC = () => {
                   handDescription={handResults.find(r => r.playerId === player.id)?.handName}
                   isMe={player.id === 0}
                   isDealer={player.isDealer || false}
+                  gameStage={gameState.stage}
                 />
               ) : (
                 <div className="flex flex-col items-center gap-2 opacity-60">
@@ -572,6 +593,28 @@ export const SoloPokerGame: React.FC = () => {
           )}
         </div>
       )}
+
+      {gameState.canHumanAct && suggestion && (
+        <div className="fixed right-4 bottom-24 top-auto translate-y-0 md:bottom-auto md:top-1/2 md:-translate-y-1/2 z-40 w-64 md:w-72 bg-black/90 backdrop-blur-md text-white px-4 py-4 rounded-xl border border-blue-400/40 shadow-2xl">
+          <div className="text-xs text-slate-400 tracking-widest uppercase">AI 建议</div>
+          <div className="text-lg font-bold text-blue-200 mt-1">{suggestionActionLabel}</div>
+
+          <div className="mt-3 space-y-1 text-xs text-slate-200">
+            {suggestion.action === 'raise' && (
+              <div className="flex items-center justify-between">
+                <span>建议加注额</span>
+                <span className="text-white font-semibold">${suggestionRaiseAmount}</span>
+              </div>
+            )}
+            <div className="flex items-center justify-between">
+              <span>置信度</span>
+              <span className="text-blue-300 font-semibold">{Math.round(suggestion.confidence * 100)}%</span>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+
+

@@ -927,6 +927,7 @@ var StrategyEngine = class {
   }
   generateDecision(player, gameState) {
     const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
+    const bigBlind = Math.max(1, gameState.minBet);
     const validActions = this.getValidActions(player, gameState);
     const abstractState = buildAbstractState(
       player,
@@ -942,7 +943,8 @@ var StrategyEngine = class {
       abstractState,
       validActions,
       handCategory,
-      callAmount
+      callAmount,
+      bigBlind
     );
     return {
       distribution,
@@ -970,7 +972,7 @@ var StrategyEngine = class {
     }
     return actions;
   }
-  computeStrategyDistribution(state, validActions, category, callAmount) {
+  computeStrategyDistribution(state, validActions, category, callAmount, bigBlind) {
     const { equity, potOdds } = state;
     const dist = {};
     const isPlusEV = equity > potOdds;
@@ -1027,6 +1029,28 @@ var StrategyEngine = class {
       }
       delete dist["call"];
       delete dist["fold"];
+    }
+    if (callAmount > 0 && state.stage === "preflop" && bigBlind > 0) {
+      const openSize = callAmount / bigBlind;
+      if (openSize <= 3.5) {
+        const fold = dist["fold"] || 0;
+        if (fold > 0) {
+          const shift = Math.min(0.2, fold * 0.6);
+          if (category === "nuts" || category === "strongMade") {
+            dist["raise"] = (dist["raise"] || 0) + shift * 0.5;
+            dist["call"] = (dist["call"] || 0) + shift * 0.5;
+          } else if (category === "mediumMade" || category === "draw") {
+            dist["call"] = (dist["call"] || 0) + shift * 0.8;
+            dist["raise"] = (dist["raise"] || 0) + shift * 0.2;
+          } else if (category === "weak") {
+            dist["call"] = (dist["call"] || 0) + shift;
+          } else {
+            dist["call"] = (dist["call"] || 0) + shift * 0.4;
+            dist["raise"] = (dist["raise"] || 0) + shift * 0.1;
+          }
+          dist["fold"] = Math.max(0, fold - shift);
+        }
+      }
     }
     return this.normalize(dist, validActions);
   }

@@ -1,4 +1,4 @@
-import { AIDecisionService, AIAction } from '../ai/engine/AIDecisionService';
+import { AIDecisionService, AIAction, AIActionDecision } from '../ai/engine/AIDecisionService';
 import { AIConfig } from '../ai/config/aiConfig';
 import { GameStateManager } from '../services/GameStateManager';
 import { Hand } from 'pokersolver';
@@ -44,6 +44,7 @@ interface AdapterState {
   showdownSummary: ShowdownSummary | null;
   canHumanAct: boolean;
   humanValidActions: string[];
+  humanSuggestion: AIActionDecision | null;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
 }
@@ -163,6 +164,12 @@ export class SimpleGameAdapter {
     const humanPlayer = snapshot.players.find(player => player.id === this.humanPlayerId);
     const amountToCall = Math.max(0, (snapshot.currentBet || 0) - (humanPlayer?.chipsInPot || 0));
     const activePlayers = snapshot.players.filter(player => player.inGame && player.isActive);
+    const canHumanAct = this.isHumanTurn();
+    const humanValidActions = this.getHumanValidActions();
+    const humanSuggestion =
+      canHumanAct && humanValidActions.length > 0
+        ? this.aiDecisionService.decideAction(snapshot, this.humanPlayerId, humanValidActions)
+        : null;
     const showdownWinnerId =
       snapshot.state === 'showdown'
         ? this.showdownSummary?.payouts.find(payout => payout.amount > 0)?.playerId ?? (activePlayers.length === 1 ? activePlayers[0].id : null)
@@ -195,8 +202,9 @@ export class SimpleGameAdapter {
       blinds: snapshot.blinds,
       potBreakdown: this.gameStateManager.getPotBreakdown(),
       showdownSummary: this.showdownSummary,
-      canHumanAct: this.isHumanTurn(),
-      humanValidActions: this.getHumanValidActions(),
+      canHumanAct,
+      humanValidActions,
+      humanSuggestion,
       showdownWinnerId,
       showdownReason
     };

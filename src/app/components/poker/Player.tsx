@@ -32,6 +32,9 @@ export const Player: React.FC<PlayerProps> = ({
   isDealer = false,
   gameStage
 }) => {
+  const shouldShowBacks = !isMe && gameStage && gameStage !== 'idle';
+  const missingCardCount = Math.max(0, 2 - cards.length);
+
   return (
     <div className={clsx("flex flex-col items-center gap-2 transition-all duration-300", !isActive && "opacity-50 grayscale")}>
       
@@ -47,7 +50,12 @@ export const Player: React.FC<PlayerProps> = ({
             <Card card={card} hidden={!isMe && !isWinner} />
           </motion.div>
         ))}
-        {cards.length === 0 && (
+        {missingCardCount > 0 && shouldShowBacks && (
+          Array.from({ length: missingCardCount }).map((_, index) => (
+            <Card key={`back-${index}`} />
+          ))
+        )}
+        {missingCardCount > 0 && !shouldShowBacks && (
            <>
             <div className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20" />
             <div className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 -ml-4" />
