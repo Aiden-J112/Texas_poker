@@ -6,6 +6,8 @@
     "scripts": {
         "build": "vite build",
         "dev": "vite",
+        "dev:solo": "set VITE_GAME_MODE=solo&& vite",
+        "dev:online": "set VITE_GAME_MODE=online&& set VITE_WS_URL=ws://localhost:3000/ws&& vite",
         "server:dev": "tsx server/index.ts",
         "server:build": "tsup server/index.ts --format esm --out-dir dist-server",
         "start": "node dist-server/index.js"

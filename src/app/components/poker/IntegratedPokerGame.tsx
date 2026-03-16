@@ -187,6 +187,10 @@ const initialGameState: GameStateData = {
 };
 
 const getWebSocketUrl = () => {
+  const overrideUrl = import.meta.env.VITE_WS_URL;
+  if (overrideUrl) {
+    return overrideUrl as string;
+  }
   if (typeof window === 'undefined') {
     return 'ws://localhost:3000/ws';
   }
