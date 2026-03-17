@@ -194,6 +194,9 @@ const getWebSocketUrl = () => {
   if (typeof window === 'undefined') {
     return 'ws://localhost:3000/ws';
   }
+  if (import.meta.env.DEV) {
+    return `ws://${window.location.hostname}:3000/ws`;
+  }
   const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
   return `${protocol}://${window.location.host}/ws`;
 };
@@ -226,6 +229,112 @@ export const IntegratedPokerGame: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    let isDisposed = false;
+    const ws = new WebSocket(getWebSocketUrl());
+    socketRef.current = ws;
+    setConnectionStatus('connecting');
+    setErrorMessage(null);
+
+    ws.onopen = () => {
+      if (isDisposed) return;
+      setConnectionStatus('connected');
+      setErrorMessage(null);
+    };
+
+    ws.onerror = () => {
+      if (isDisposed) return;
+      setConnectionStatus('disconnected');
+      setErrorMessage('连接服务器失败，请确认联机服务已启动。');
+    };
+
+    ws.onclose = () => {
+      if (isDisposed) return;
+      setConnectionStatus('disconnected');
+    };
+
+    ws.onmessage = event => {
+      if (isDisposed) return;
+      let message: ServerMessage;
+      try {
+        message = JSON.parse(event.data) as ServerMessage;
+      } catch {
+        return;
+      }
+
+      switch (message.type) {
+        case 'room_joined':
+          setRoomCode(message.code);
+          setPlayerId(message.playerId);
+          setHostId(message.hostId);
+          setSeatCount(message.seatCount);
+          setBotCount(message.botCount);
+          setErrorMessage(null);
+          return;
+        case 'room_state':
+          setRoomPlayers(message.players || []);
+          setHostId(message.hostId);
+          setSeatCount(message.seatCount);
+          setBotCount(message.botCount);
+          setGameState(prev => {
+            if (prev.stage !== 'idle') {
+              return prev;
+            }
+            return {
+              ...prev,
+              players: (message.players || []).map(player => ({
+                id: player.id,
+                name: player.name,
+                chips: 1000,
+                cards: [],
+                isActive: true,
+                chipsInPot: 0,
+                isDealer: false,
+                isAI: player.isAI,
+                position: `Seat ${player.seatIndex + 1}`,
+                seatIndex: player.seatIndex
+              }))
+            };
+          });
+          return;
+        case 'game_state':
+          setSeatCount(message.seatCount);
+          setBotCount(message.botCount);
+          setGameState(message.state);
+          return;
+        case 'error':
+          setErrorMessage(message.message);
+          return;
+        case 'room_closed':
+          setRoomCode(null);
+          setRoomPlayers([]);
+          setGameState(initialGameState);
+          setHostId(null);
+          setPlayerId(null);
+          setErrorMessage(message.message);
+          return;
+        case 'kick':
+          setRoomCode(null);
+          setRoomPlayers([]);
+          setGameState(initialGameState);
+          setHostId(null);
+          setPlayerId(null);
+          setErrorMessage(message.message);
+          return;
+        default:
+          return;
+      }
+    };
+
+    return () => {
+      isDisposed = true;
+      if (socketRef.current === ws) {
+        socketRef.current = null;
+      }
+      ws.close();
+    };
+  }, []);
+
+  useEffect(() => {
     if (gameState.stage === 'showdown') {
       const summary = gameState.showdownSummary;
       if (summary) {
@@ -245,6 +354,93 @@ export const IntegratedPokerGame: React.FC = () => {
     setHandResults([]);
   }, [gameState.stage, gameState.showdownSummary]);
 
+  const displayPlayers = useMemo(() => {
+    if (gameState.players.length > 0) {
+      return gameState.players;
+    }
+    return roomPlayers.map(player => ({
+      id: player.id,
+      name: player.name,
+      chips: 1000,
+      cards: [],
+      isActive: true,
+      chipsInPot: 0,
+      isDealer: false,
+      isAI: player.isAI,
+      position: `Seat ${player.seatIndex + 1}`,
+      seatIndex: player.seatIndex
+    }));
+  }, [gameState.players, roomPlayers]);
+
+  const legacyPlayers = useMemo(() => {
+    const basePlayers = displayPlayers;
+    const selfSeat = basePlayers.find(player => player.id === playerId)?.seatIndex ?? 0;
+    return basePlayers.map(player => {
+      const relativeSeat = ((player.seatIndex - selfSeat) % seatCount + seatCount) % seatCount;
+      return {
+        id: player.id,
+        name: player.name,
+        chips: player.chips,
+        cards: player.cards,
+        isActive: player.isActive,
+        chipsInPot: player.chipsInPot || 0,
+        isDealer: player.isDealer || false,
+        seatIndex: relativeSeat,
+        position: getPositionByIndex(relativeSeat, seatCount)
+      };
+    });
+  }, [displayPlayers, playerId, seatCount]);
+
+  const animateBet = useCallback((position: PlayerState['position']) => {
+    const id = Math.random().toString(36).slice(2, 11);
+    const coords = POSITION_COORDS[position];
+    setFlyingChips(prev => [...prev, { id, fromX: coords.x, fromY: coords.y }]);
+
+    setTimeout(() => {
+      setFlyingChips(prev => prev.filter(chip => chip.id !== id));
+    }, 1000);
+  }, []);
+
+  const addToPotAnimation = useCallback((sourcePosition?: PlayerState['position']) => {
+    if (sourcePosition) {
+      animateBet(sourcePosition);
+      return;
+    }
+
+    legacyPlayers.forEach(player => {
+      if (player.isActive && player.id !== playerId) {
+        setTimeout(() => animateBet(player.position), Math.random() * 500);
+      }
+    });
+  }, [animateBet, legacyPlayers, playerId]);
+
+  const startGame = useCallback(() => {
+    if (!isHost) return;
+    sendMessage({ type: 'start_game' });
+  }, [isHost, sendMessage]);
+
+  const handleFold = useCallback(() => {
+    if (!gameState.canHumanAct) return;
+    sendMessage({ type: 'player_action', action: 'fold' });
+  }, [gameState.canHumanAct, sendMessage]);
+
+  const handleCheck = useCallback(() => {
+    if (!gameState.canHumanAct) return;
+    sendMessage({ type: 'player_action', action: 'check' });
+  }, [gameState.canHumanAct, sendMessage]);
+
+  const handleCall = useCallback(() => {
+    if (!gameState.canHumanAct) return;
+    sendMessage({ type: 'player_action', action: 'call' });
+    addToPotAnimation('bottom');
+  }, [addToPotAnimation, gameState.canHumanAct, sendMessage]);
+
+  const handleRaise = useCallback((amount: number) => {
+    if (!gameState.canHumanAct) return;
+    sendMessage({ type: 'player_action', action: 'raise', amount });
+    addToPotAnimation('bottom');
+  }, [addToPotAnimation, gameState.canHumanAct, sendMessage]);
+
   const displayPot = gameState.stage === 'showdown'
     ? gameState.showdownSummary?.totalPot ?? gameState.pot ?? 0
     : gameState.pot ?? 0;
@@ -258,6 +454,10 @@ export const IntegratedPokerGame: React.FC = () => {
   const canStartGame = isHost && displayPlayers.length >= 2;
 
   const handleCreateRoom = () => {
+    if (connectionStatus !== 'connected') {
+      setErrorMessage('尚未连接到服务器，请稍候。');
+      return;
+    }
     if (nickname.trim()) {
       sendMessage({ type: 'set_name', name: nickname.trim() });
     }
@@ -265,6 +465,10 @@ export const IntegratedPokerGame: React.FC = () => {
   };
 
   const handleJoinRoom = () => {
+    if (connectionStatus !== 'connected') {
+      setErrorMessage('尚未连接到服务器，请稍候。');
+      return;
+    }
     if (!joinCode.trim()) {
       setErrorMessage('请输入房间邀请码');
       return;

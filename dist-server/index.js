@@ -1398,17 +1398,24 @@ var AIManager = class {
     return (handStrength + winRate + boardPotential) / 3;
   }
   generateReasoning(action, handRank, equityResult, boardAnalysis) {
+    const safeRatio = (value) => {
+      const num = typeof value === "number" && Number.isFinite(value) ? value : 0.5;
+      return Math.min(1, Math.max(0, num));
+    };
+    const handStrength = safeRatio(handRank?.strength);
+    const winRate = safeRatio(equityResult?.winRate);
+    const boardPotential = safeRatio(boardAnalysis?.potential);
     switch (action) {
       case "call":
-        return `\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u01FF\uFFFD\uFFFD ${(handRank.strength * 100).toFixed(0)}% \uFFFD\uFFFD\u02A4\uFFFD\uFFFD ${(equityResult.winRate * 100).toFixed(0)}%\uFFFD\uFFFD\u0461\uFFFD\uFFFD\uFFFD\uFFFD\u05E2\uFFFD\uFFFD`;
+        return `\uFFFD\uFFFD\uFFFD\uFFFD\u01FF\uFFFD\uFFFD\u053C ${(handStrength * 100).toFixed(0)}%\uFFFD\uFFFD\u02A4\uFFFD\uFFFD\u053C ${(winRate * 100).toFixed(0)}%\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u05E2\uFFFD\uFFFD`;
       case "check":
-        return "\uFFFD\uFFFD\u01F0\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u05E2\uFFFD\uFFFD\u0461\uFFFD\uFFFD check\uFFFD\uFFFD";
+        return "\uFFFD\uFFFD\u01F0\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u05E2\uFFFD\uFFFD\u0461\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u053F\uFFFD\uFFFD\u01B5\u05F3\u0621\uFFFD";
       case "raise":
-        return `\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u01F1\uFFFD\uFFFD ${(boardAnalysis.potential * 100).toFixed(0)}%\uFFFD\uFFFD\u0461\uFFFD\uFFFD\uFFFD\uFFFD\u05E2\uFFFD\uFFFD`;
+        return `\uFFFD\uFFFD\uFFFD\uFFFD\u01F1\uFFFD\uFFFD\u053C ${(boardPotential * 100).toFixed(0)}%\uFFFD\uFFFD\uFFFD\u07F1\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u05B5\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u05E2\uFFFD\uFFFD`;
       case "fold":
-        return "\uFFFD\uFFFD\uFFFD\uFFFD\u01FF\uFFFD\u0232\uFFFD\uFFFD\u38EC\u0461\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u01A1\uFFFD";
+        return "\uFFFD\uFFFD\uFFFD\uFFFD\u01FF\uFFFD\uFFFD\uFFFD\uFFFD\u02A4\uFFFD\uFFFD\u01AB\uFFFD\u0363\uFFFD\u0461\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u01A1\uFFFD";
       default:
-        return `\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u03F7\u05F4\u032C\uFFFD\uFFFD\u0461\uFFFD\uFFFD ${action}\uFFFD\uFFFD`;
+        return `\uFFFD\uFFFD\uFFFD\u0775\uFFFD\u01F0\uFFFD\uFFFD\uFFFD\uFFFD\u0461\uFFFD\uFFFD ${action}\uFFFD\uFFFD`;
     }
   }
   getConfig() {
@@ -2191,9 +2198,54 @@ var handleStartGame = (room) => {
     throw new Error("Need at least 2 players (including bots) to start.");
   }
   clearPendingStageTransition(room);
+  const canReuseExistingGame = (() => {
+    if (!room.game) return false;
+    const state = room.game.getState();
+    if (state !== "waiting" && state !== "showdown") {
+      return false;
+    }
+    const existingPlayers = room.game.getPlayers();
+    if (existingPlayers.length !== totalPlayers) return false;
+    const existingIds = new Set(existingPlayers.map((player) => player.id));
+    if (!humanIds.every((id) => existingIds.has(id))) return false;
+    if (room.botPlayerIds.length !== room.botCount) return false;
+    if (room.botPlayerIds.some((id) => !existingIds.has(id))) return false;
+    return true;
+  })();
+  if (canReuseExistingGame && room.game) {
+    const snapshot = room.game.getSnapshot();
+    if (snapshot.state === "showdown") {
+      resolveShowdownIfNeeded(room, snapshot);
+    }
+  }
   room.handCounter += 1;
   room.resolvedShowdownHandCounter = -1;
   room.showdownSummary = null;
+  if (canReuseExistingGame && room.game) {
+    for (const id of humanIds) {
+      const connection = room.connections.get(id);
+      if (!connection) continue;
+      const player = room.game.getPlayers().find((item) => item.id === id);
+      if (player) {
+        player.name = connection.name;
+      }
+    }
+    if (!room.aiDecisionService) {
+      room.aiDecisionService = new AIDecisionService(void 0, -1);
+    }
+    room.aiDecisionService.resetLearning();
+    const started2 = room.game.startGame();
+    if (!started2) {
+      throw new Error("Failed to start game.");
+    }
+    room.aiDecisionService.beginHand(room.game.getSnapshot());
+    const dealer2 = room.game.getPlayers().find((player) => player.isDealer);
+    room.lastDealerId = dealer2?.id ?? null;
+    broadcastRoom(room, buildRoomState(room));
+    broadcastGameState(room);
+    autoPlayFromCurrentTurn(room);
+    return;
+  }
   room.game = new GameStateManager({
     minBet: 10,
     blinds: { small: 5, big: 10 },

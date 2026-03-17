@@ -235,10 +235,9 @@ export const SoloPokerGame: React.FC = () => {
   const startGame = useCallback(() => {
     const adapter = adapterRef.current;
     if (!adapter) return;
-    adapter.configurePlayers({ seatCount, botCount });
     adapter.startGame();
     setGameState(adapter.getCurrentState());
-  }, [seatCount, botCount]);
+  }, []);
 
   const resetGame = useCallback(() => {
     const adapter = adapterRef.current;

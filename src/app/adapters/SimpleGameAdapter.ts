@@ -85,6 +85,10 @@ export class SimpleGameAdapter {
   startGame() {
     try {
       this.clearPendingStageTransition();
+      const snapshot = this.gameStateManager.getSnapshot();
+      if (snapshot.state === 'showdown') {
+        this.resolveShowdownIfNeeded(snapshot);
+      }
       this.showdownSummary = null;
       this.handCounter += 1;
       this.resolvedShowdownHandCounter = -1;

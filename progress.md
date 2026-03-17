@@ -18,3 +18,15 @@ Playwright 脚本运行失败：缺少 chromium_headless_shell，需执行 npx p
 2026-03-16: 测试未运行（dev:solo/Playwright 需要环境支持，当前未执行）。
 
 2026-03-16: AI 建议面板精简为仅显示动作（若加注则显示加注额）与置信度，移除理由与本次投入显示。
+
+2026-03-17: 联机启动稳定性修复：
+- 新增 `scripts/kill-ports.ps1`，用于清理 3000/5173 监听进程；接入 `prestart`、`preserver:dev`、`predev:online`。
+- 新增 `npm run online:test`（`scripts/online-test.ps1`）一键同时启动 server/client，并统一退出清理。
+- 将 `dev:solo`/`dev:online` 改为 `vite --mode ...`，新增 `.env.solo`、`.env.online`，避免终端差异导致环境变量失效。
+- `IntegratedPokerGame` 在 DEV 下增加兜底 WS 地址：`ws://<hostname>:3000/ws`，避免未注入 `VITE_WS_URL` 时一直“连接中”。
+
+2026-03-17: 联机大厅“持续连接中”修复：
+- `IntegratedPokerGame` 补回 WebSocket 建连生命周期（onopen/onmessage/onerror/onclose）和服务端消息分发。
+- 恢复联机操作函数：`startGame`、`handleFold/check/call/raise`，并保持下注动画逻辑。
+- 创建/加入房间前增加连接状态守卫（未连上时直接提示，避免无响应）。
+- `.env.online` 去掉固定 `VITE_WS_URL=ws://localhost:3000/ws`，改为由前端按当前主机名推导，支持本机与局域网访问。

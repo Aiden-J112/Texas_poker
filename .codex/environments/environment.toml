@@ -11,23 +11,11 @@ icon = "test"
 command = "npm run dev:solo"
 
 [[actions]]
-name = "启动在线服务"
+name = "联机发布"
 icon = "run"
-command = '''
-# 先构建前端
-npm run build
-
-# 再构建服务端
-npm run server:build
-
-# 启动服务端（会同时托管静态页面 + WebSocket）
-npm run start
-'''
+command = "npm run online:publish"
 
 [[actions]]
-name = "联机开发模式"
+name = "联机测试"
 icon = "test"
-command = '''
-npm run server:dev
-npm run dev:online
-'''
+command = "npm run online:test"

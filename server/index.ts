@@ -678,9 +678,62 @@ const handleStartGame = (room: Room) => {
   }
 
   clearPendingStageTransition(room);
+  const canReuseExistingGame = (() => {
+    if (!room.game) return false;
+    const state = room.game.getState();
+    if (state !== 'waiting' && state !== 'showdown') {
+      return false;
+    }
+    const existingPlayers = room.game.getPlayers();
+    if (existingPlayers.length !== totalPlayers) return false;
+    const existingIds = new Set(existingPlayers.map(player => player.id));
+    if (!humanIds.every(id => existingIds.has(id))) return false;
+    if (room.botPlayerIds.length !== room.botCount) return false;
+    if (room.botPlayerIds.some(id => !existingIds.has(id))) return false;
+    return true;
+  })();
+
+  if (canReuseExistingGame && room.game) {
+    const snapshot = room.game.getSnapshot();
+    if (snapshot.state === 'showdown') {
+      resolveShowdownIfNeeded(room, snapshot);
+    }
+  }
+
   room.handCounter += 1;
   room.resolvedShowdownHandCounter = -1;
   room.showdownSummary = null;
+
+  if (canReuseExistingGame && room.game) {
+    for (const id of humanIds) {
+      const connection = room.connections.get(id);
+      if (!connection) continue;
+      const player = room.game.getPlayers().find(item => item.id === id);
+      if (player) {
+        player.name = connection.name;
+      }
+    }
+
+    if (!room.aiDecisionService) {
+      room.aiDecisionService = new AIDecisionService(undefined, -1);
+    }
+    room.aiDecisionService.resetLearning();
+
+    const started = room.game.startGame();
+    if (!started) {
+      throw new Error('Failed to start game.');
+    }
+
+    room.aiDecisionService.beginHand(room.game.getSnapshot());
+    const dealer = room.game.getPlayers().find(player => player.isDealer);
+    room.lastDealerId = dealer?.id ?? null;
+
+    broadcastRoom(room, buildRoomState(room));
+    broadcastGameState(room);
+    autoPlayFromCurrentTurn(room);
+    return;
+  }
+
   room.game = new GameStateManager({
     minBet: 10,
     blinds: { small: 5, big: 10 },
