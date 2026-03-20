@@ -9,7 +9,7 @@
 - 决策主控：`AIManager.chooseAction()`
 - 策略分布：`StrategyEngine.generateDecision()`
 - 动作采样：`ActionSampler.makeDecision()`
-- 输出：合法动作 + 加注额（最终由 `GameStateManager` 校验）
+- 输出：合法动作 + 加注额 + 建议洞察（风格/局面/策略），最终动作仍由 `GameStateManager` 校验
 
 ## 2. 档位体系（simple / jax）
 ### 2.1 Profile 注册
@@ -58,9 +58,12 @@
 ### 5.1 单机（SimpleGameAdapter + SoloPokerGame）
 - `SimpleGameAdapter` 拆分两套服务：
   - `botDecisionService`：按 `botProfileId`（simple/jax）
-  - `suggestionDecisionService`：固定 `jax`
+  - `suggestionDecisionService`：与 `botDecisionService` 同档位（simple/jax 同步）
 - `configurePlayers` 扩展：`botProfileId`（保留 `aiConfig` 兼容）
-- `SoloPokerGame` 新增 Bot 策略下拉（简单/Jax），AI 建议窗口固定 Jax。
+- `SoloPokerGame` 新增 Bot 策略下拉（简单/Jax），AI 建议窗口支持三层解释信息：
+  - 风格参数：攻击性/诈唬率/半诈唬率/松动度/下注尺度（显示自适应值与偏移量）
+  - 局面信号：权益/底池赔率/SPR/牌面湿度/手牌分类
+  - 策略输出：合法动作概率分布 + 策略规则开关
 
 ### 5.2 联机（server + IntegratedPokerGame）
 - 协议扩展：

@@ -47,3 +47,8 @@ Playwright 脚本运行失败：缺少 chromium_headless_shell，需执行 npx p
 
 后续建议：
 - 进行一次手工对局回归（复现“AA55 vs AA44 + all-in”）确认 UI 文案与玩家高亮符合预期。
+
+2026-03-20: AI 建议面板增强：新增 insights 全链路（风格/局面/策略），建议模型改为跟随 Bot 策略档位（simple/jax），并在 Solo 面板展示分布与规则开关。
+2026-03-20: 已执行 npm run build，编译通过。
+
+2026-03-20: 使用  技能同步文档，已更新 docs/入口记忆.md、docs/项目结构与阶段梳理_AI.md、docs/poker ai.md（修正建议引擎跟随 botProfile，补充建议面板三层解释信息）。

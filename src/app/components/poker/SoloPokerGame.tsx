@@ -5,6 +5,7 @@ import { Card } from './Card';
 import { Card as CardType, HandResult } from './utils';
 import { SimpleGameAdapter } from '@/app/adapters/SimpleGameAdapter';
 import { AIProfileId } from '@/app/ai/config/aiProfiles';
+import type { AIActionDecision } from '@/app/ai/engine/AIDecisionService';
 import { getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
@@ -65,12 +66,7 @@ interface GameStateData {
   } | null;
   canHumanAct: boolean;
   humanValidActions: string[];
-  humanSuggestion: {
-    action: 'fold' | 'check' | 'call' | 'raise';
-    amount: number;
-    confidence: number;
-    reasoning: string;
-  } | null;
+  humanSuggestion: AIActionDecision | null;
   botProfileId: AIProfileId;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
@@ -176,6 +172,42 @@ const initialGameState: GameStateData = {
 const clampBots = (bots: number, seats: number) => {
   const maxBots = Math.max(1, seats - 1);
   return Math.max(1, Math.min(bots, maxBots));
+};
+
+const ACTION_LABELS: Record<'fold' | 'check' | 'call' | 'raise', string> = {
+  fold: '弃牌',
+  check: '过牌',
+  call: '跟注',
+  raise: '加注'
+};
+
+const HAND_CATEGORY_LABELS: Record<string, string> = {
+  nuts: '坚果牌',
+  strongMade: '强成牌',
+  mediumMade: '中等成牌',
+  draw: '听牌',
+  weak: '弱牌',
+  air: '空气牌'
+};
+
+const BOARD_TEXTURE_LABELS: Record<string, string> = {
+  dry: '干燥',
+  semiWet: '半湿',
+  wet: '湿润'
+};
+
+const STRATEGY_RULE_LABELS: Record<string, string> = {
+  usePreflopRangeFilter: '翻前范围过滤',
+  useThreeBbResponse: '3BB 响应',
+  useOutsGate: 'Outs 门控',
+  useMediumDrawMix: '中等牌听牌混合'
+};
+
+const formatPercent = (value: number) => `${Math.round((Number.isFinite(value) ? value : 0) * 100)}%`;
+const formatSignedPercent = (value: number) => {
+  const safe = Number.isFinite(value) ? value : 0;
+  const sign = safe >= 0 ? '+' : '';
+  return `${sign}${Math.round(safe * 100)}%`;
 };
 
 const normalizeAdapterState = (state: any): GameStateData => ({
@@ -350,15 +382,30 @@ export const SoloPokerGame: React.FC = () => {
   const handPreview = buildHandPreview(humanPlayer?.cards || [], gameState.communityCards || []);
   const canStartGame = displayPlayers.length >= 2;
   const suggestion = gameState.humanSuggestion;
-  const suggestionActionLabel = suggestion
-    ? {
-      fold: '弃牌',
-      check: '过牌',
-      call: '跟注',
-      raise: '加注'
-    }[suggestion.action]
-    : '';
+  const suggestionActionLabel = suggestion ? ACTION_LABELS[suggestion.action] : '';
   const suggestionRaiseAmount = suggestion?.action === 'raise' ? suggestion.amount : 0;
+  const suggestionInsights = suggestion?.insights;
+  const styleMetrics = suggestionInsights
+    ? [
+      { label: '攻击性', value: suggestionInsights.adaptiveStyle.aggression, delta: suggestionInsights.styleDelta.aggression },
+      { label: '诈唬率', value: suggestionInsights.adaptiveStyle.bluffRate, delta: suggestionInsights.styleDelta.bluffRate },
+      { label: '半诈唬率', value: suggestionInsights.adaptiveStyle.semiBluffRate, delta: suggestionInsights.styleDelta.semiBluffRate },
+      { label: '松动度', value: suggestionInsights.adaptiveStyle.looseFactor, delta: suggestionInsights.styleDelta.looseFactor },
+      { label: '下注尺度', value: suggestionInsights.adaptiveStyle.betSizing, delta: suggestionInsights.styleDelta.betSizing }
+    ]
+    : [];
+  const distributionEntries = suggestionInsights
+    ? suggestionInsights.strategy.validActions.map(action => ({
+      action,
+      probability: suggestionInsights.strategy.distribution[action] ?? 0
+    }))
+    : [];
+  const enabledRules = suggestionInsights
+    ? Object.entries(suggestionInsights.strategy.rules)
+      .filter(([key, enabled]) => key !== 'minPostflopRaisePotRatio' && !!enabled)
+      .map(([key]) => STRATEGY_RULE_LABELS[key] || key)
+    : [];
+  const profileLabel = suggestionInsights?.profileId === 'jax' ? 'Jax' : '简单';
 
   return (
     <div className="w-full h-screen bg-slate-900 flex items-center justify-center overflow-hidden p-2 md:p-8">
@@ -632,9 +679,10 @@ export const SoloPokerGame: React.FC = () => {
       )}
 
       {gameState.canHumanAct && suggestion && (
-        <div className="fixed right-4 bottom-24 top-auto translate-y-0 md:bottom-auto md:top-1/2 md:-translate-y-1/2 z-40 w-64 md:w-72 bg-black/90 backdrop-blur-md text-white px-4 py-4 rounded-xl border border-blue-400/40 shadow-2xl">
+        <div className="fixed right-4 bottom-24 top-auto translate-y-0 md:bottom-auto md:top-1/2 md:-translate-y-1/2 z-40 w-72 md:w-80 bg-black/90 backdrop-blur-md text-white px-4 py-4 rounded-xl border border-blue-400/40 shadow-2xl">
           <div className="text-xs text-slate-400 tracking-widest uppercase">AI 建议</div>
           <div className="text-lg font-bold text-blue-200 mt-1">{suggestionActionLabel}</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">策略档位：{profileLabel}</div>
 
           <div className="mt-3 space-y-1 text-xs text-slate-200">
             {suggestion.action === 'raise' && (
@@ -648,6 +696,81 @@ export const SoloPokerGame: React.FC = () => {
               <span className="text-blue-300 font-semibold">{Math.round(suggestion.confidence * 100)}%</span>
             </div>
           </div>
+
+          {suggestionInsights && (
+            <>
+              <div className="mt-3 pt-2 border-t border-white/10">
+                <div className="text-[11px] text-slate-400 tracking-widest uppercase">风格参数</div>
+                <div className="mt-1 space-y-1 text-[11px] text-slate-200">
+                  {styleMetrics.map(metric => (
+                    <div key={metric.label} className="flex items-center justify-between">
+                      <span>{metric.label}</span>
+                      <span className="font-semibold">
+                        {formatPercent(metric.value)}
+                        <span className={metric.delta >= 0 ? 'text-green-300 ml-1' : 'text-red-300 ml-1'}>
+                          ({formatSignedPercent(metric.delta)})
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mt-3 pt-2 border-t border-white/10">
+                <div className="text-[11px] text-slate-400 tracking-widest uppercase">局面信号</div>
+                <div className="mt-1 space-y-1 text-[11px] text-slate-200">
+                  <div className="flex items-center justify-between">
+                    <span>权益</span>
+                    <span className="font-semibold">{formatPercent(suggestionInsights.context.equity)}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>底池赔率</span>
+                    <span className="font-semibold">{formatPercent(suggestionInsights.context.potOdds)}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>SPR</span>
+                    <span className="font-semibold">{suggestionInsights.context.spr.toFixed(1)}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>牌面湿度</span>
+                    <span className="font-semibold">{BOARD_TEXTURE_LABELS[suggestionInsights.context.boardTexture] || suggestionInsights.context.boardTexture}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>手牌分类</span>
+                    <span className="font-semibold">{HAND_CATEGORY_LABELS[suggestionInsights.context.handCategory] || suggestionInsights.context.handCategory}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-3 pt-2 border-t border-white/10">
+                <div className="text-[11px] text-slate-400 tracking-widest uppercase">策略输出</div>
+                <div className="mt-1 space-y-1 text-[11px] text-slate-200">
+                  {distributionEntries.map(item => (
+                    <div key={item.action} className="flex items-center justify-between">
+                      <span>{ACTION_LABELS[item.action as keyof typeof ACTION_LABELS] || item.action}</span>
+                      <span className="font-semibold">{formatPercent(item.probability)}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-2 text-[11px] text-slate-400">启用规则</div>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {enabledRules.length > 0 ? (
+                    enabledRules.map(rule => (
+                      <span key={rule} className="px-1.5 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-200 border border-blue-400/30">
+                        {rule}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-[10px] text-slate-500">无</span>
+                  )}
+                </div>
+                <div className="mt-2 flex items-center justify-between text-[11px] text-slate-200">
+                  <span>翻后最小加注底池比</span>
+                  <span className="font-semibold">{formatPercent(suggestionInsights.strategy.rules.minPostflopRaisePotRatio)}</span>
+                </div>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

@@ -67,7 +67,7 @@ interface PlayerSetup {
 export class SimpleGameAdapter {
   private readonly gameStateManager: GameStateManager;
   private botDecisionService: AIDecisionService;
-  private readonly suggestionDecisionService: AIDecisionService;
+  private suggestionDecisionService: AIDecisionService;
   private readonly humanPlayerId = 0;
   private readonly maxAutoActionsPerTurn = 24;
   private pendingStageTransition: ReturnType<typeof setTimeout> | null = null;
@@ -85,7 +85,7 @@ export class SimpleGameAdapter {
       startingChips: 1000
     });
     this.botDecisionService = AIDecisionService.fromProfile('simple', this.humanPlayerId);
-    this.suggestionDecisionService = AIDecisionService.fromProfile('jax', this.humanPlayerId);
+    this.suggestionDecisionService = AIDecisionService.fromProfile('simple', this.humanPlayerId);
     this.applySetup(this.currentSetup, false);
   }
 
@@ -428,8 +428,11 @@ export class SimpleGameAdapter {
 
     if (normalized.aiConfig) {
       this.botDecisionService = new AIDecisionService(normalized.aiConfig, this.humanPlayerId);
+      this.suggestionDecisionService = new AIDecisionService(normalized.aiConfig, this.humanPlayerId);
     } else {
-      this.botDecisionService = AIDecisionService.fromProfile(normalized.botProfileId || 'simple', this.humanPlayerId);
+      const profileId = normalized.botProfileId || 'simple';
+      this.botDecisionService = AIDecisionService.fromProfile(profileId, this.humanPlayerId);
+      this.suggestionDecisionService = AIDecisionService.fromProfile(profileId, this.humanPlayerId);
     }
     this.botDecisionService.resetLearning();
     this.suggestionDecisionService.resetLearning();

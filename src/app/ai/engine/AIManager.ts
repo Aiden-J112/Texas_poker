@@ -10,12 +10,34 @@ import { EquityCalculator } from '../evaluation/equityCalculator';
 import { BoardAnalyzer } from '../board/boardAnalyzer';
 import { MonteCarloSimulator } from '../utils/monteCarlo';
 import { AIStyleProfile } from '../strategy/styleProfile';
+import { BoardTexture } from '../strategy/abstractions';
+import { HandCategory } from '../strategy/buckets';
+
+export interface AIDecisionContextInsights {
+  equity: number;
+  potOdds: number;
+  spr: number;
+  boardTexture: BoardTexture;
+  handCategory: HandCategory;
+}
+
+export interface AIDecisionStrategyInsights {
+  distribution: Record<string, number>;
+  validActions: string[];
+  rules: AIProfile['rules'];
+}
+
+export interface AIDecisionInsights {
+  context: AIDecisionContextInsights;
+  strategy: AIDecisionStrategyInsights;
+}
 
 export interface AIDecision {
   action: string; // 'fold' | 'check' | 'call' | 'raise'
   amount: number; // raise extra amount
   confidence: number; // 0-1
   reasoning: string;
+  insights: AIDecisionInsights;
 }
 
 export class AIManager {
@@ -76,7 +98,8 @@ export class AIManager {
       samplerDecision,
       handRank,
       equityResult,
-      boardAnalysis
+      boardAnalysis,
+      strategyResult
     );
   }
 
@@ -84,18 +107,34 @@ export class AIManager {
     samplerDecision: ActionDecision,
     handRank: any,
     equityResult: any,
-    boardAnalysis: any
+    boardAnalysis: any,
+    strategyResult: ReturnType<StrategyEngine['generateDecision']>
   ): AIDecision {
     const action = samplerDecision.action;
     const amount = samplerDecision.amount;
     const confidence = this.calculateConfidence(handRank, equityResult, boardAnalysis);
     const reasoning = this.generateReasoning(action, handRank, equityResult, boardAnalysis);
+    const insights: AIDecisionInsights = {
+      context: {
+        equity: strategyResult.abstractState.equity,
+        potOdds: strategyResult.abstractState.potOdds,
+        spr: strategyResult.abstractState.spr,
+        boardTexture: strategyResult.boardTexture,
+        handCategory: strategyResult.handCategory
+      },
+      strategy: {
+        distribution: { ...strategyResult.distribution },
+        validActions: [...strategyResult.validActions],
+        rules: { ...this.profile.rules }
+      }
+    };
 
     return {
       action,
       amount,
       confidence,
-      reasoning
+      reasoning,
+      insights
     };
   }
 

@@ -14,6 +14,7 @@ export interface StrategyResult {
   boardTexture: BoardTexture;
   validActions: string[];
   callAmount: number;
+  abstractState: AbstractState;
 }
 
 export class StrategyEngine {
@@ -66,7 +67,8 @@ export class StrategyEngine {
       handCategory,
       boardTexture: abstractState.boardTexture,
       validActions,
-      callAmount
+      callAmount,
+      abstractState
     };
   }
 

@@ -1,18 +1,40 @@
 import { GameStateSnapshot } from '../../types/gameTypes';
 import { AIConfig, defaultConfig } from '../config/aiConfig';
-import { AIProfileId, getAIProfile, normalizeProfileId } from '../config/aiProfiles';
-import { AIDecision, AIManager } from './AIManager';
+import { AIProfileId, AIStrategyRules, getAIProfile, normalizeProfileId } from '../config/aiProfiles';
+import { AIDecision, AIDecisionInsights, AIManager } from './AIManager';
 import { AIStateMapper } from './AIStateMapper';
 import { OpponentModel } from '../learning/opponentModel';
 import { AIStyleProfile } from '../strategy/styleProfile';
 
 export type AIAction = 'fold' | 'check' | 'call' | 'raise';
 
+export interface AIStyleSnapshot {
+  aggression: number;
+  bluffRate: number;
+  semiBluffRate: number;
+  looseFactor: number;
+  betSizing: number;
+}
+
+export interface AIActionInsights {
+  profileId: AIProfileId;
+  baseStyle: AIStyleSnapshot;
+  adaptiveStyle: AIStyleSnapshot;
+  styleDelta: AIStyleSnapshot;
+  context: AIDecisionInsights['context'];
+  strategy: {
+    distribution: Record<string, number>;
+    validActions: string[];
+    rules: AIStrategyRules;
+  };
+}
+
 export interface AIActionDecision {
   action: AIAction;
   amount: number;
   confidence: number;
   reasoning: string;
+  insights: AIActionInsights;
 }
 
 export class AIDecisionService {
@@ -59,15 +81,18 @@ export class AIDecisionService {
       snapshot.players.filter(player => player.inGame && player.isActive).map(player => player.id)
     );
     this.manager.setStyleProfile(adaptiveStyle);
+    const fallbackManagerInsights = this.createFallbackManagerInsights(validActions);
+    const mergedInsights = this.composeInsights(adaptiveStyle, fallbackManagerInsights);
 
     const aiState = this.mapper.mapSnapshot(snapshot, this.humanPlayerId, playerId);
     const aiPlayer = aiState.players.find(player => player.id === playerId);
     if (!aiPlayer) {
-      return { action: 'check', amount: 0, confidence: 0, reasoning: 'Missing player state.' };
+      return { action: 'check', amount: 0, confidence: 0, reasoning: 'Missing player state.', insights: mergedInsights };
     }
 
     const raw = this.manager.chooseAction(aiPlayer, aiState);
-    return this.normalizeDecision(raw, snapshot, playerId, validActions);
+    const decisionInsights = this.composeInsights(adaptiveStyle, raw.insights ?? fallbackManagerInsights);
+    return this.normalizeDecision(raw, snapshot, playerId, validActions, decisionInsights);
   }
 
   public beginHand(snapshot: GameStateSnapshot): void {
@@ -91,11 +116,12 @@ export class AIDecisionService {
     raw: AIDecision,
     snapshot: GameStateSnapshot,
     playerId: number,
-    validActions: string[]
+    validActions: string[],
+    insights: AIActionInsights
   ): AIActionDecision {
     const player = snapshot.players.find(item => item.id === playerId);
     if (!player) {
-      return { action: 'check', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+      return { action: 'check', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning, insights };
     }
 
     const callAmount = Math.max(0, snapshot.currentBet - player.chipsInPot);
@@ -106,7 +132,7 @@ export class AIDecisionService {
 
     if (raw.action === 'raise' || raw.action === 'bet') {
       if (!supportsRaise) {
-        return this.fallbackForUnavailableAction(supportsCall, supportsCheck, supportsFold, raw);
+        return this.fallbackForUnavailableAction(supportsCall, supportsCheck, supportsFold, raw, insights);
       }
 
       const minRaise = Math.max(1, snapshot.lastRaiseSize || snapshot.blinds.big);
@@ -119,42 +145,123 @@ export class AIDecisionService {
           action: 'raise',
           amount: raiseAmount,
           confidence: raw.confidence,
-          reasoning: raw.reasoning
+          reasoning: raw.reasoning,
+          insights
         };
       }
     }
 
     if (raw.action === 'call' && supportsCall) {
-      return { action: 'call', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+      return { action: 'call', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning, insights };
     }
 
     if (raw.action === 'check' && supportsCheck) {
-      return { action: 'check', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+      return { action: 'check', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning, insights };
     }
 
     if (raw.action === 'fold' && supportsFold) {
-      return { action: 'fold', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+      return { action: 'fold', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning, insights };
     }
 
-    return this.fallbackForUnavailableAction(supportsCall, supportsCheck, supportsFold, raw);
+    return this.fallbackForUnavailableAction(supportsCall, supportsCheck, supportsFold, raw, insights);
   }
 
   private fallbackForUnavailableAction(
     supportsCall: boolean,
     supportsCheck: boolean,
     supportsFold: boolean,
-    raw: AIDecision
+    raw: AIDecision,
+    insights: AIActionInsights
   ): AIActionDecision {
     if (supportsCall) {
-      return { action: 'call', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+      return { action: 'call', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning, insights };
     }
     if (supportsCheck) {
-      return { action: 'check', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+      return { action: 'check', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning, insights };
     }
     if (supportsFold) {
-      return { action: 'fold', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+      return { action: 'fold', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning, insights };
     }
-    return { action: 'check', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning };
+    return { action: 'check', amount: 0, confidence: raw.confidence, reasoning: raw.reasoning, insights };
+  }
+
+  private composeInsights(adaptiveStyle: AIStyleProfile, managerInsights: AIDecisionInsights): AIActionInsights {
+    const baseStyle = this.toStyleSnapshot(this.baseStyle);
+    const adaptive = this.toStyleSnapshot(adaptiveStyle);
+    const styleDelta = this.toStyleDeltaSnapshot({
+      aggression: adaptive.aggression - baseStyle.aggression,
+      bluffRate: adaptive.bluffRate - baseStyle.bluffRate,
+      semiBluffRate: adaptive.semiBluffRate - baseStyle.semiBluffRate,
+      looseFactor: adaptive.looseFactor - baseStyle.looseFactor,
+      betSizing: adaptive.betSizing - baseStyle.betSizing
+    });
+
+    return {
+      profileId: this.profileId,
+      baseStyle,
+      adaptiveStyle: adaptive,
+      styleDelta,
+      context: { ...managerInsights.context },
+      strategy: {
+        distribution: { ...managerInsights.strategy.distribution },
+        validActions: [...managerInsights.strategy.validActions],
+        rules: { ...managerInsights.strategy.rules }
+      }
+    };
+  }
+
+  private toStyleSnapshot(style: AIStyleProfile): AIStyleSnapshot {
+    return {
+      aggression: this.clamp(style.aggression),
+      bluffRate: this.clamp(style.bluffRate),
+      semiBluffRate: this.clamp(style.semiBluffRate),
+      looseFactor: this.clamp(style.looseFactor),
+      betSizing: this.clamp(style.betSizing)
+    };
+  }
+
+  private toStyleDeltaSnapshot(style: AIStyleProfile): AIStyleSnapshot {
+    return {
+      aggression: this.clampDelta(style.aggression),
+      bluffRate: this.clampDelta(style.bluffRate),
+      semiBluffRate: this.clampDelta(style.semiBluffRate),
+      looseFactor: this.clampDelta(style.looseFactor),
+      betSizing: this.clampDelta(style.betSizing)
+    };
+  }
+
+  private createFallbackManagerInsights(validActions: string[]): AIDecisionInsights {
+    const normalizedActions = validActions.length > 0 ? validActions : ['check'];
+    const actionWeight = normalizedActions.length > 0 ? 1 / normalizedActions.length : 0;
+    const distribution: Record<string, number> = {};
+    for (const action of normalizedActions) {
+      distribution[action] = actionWeight;
+    }
+
+    return {
+      context: {
+        equity: 0,
+        potOdds: 0,
+        spr: 0,
+        boardTexture: 'dry',
+        handCategory: 'air'
+      },
+      strategy: {
+        distribution,
+        validActions: [...normalizedActions],
+        rules: { ...getAIProfile(this.profileId).rules }
+      }
+    };
+  }
+
+  private clamp(value: number): number {
+    if (!Number.isFinite(value)) return 0;
+    return Math.min(1, Math.max(0, value));
+  }
+
+  private clampDelta(value: number): number {
+    if (!Number.isFinite(value)) return 0;
+    return Math.min(1, Math.max(-1, value));
   }
 
   private buildStyleProfile(config: AIConfig): AIStyleProfile {
