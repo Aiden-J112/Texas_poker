@@ -19,3 +19,8 @@ command = "npm run online:publish"
 name = "联机测试"
 icon = "test"
 command = "npm run online:test"
+
+[[actions]]
+name = "清理端口"
+icon = "tool"
+command = "npm run clean:ports"

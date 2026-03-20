@@ -1,5 +1,6 @@
 import { GameStateSnapshot } from '../../types/gameTypes';
 import { AIConfig, defaultConfig } from '../config/aiConfig';
+import { AIProfileId, getAIProfile, normalizeProfileId } from '../config/aiProfiles';
 import { AIDecision, AIManager } from './AIManager';
 import { AIStateMapper } from './AIStateMapper';
 import { OpponentModel } from '../learning/opponentModel';
@@ -19,12 +20,32 @@ export class AIDecisionService {
   private readonly manager: AIManager;
   private readonly humanPlayerId: number;
   private readonly opponentModel = new OpponentModel();
-  private readonly baseStyle: AIStyleProfile;
+  private baseStyle: AIStyleProfile;
+  private profileId: AIProfileId = 'simple';
 
   constructor(config: AIConfig = defaultConfig, humanPlayerId: number = 0) {
     this.manager = new AIManager(config);
     this.humanPlayerId = humanPlayerId;
     this.baseStyle = this.buildStyleProfile(config);
+  }
+
+  public static fromProfile(profileId: AIProfileId, humanPlayerId: number = 0): AIDecisionService {
+    const profile = getAIProfile(profileId);
+    const service = new AIDecisionService(profile.config, humanPlayerId);
+    service.setProfile(profile.id);
+    return service;
+  }
+
+  public setProfile(profileId: AIProfileId): void {
+    const normalized = normalizeProfileId(profileId);
+    const profile = getAIProfile(normalized);
+    this.profileId = normalized;
+    this.manager.setProfile(profile);
+    this.baseStyle = { ...profile.style };
+  }
+
+  public getProfileId(): AIProfileId {
+    return this.profileId;
   }
 
   public decideAction(

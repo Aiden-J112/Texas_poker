@@ -5,8 +5,13 @@ import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GameStateManager } from '../src/app/services/GameStateManager';
 import { AIDecisionService, AIAction } from '../src/app/ai/engine/AIDecisionService';
+import { AIProfileId, normalizeProfileId } from '../src/app/ai/config/aiProfiles';
 import pokersolver from 'pokersolver';
 import { GameStateSnapshot } from '../src/app/types/gameTypes';
+import {
+  getPrimaryShowdownWinnerId,
+  getWinnerIdSetForHandResults
+} from '../src/app/utils/showdownUtils';
 
 interface ClientMessageBase {
   type: string;
@@ -17,6 +22,7 @@ interface ClientMessage extends ClientMessageBase {
   name?: string;
   seatCount?: number;
   botCount?: number;
+  botProfile?: AIProfileId;
   action?: 'fold' | 'check' | 'call' | 'raise';
   amount?: number;
 }
@@ -34,6 +40,7 @@ interface RoomStatePayload {
   hostId: number;
   seatCount: number;
   botCount: number;
+  botProfile: AIProfileId;
   players: RoomPlayerInfo[];
 }
 
@@ -44,6 +51,7 @@ interface RoomJoinedPayload {
   hostId: number;
   seatCount: number;
   botCount: number;
+  botProfile: AIProfileId;
 }
 
 interface ErrorPayload {
@@ -110,6 +118,7 @@ interface AdapterState {
   showdownSummary: ShowdownSummary | null;
   canHumanAct: boolean;
   humanValidActions: string[];
+  botProfile: AIProfileId;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
 }
@@ -119,6 +128,7 @@ interface GameStatePayload {
   code: string;
   seatCount: number;
   botCount: number;
+  botProfile: AIProfileId;
   state: AdapterState;
 }
 
@@ -134,6 +144,7 @@ interface Room {
   hostId: number;
   seatCount: number;
   botCount: number;
+  botProfile: AIProfileId;
   connections: Map<number, ConnectionInfo>;
   joinOrder: number[];
   game: GameStateManager | null;
@@ -162,6 +173,7 @@ let nextConnectionId = 1;
 
 const DEFAULT_SEAT_COUNT = 3;
 const DEFAULT_BOT_COUNT = 1;
+const DEFAULT_BOT_PROFILE: AIProfileId = 'simple';
 const MAX_SEAT_COUNT = 6;
 
 const distDir = path.resolve(__dirname, '../dist');
@@ -251,6 +263,7 @@ const buildRoomState = (room: Room): RoomStatePayload => {
     hostId: room.hostId,
     seatCount: room.seatCount,
     botCount: room.botCount,
+    botProfile: room.botProfile,
     players
   };
 };
@@ -368,6 +381,11 @@ const resolveShowdownIfNeeded = (room: Room, snapshot: GameStateSnapshot) => {
     splitPot(pot.amount, winnerIds, snapshot, payouts);
   }
 
+  const fallbackWinnerIds = Array.from(payouts.entries())
+    .filter(([, amount]) => amount > 0)
+    .map(([playerId]) => playerId);
+  const winnerIdSet = getWinnerIdSetForHandResults(potResults, fallbackWinnerIds);
+
   handResults = activePlayers.map(player => {
     const solved = solvedHands.get(player.id);
     return {
@@ -375,7 +393,7 @@ const resolveShowdownIfNeeded = (room: Room, snapshot: GameStateSnapshot) => {
       handName: solved?.name || 'Unknown',
       rank: solved?.rank || 0,
       description: solved?.descr || 'Hand unavailable',
-      isWinner: (payouts.get(player.id) || 0) > 0
+      isWinner: winnerIdSet.has(player.id)
     };
   });
 
@@ -424,7 +442,8 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
   const amountToCall = Math.max(0, (snapshot.currentBet || 0) - (viewer?.chipsInPot || 0));
   const activePlayers = snapshot.players.filter(player => player.inGame && player.isActive);
   const showdownWinnerId = snapshot.state === 'showdown'
-    ? room.showdownSummary?.payouts.find(payout => payout.amount > 0)?.playerId ?? (activePlayers.length === 1 ? activePlayers[0].id : null)
+    ? getPrimaryShowdownWinnerId(room.showdownSummary?.pots || [], room.showdownSummary?.payouts || [])
+      ?? (activePlayers.length === 1 ? activePlayers[0].id : null)
     : null;
   const showdownReason = snapshot.state !== 'showdown'
     ? null
@@ -478,6 +497,7 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
     showdownSummary: room.showdownSummary,
     canHumanAct,
     humanValidActions,
+    botProfile: room.botProfile,
     showdownWinnerId,
     showdownReason
   };
@@ -492,6 +512,7 @@ const broadcastGameState = (room: Room) => {
       code: room.code,
       seatCount: room.seatCount,
       botCount: room.botCount,
+      botProfile: room.botProfile,
       state
     };
     send(connection.ws, payload);
@@ -715,7 +736,7 @@ const handleStartGame = (room: Room) => {
     }
 
     if (!room.aiDecisionService) {
-      room.aiDecisionService = new AIDecisionService(undefined, -1);
+      room.aiDecisionService = AIDecisionService.fromProfile(room.botProfile, -1);
     }
     room.aiDecisionService.resetLearning();
 
@@ -740,7 +761,7 @@ const handleStartGame = (room: Room) => {
     maxPlayers: room.seatCount,
     startingChips: 1000
   });
-  room.aiDecisionService = new AIDecisionService(undefined, -1);
+  room.aiDecisionService = AIDecisionService.fromProfile(room.botProfile, -1);
   room.aiDecisionService.resetLearning();
   room.seatIndexByPlayerId.clear();
   room.botPlayerIds = [];
@@ -909,12 +930,14 @@ wss.on('connection', ws => {
 
         const seatCount = normalizeSeatCount(payload.seatCount);
         const botCount = normalizeBotCount(seatCount, payload.botCount);
+        const botProfile = normalizeProfileId(payload.botProfile || DEFAULT_BOT_PROFILE);
 
         const room: Room = {
           code,
           hostId: connection.id,
           seatCount,
           botCount,
+          botProfile,
           connections: new Map([[connection.id, connection]]),
           joinOrder: [connection.id],
           game: null,
@@ -938,7 +961,8 @@ wss.on('connection', ws => {
           playerId: connection.id,
           hostId: room.hostId,
           seatCount: room.seatCount,
-          botCount: room.botCount
+          botCount: room.botCount,
+          botProfile: room.botProfile
         };
         send(ws, joinedPayload);
         broadcastRoom(room, buildRoomState(room));
@@ -977,7 +1001,8 @@ wss.on('connection', ws => {
           playerId: connection.id,
           hostId: room.hostId,
           seatCount: room.seatCount,
-          botCount: room.botCount
+          botCount: room.botCount,
+          botProfile: room.botProfile
         };
         send(ws, joinedPayload);
         broadcastRoom(room, buildRoomState(room));
@@ -1007,8 +1032,10 @@ wss.on('connection', ws => {
         if (humanCount > seatCount - botCount) {
           botCount = Math.max(0, seatCount - humanCount);
         }
+        const botProfile = normalizeProfileId(payload.botProfile || room.botProfile);
         room.seatCount = seatCount;
         room.botCount = botCount;
+        room.botProfile = botProfile;
         broadcastRoom(room, buildRoomState(room));
         return;
       }

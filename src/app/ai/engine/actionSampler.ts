@@ -2,6 +2,7 @@
 // Sample a final action and amount from a strategy distribution.
 
 import { AIConfig } from '../config/aiConfig';
+import { AIProfile, getAIProfile } from '../config/aiProfiles';
 import { BoardTexture } from '../strategy/abstractions';
 import { HandCategory } from '../strategy/buckets';
 import { AIStyleProfile } from '../strategy/styleProfile';
@@ -27,9 +28,15 @@ export interface ActionSamplingContext {
 
 export class ActionSampler {
   private config: AIConfig;
+  private profile: AIProfile;
 
-  constructor(config: AIConfig) {
+  constructor(config: AIConfig, profile: AIProfile = getAIProfile('simple')) {
     this.config = config;
+    this.profile = profile;
+  }
+
+  setProfile(profile: AIProfile): void {
+    this.profile = profile;
   }
 
   makeDecision(context: ActionSamplingContext): ActionDecision {
@@ -106,7 +113,12 @@ export class ActionSampler {
         break;
     }
 
-    const rawAmount = Math.max(context.minRaiseSize, Math.floor(baseAmount));
+    const minPotBasedAmount =
+      context.gameStage === 'preflop'
+        ? 0
+        : Math.floor(context.pot * this.profile.rules.minPostflopRaisePotRatio);
+
+    const rawAmount = Math.max(context.minRaiseSize, Math.floor(baseAmount), minPotBasedAmount);
     return Math.min(rawAmount, context.maxRaise);
   }
 

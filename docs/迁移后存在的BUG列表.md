@@ -1,7 +1,36 @@
 ﻿# BUG列表
 
 > 文档更新：AI（Codex）
-> 日期：2026-03-17
+> 日期：2026-03-20
+
+## 已修复（2026.3.20）
+
+### 1. Showdown 单一赢家被误显示为 `Split Pot`（单机/联机）
+**现象**
+- 在全下与边池场景下，即使牌力上只有单一赢家（例如 `AA55` 胜 `AA44`），结算弹层仍显示 `Split Pot`。
+- 部分局面同时把“返还给原下注者的未被跟注筹码”当作“赢家分池”处理，导致多名“赢家”显示。
+
+**根因**
+- 前端结算弹层以 `showdownSummary.payouts.amount > 0` 推导赢家列表，未区分“争夺底池获胜”和“未被跟注返还”。
+- `SimpleGameAdapter` 与联机 `server/index.ts` 的 `handResults.isWinner`、`showdownWinnerId` 也基于 `payout>0`，放大了误判。
+
+**修复**
+- 新增 `src/app/utils/showdownUtils.ts`：
+  - 赢家展示优先取“可争夺玩家数 > 1 的底池”赢家；
+  - 仅当同一争夺底池存在多个赢家时标记 `Split Pot`；
+  - 无争夺底池赢家时才回退到 `payouts`。
+- 更新 `SoloPokerGame` / `IntegratedPokerGame` 结算弹层文案逻辑，避免单一赢家误报 `Split Pot`。
+- 更新 `SimpleGameAdapter` 与 `server/index.ts`：
+  - `showdownWinnerId` 改为基于争夺底池赢家；
+  - `handResults.isWinner` 改为争夺底池赢家集合，而非 `payout>0`。
+- 规则文档第 6 节补充：
+  - `Split Pot` 仅指同池平手；
+  - 未被跟注超额投入返还不计作平分赢家。
+
+**验证**
+- 类型检查：`npx tsc --noEmit` 通过。
+- 回归测试：`npx tsx "src/app/__tests__/ShowdownUtils.test.ts"` 通过。
+- 构建：`npm run build`、`npm run server:build` 通过。
 
 ## 已修复（2026.3.17）
 

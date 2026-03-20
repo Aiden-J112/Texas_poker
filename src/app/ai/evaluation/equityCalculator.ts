@@ -3,6 +3,7 @@
 
 import { AICard } from '../engine/aiTypes';
 import { HandEvaluator } from './handEvaluator';
+import pokersolver from 'pokersolver';
 
 export interface EquityResult {
   winRate: number;
@@ -59,31 +60,24 @@ export class EquityCalculator {
       ];
 
       // 评估玩家
-      const playerHand = this.handEvaluator.evaluateHand(
-        holeCards,
-        fullBoard
-      );
+      const playerHand = this.solveWithPokerSolver(holeCards, fullBoard);
 
       let playerBeaten = false;
       let tie = false;
 
       for (const opp of opponentHands) {
-        const oppHand = this.handEvaluator.evaluateHand(
-          opp,
-          fullBoard
-        );
+        const oppHand = this.solveWithPokerSolver(opp, fullBoard);
+        // @ts-ignore pokersolver typing is loose
+        const winners = SolverHand.winners([playerHand, oppHand]);
+        const playerWins = winners.includes(playerHand);
+        const opponentWins = winners.includes(oppHand);
 
-        const result = this.handEvaluator.compareHands(
-          playerHand,
-          oppHand
-        );
-
-        if (result < 0) {
+        if (!playerWins && opponentWins) {
           playerBeaten = true;
           break;
         }
 
-        if (result === 0) {
+        if (playerWins && opponentWins) {
           tie = true;
         }
       }
@@ -152,9 +146,21 @@ export class EquityCalculator {
     );
   }
 
+  private solveWithPokerSolver(holeCards: AICard[], communityCards: AICard[]): any {
+    const solverCards = [...holeCards, ...communityCards].map(card => {
+      const suit = card.suit.charAt(0);
+      const rank = card.rank === '10' ? 'T' : card.rank;
+      return `${rank}${suit}`;
+    });
+    // @ts-ignore pokersolver typing is loose
+    return SolverHand.solve(solverCards);
+  }
+
   // 可选保留：标准 pot odds
   calculatePotOdds(pot: number, callAmount: number): number {
     if (callAmount === 0) return 0;
     return callAmount / (pot + callAmount);
   }
 }
+
+const { Hand: SolverHand } = pokersolver;

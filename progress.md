@@ -30,3 +30,20 @@ Playwright 脚本运行失败：缺少 chromium_headless_shell，需执行 npx p
 - 恢复联机操作函数：`startGame`、`handleFold/check/call/raise`，并保持下注动画逻辑。
 - 创建/加入房间前增加连接状态守卫（未连上时直接提示，避免无响应）。
 - `.env.online` 去掉固定 `VITE_WS_URL=ws://localhost:3000/ws`，改为由前端按当前主机名推导，支持本机与局域网访问。
+
+2026-03-20: 修复 showdown 误判“Split Pot”问题（单机 + 联机）：
+- 新增 `src/app/utils/showdownUtils.ts`，将“真实争夺赢家（eligible>1）”与“返还金额”区分。
+- `SoloPokerGame` / `IntegratedPokerGame` 不再以 `payout>0` 判定 Split Pot；仅同一争夺底池平手才显示 Split Pot。
+- 新增文案：多池不同赢家时显示 `Win Different Pots`，避免误导为平分。
+- `SimpleGameAdapter` / `server/index.ts`：`showdownWinnerId` 改为基于争夺底池赢家；`handResults.isWinner` 同步改为争夺赢家集合。
+- 更新规则文档 `docs/德州扑克流程与行为逻辑规范.md` 第 6 节，补充分池判定语义与未跟注返还说明。
+- 新增回归测试：`src/app/__tests__/ShowdownUtils.test.ts`。
+
+验证：
+- `npx tsc --noEmit` 通过。
+- `npx tsx "src/app/__tests__/ShowdownUtils.test.ts"` 通过（首次沙箱内运行遇到 EPERM，提权后通过）。
+- `npm run build` 通过。
+- `npm run server:build` 通过。
+
+后续建议：
+- 进行一次手工对局回归（复现“AA55 vs AA44 + all-in”）确认 UI 文案与玩家高亮符合预期。

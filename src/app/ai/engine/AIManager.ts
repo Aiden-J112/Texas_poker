@@ -1,9 +1,10 @@
-// AI manager
+ï»¿// AI manager
 // Integrates AI modules and serves as the decision entry.
 import { AIPlayerState, AIGameState } from './aiTypes';
 import { StrategyEngine } from './strategyEngine';
 import { ActionDecision, ActionSampler } from './actionSampler';
 import { AIConfig, defaultConfig } from '../config/aiConfig';
+import { AIProfile, AIProfileId, getAIProfile } from '../config/aiProfiles';
 import { HandEvaluator } from '../evaluation/handEvaluator';
 import { EquityCalculator } from '../evaluation/equityCalculator';
 import { BoardAnalyzer } from '../board/boardAnalyzer';
@@ -19,6 +20,7 @@ export interface AIDecision {
 
 export class AIManager {
   private config: AIConfig;
+  private profile: AIProfile;
   private styleProfile: AIStyleProfile;
   private strategyEngine: StrategyEngine;
   private actionSampler: ActionSampler;
@@ -27,14 +29,21 @@ export class AIManager {
   private boardAnalyzer: BoardAnalyzer;
   private monteCarloSimulator: MonteCarloSimulator;
 
-  constructor(config: AIConfig = defaultConfig) {
-    this.config = config;
-    this.styleProfile = this.buildStyleProfile(config);
+  constructor(config: AIConfig = defaultConfig, profile?: AIProfile) {
+    const baseProfile = profile ? { ...profile } : getAIProfile('simple');
+    this.config = { ...config };
+    this.styleProfile = profile ? { ...baseProfile.style } : this.buildStyleProfile(config);
+    this.profile = {
+      ...baseProfile,
+      config: { ...this.config },
+      style: { ...this.styleProfile },
+      rules: { ...baseProfile.rules }
+    };
 
-    this.strategyEngine = new StrategyEngine(this.styleProfile);
-    this.actionSampler = new ActionSampler(config);
+    this.strategyEngine = new StrategyEngine(this.styleProfile, this.profile);
+    this.actionSampler = new ActionSampler(this.config, this.profile);
     this.handEvaluator = new HandEvaluator();
-    this.equityCalculator = new EquityCalculator(config.monteCarloSamples);
+    this.equityCalculator = new EquityCalculator(this.config.monteCarloSamples);
     this.boardAnalyzer = new BoardAnalyzer();
     this.monteCarloSimulator = new MonteCarloSimulator();
   }
@@ -54,6 +63,9 @@ export class AIManager {
       callAmount,
       minRaiseSize,
       maxRaise,
+      currentBet: gameState.currentBet,
+      bigBlind: gameState.minBet,
+      gameStage: gameState.gameStage,
       pot: gameState.pot,
       handCategory: strategyResult.handCategory,
       boardTexture: strategyResult.boardTexture,
@@ -106,82 +118,53 @@ export class AIManager {
 
     switch (action) {
       case 'call':
-        return `ÊÖÅÆÇ¿¶ÈÔ¼ ${(handStrength * 100).toFixed(0)}%£¬Ê¤ÂÊÔ¼ ${(winRate * 100).toFixed(0)}%£¬½¨Òé¸ú×¢¡£`;
+        return `æ‰‹ç‰Œå¼ºåº¦çº¦ ${(handStrength * 100).toFixed(0)}%ï¼Œèƒœç‡çº¦ ${(winRate * 100).toFixed(0)}%ï¼Œå› æ­¤é€‰æ‹©è·Ÿæ³¨ã€‚`;
       case 'check':
-        return 'µ±Ç°ÎŞĞè¸ú×¢£¬Ñ¡Ôñ¹ıÅÆÒÔ¿ØÖÆµ×³Ø¡£';
+        return 'å½“å‰æ— éœ€æŠ•å…¥ç­¹ç ï¼Œé€‰æ‹©è¿‡ç‰Œä»¥æ§åˆ¶åº•æ± ã€‚';
       case 'raise':
-        return `ÅÆÃæÇ±Á¦Ô¼ ${(boardPotential * 100).toFixed(0)}%£¬¾ß±¸½ø¹¥¼ÛÖµ£¬½¨Òé¼Ó×¢¡£`;
+        return `ç‰Œé¢æ½œåŠ›çº¦ ${(boardPotential * 100).toFixed(0)}%ï¼Œé¢„è®¡å¯é€šè¿‡åŠ æ³¨è·å¾—æ›´é«˜æ”¶ç›Šã€‚`;
       case 'fold':
-        return 'ÊÖÅÆÇ¿¶ÈÓëÊ¤ÂÊÆ«µÍ£¬Ñ¡ÔñÆúÅÆ¡£';
+        return 'å½“å‰ç‰ŒåŠ›ä¸èµ”ç‡ä¸æ”¯æŒç»§ç»­æŠ•å…¥ï¼Œé€‰æ‹©å¼ƒç‰Œã€‚';
       default:
-        return `¸ù¾İµ±Ç°¾ÖÃæÑ¡Ôñ ${action}¡£`;
+        return `æ ¹æ®å½“å‰å±€åŠ¿é€‰æ‹© ${action}ã€‚`;
     }
   }
+
   getConfig(): AIConfig {
     return { ...this.config };
   }
 
   setConfig(config: AIConfig): void {
-    this.config = config;
+    this.config = { ...config };
     this.styleProfile = this.buildStyleProfile(config);
+    this.profile = {
+      ...this.profile,
+      config: { ...this.config },
+      style: { ...this.styleProfile }
+    };
 
-    this.strategyEngine = new StrategyEngine(this.styleProfile);
-    this.actionSampler = new ActionSampler(config);
+    this.strategyEngine = new StrategyEngine(this.styleProfile, this.profile);
+    this.actionSampler = new ActionSampler(this.config, this.profile);
     this.equityCalculator = new EquityCalculator(config.monteCarloSamples);
   }
 
   getDifficulty(): string {
-    if (this.config.aggression < 0.4 && this.config.bluffRate < 0.2) {
-      return 'easy';
-    } else if (this.config.aggression < 0.7 && this.config.bluffRate < 0.4) {
-      return 'medium';
-    } else {
-      return 'hard';
-    }
+    return this.profile.id === 'jax' ? 'hard' : 'easy';
   }
 
   setDifficulty(difficulty: string): void {
-    let newConfig: AIConfig;
-
     switch (difficulty) {
       case 'easy':
-        newConfig = {
-          ...defaultConfig,
-          aggression: 0.3,
-          bluffRate: 0.1,
-          tightness: 0.2,
-          callThreshold: 0.1,
-          raiseThreshold: 0.8,
-          foldThreshold: 0.05
-        };
+        this.setProfile(getAIProfile('simple'));
         break;
       case 'medium':
-        newConfig = {
-          ...defaultConfig,
-          aggression: 0.5,
-          bluffRate: 0.2,
-          tightness: 0.5,
-          callThreshold: 0.3,
-          raiseThreshold: 0.6,
-          foldThreshold: 0.2
-        };
-        break;
       case 'hard':
-        newConfig = {
-          ...defaultConfig,
-          aggression: 0.7,
-          bluffRate: 0.3,
-          tightness: 0.7,
-          callThreshold: 0.5,
-          raiseThreshold: 0.4,
-          foldThreshold: 0.3
-        };
+        this.setProfile(getAIProfile('jax'));
         break;
       default:
-        newConfig = defaultConfig;
+        this.setProfile(getAIProfile('simple'));
+        break;
     }
-
-    this.setConfig(newConfig);
   }
 
   private buildStyleProfile(config: AIConfig): AIStyleProfile {
@@ -195,10 +178,29 @@ export class AIManager {
   }
 
   setStyleProfile(style: AIStyleProfile): void {
-    this.styleProfile = style;
-    this.strategyEngine = new StrategyEngine(this.styleProfile);
+    this.styleProfile = { ...style };
+    this.profile = {
+      ...this.profile,
+      style: { ...this.styleProfile }
+    };
+    this.strategyEngine = new StrategyEngine(this.styleProfile, this.profile);
+  }
+
+  setProfile(profile: AIProfile): void {
+    this.profile = {
+      ...profile,
+      config: { ...profile.config },
+      style: { ...profile.style },
+      rules: { ...profile.rules }
+    };
+    this.config = { ...this.profile.config };
+    this.styleProfile = { ...this.profile.style };
+    this.strategyEngine = new StrategyEngine(this.styleProfile, this.profile);
+    this.actionSampler = new ActionSampler(this.config, this.profile);
+    this.equityCalculator = new EquityCalculator(this.config.monteCarloSamples);
+  }
+
+  getProfileId(): AIProfileId {
+    return this.profile.id;
   }
 }
-
-
-

@@ -620,6 +620,71 @@ var defaultConfig = {
   monteCarloSamples: 1e3
 };
 
+// src/app/ai/config/aiProfiles.ts
+var simpleConfig = {
+  ...defaultConfig
+};
+var jaxConfig = {
+  ...defaultConfig,
+  aggression: 0.78,
+  bluffRate: 0.08,
+  tightness: 0.78,
+  callThreshold: 0.28,
+  raiseThreshold: 0.45,
+  foldThreshold: 0.3,
+  monteCarloSamples: 1500
+};
+var AI_PROFILES = {
+  simple: {
+    id: "simple",
+    label: "\u7B80\u5355",
+    config: simpleConfig,
+    style: {
+      aggression: 0.3,
+      bluffRate: 0.1,
+      semiBluffRate: 0.2,
+      looseFactor: 0.1,
+      betSizing: 0.6
+    },
+    rules: {
+      usePreflopRangeFilter: false,
+      useThreeBbResponse: false,
+      useOutsGate: false,
+      useMediumDrawMix: false,
+      minPostflopRaisePotRatio: 0
+    }
+  },
+  jax: {
+    id: "jax",
+    label: "Jax",
+    config: jaxConfig,
+    style: {
+      aggression: 0.78,
+      bluffRate: 0.08,
+      semiBluffRate: 0.28,
+      looseFactor: 0.08,
+      betSizing: 0.6
+    },
+    rules: {
+      usePreflopRangeFilter: true,
+      useThreeBbResponse: true,
+      useOutsGate: true,
+      useMediumDrawMix: true,
+      minPostflopRaisePotRatio: 0.5
+    }
+  }
+};
+var normalizeProfileId = (value) => value === "jax" ? "jax" : "simple";
+var getAIProfile = (profileId) => {
+  const profile = AI_PROFILES[profileId];
+  return {
+    ...profile,
+    config: { ...profile.config },
+    style: { ...profile.style },
+    rules: { ...profile.rules }
+  };
+};
+
 // src/app/ai/evaluation/handEvaluator.ts
 var HandEvaluator = class {
   // 评估手牌强度
@@ -709,6 +774,7 @@ HandEvaluator.HAND_RANKS = {
 };
 
 // src/app/ai/evaluation/equityCalculator.ts
+import pokersolver from "pokersolver";
 var EquityCalculator = class {
   constructor(simulations = 600) {
     this.suits = ["hearts", "spades", "clubs", "diamonds"];
@@ -748,26 +814,19 @@ var EquityCalculator = class {
         ...communityCards,
         ...this.drawRandomCards(deck, remainingBoardCount)
       ];
-      const playerHand = this.handEvaluator.evaluateHand(
-        holeCards,
-        fullBoard
-      );
+      const playerHand = this.solveWithPokerSolver(holeCards, fullBoard);
       let playerBeaten = false;
       let tie = false;
       for (const opp of opponentHands) {
-        const oppHand = this.handEvaluator.evaluateHand(
-          opp,
-          fullBoard
-        );
-        const result = this.handEvaluator.compareHands(
-          playerHand,
-          oppHand
-        );
-        if (result < 0) {
+        const oppHand = this.solveWithPokerSolver(opp, fullBoard);
+        const winners = SolverHand.winners([playerHand, oppHand]);
+        const playerWins = winners.includes(playerHand);
+        const opponentWins = winners.includes(oppHand);
+        if (!playerWins && opponentWins) {
           playerBeaten = true;
           break;
         }
-        if (result === 0) {
+        if (playerWins && opponentWins) {
           tie = true;
         }
       }
@@ -824,12 +883,21 @@ var EquityCalculator = class {
       (c) => c.suit === target.suit && c.rank === target.rank
     );
   }
+  solveWithPokerSolver(holeCards, communityCards) {
+    const solverCards = [...holeCards, ...communityCards].map((card) => {
+      const suit = card.suit.charAt(0);
+      const rank = card.rank === "10" ? "T" : card.rank;
+      return `${rank}${suit}`;
+    });
+    return SolverHand.solve(solverCards);
+  }
   // 可选保留：标准 pot odds
   calculatePotOdds(pot, callAmount) {
     if (callAmount === 0) return 0;
     return callAmount / (pot + callAmount);
   }
 };
+var { Hand: SolverHand } = pokersolver;
 
 // src/app/ai/strategy/abstractions.ts
 function buildAbstractState(player, gameState, callAmount, equityCalculator) {
@@ -919,11 +987,231 @@ function getHandCategory(equity, hasDraw) {
   return "air";
 }
 
+// src/app/ai/strategy/outsAnalyzer.ts
+var KNOWN_OUTS_BUCKETS = /* @__PURE__ */ new Set([4, 6, 8, 9, 11, 12, 15]);
+var OutsAnalyzer = class {
+  analyze(input) {
+    const potOdds = clamp(input.potOdds, 0, 1);
+    const equity = clamp(input.equity, 0, 1);
+    if (input.stage !== "flop" && input.stage !== "turn") {
+      const fallbackRate = equity;
+      return {
+        outs: 0,
+        hitRate: fallbackRate,
+        correctedHitRate: fallbackRate,
+        potOdds,
+        meetsThreshold: fallbackRate > potOdds,
+        isComplex: false
+      };
+    }
+    const cards = [...input.holeCards, ...input.communityCards];
+    if (cards.length < 5) {
+      return {
+        outs: 0,
+        hitRate: 0,
+        correctedHitRate: 0,
+        potOdds,
+        meetsThreshold: false,
+        isComplex: false
+      };
+    }
+    const drawFeatures = this.detectDrawFeatures(input.holeCards, input.communityCards);
+    const outs = this.estimateOuts(drawFeatures);
+    const unseenCards = Math.max(1, 52 - input.holeCards.length - input.communityCards.length);
+    const hitRate = this.calculateHitRate(outs, unseenCards, input.stage);
+    const isComplex = this.isComplexBoard(drawFeatures, input.activePlayers, outs);
+    const correctedHitRate = isComplex ? clamp(hitRate + clamp(equity - hitRate, -0.12, 0.12), 0, 1) : hitRate;
+    return {
+      outs,
+      hitRate,
+      correctedHitRate,
+      potOdds,
+      meetsThreshold: correctedHitRate > potOdds,
+      isComplex
+    };
+  }
+  detectDrawFeatures(holeCards, communityCards) {
+    const allCards = [...holeCards, ...communityCards];
+    const suitCounts = countValues(allCards.map((card) => card.suit));
+    const rankCounts = countValues(allCards.map((card) => rankToNumber2(card.rank)));
+    const boardRankCounts = countValues(communityCards.map((card) => rankToNumber2(card.rank)));
+    const boardRanks = communityCards.map((card) => rankToNumber2(card.rank));
+    const holeRanks = holeCards.map((card) => rankToNumber2(card.rank));
+    const rankSet = buildRankSet(allCards);
+    const maxSuitCount = Math.max(0, ...Object.values(suitCounts));
+    const hasFlushDraw = maxSuitCount === 4;
+    const { hasOpenEnded, hasGutshot, hasMadeStraight } = detectStraightFeatures(rankSet);
+    const boardMaxRank = boardRanks.length > 0 ? Math.max(...boardRanks) : 0;
+    const hasTwoOvercards = holeRanks.length === 2 && holeRanks[0] !== holeRanks[1] && holeRanks.every((rank) => rank > boardMaxRank) && holeRanks.every((rank) => !boardRanks.includes(rank));
+    const holeImprovesPair = holeRanks.some((rank) => (rankCounts[rank] || 0) >= 2);
+    const pairCount = Object.values(rankCounts).filter((count) => count >= 2).length;
+    const hasTripsOrBetter = Object.values(rankCounts).some((count) => count >= 3);
+    const hasTwoPairOrTrips = pairCount >= 2 || hasTripsOrBetter;
+    const boardPairedOrTrips = Object.values(boardRankCounts).some((count) => count >= 2);
+    const drawKinds = [hasFlushDraw, hasOpenEnded, hasGutshot, hasTwoOvercards].filter(Boolean).length;
+    return {
+      hasFlushDraw,
+      hasOpenEnded: hasMadeStraight ? false : hasOpenEnded,
+      hasGutshot: hasMadeStraight ? false : hasGutshot,
+      hasTwoOvercards,
+      holeImprovesPair,
+      hasTwoPairOrTrips,
+      boardPairedOrTrips,
+      drawKinds
+    };
+  }
+  estimateOuts(features) {
+    if (features.hasFlushDraw && features.hasOpenEnded) {
+      return 15;
+    }
+    if (features.hasFlushDraw && features.hasGutshot) {
+      return 12;
+    }
+    if (features.hasFlushDraw && features.holeImprovesPair) {
+      return 11;
+    }
+    if (features.hasFlushDraw) {
+      return 9;
+    }
+    if (features.hasOpenEnded) {
+      return 8;
+    }
+    if (features.hasTwoOvercards) {
+      return 6;
+    }
+    if (features.hasGutshot || features.hasTwoPairOrTrips) {
+      return 4;
+    }
+    return 0;
+  }
+  isComplexBoard(features, activePlayers, outs) {
+    if (activePlayers >= 3) {
+      return true;
+    }
+    if (features.boardPairedOrTrips) {
+      return true;
+    }
+    if (features.drawKinds >= 2 && !KNOWN_OUTS_BUCKETS.has(outs)) {
+      return true;
+    }
+    return false;
+  }
+  calculateHitRate(outs, unseen, stage) {
+    const safeOuts = Math.max(0, Math.min(outs, unseen));
+    if (safeOuts <= 0) {
+      return 0;
+    }
+    if (stage === "turn") {
+      return clamp(safeOuts / unseen, 0, 1);
+    }
+    if (unseen <= 1) {
+      return clamp(safeOuts / unseen, 0, 1);
+    }
+    const missAll = combination(unseen - safeOuts, 2) / combination(unseen, 2);
+    return clamp(1 - missAll, 0, 1);
+  }
+};
+var countValues = (values) => {
+  const result = {};
+  for (const value of values) {
+    result[value] = (result[value] || 0) + 1;
+  }
+  return result;
+};
+var rankToNumber2 = (rank) => {
+  const mapping = {
+    "2": 2,
+    "3": 3,
+    "4": 4,
+    "5": 5,
+    "6": 6,
+    "7": 7,
+    "8": 8,
+    "9": 9,
+    "10": 10,
+    J: 11,
+    Q: 12,
+    K: 13,
+    A: 14
+  };
+  return mapping[rank] || 0;
+};
+var buildRankSet = (cards) => {
+  const set = /* @__PURE__ */ new Set();
+  for (const card of cards) {
+    const rank = rankToNumber2(card.rank);
+    if (rank <= 0) {
+      continue;
+    }
+    set.add(rank);
+    if (rank === 14) {
+      set.add(1);
+    }
+  }
+  return set;
+};
+var detectStraightFeatures = (rankSet) => {
+  let hasOpenEnded = false;
+  let hasGutshot = false;
+  let hasMadeStraight = false;
+  for (let start = 1; start <= 10; start += 1) {
+    const sequence = [start, start + 1, start + 2, start + 3, start + 4];
+    const hits = sequence.filter((rank) => rankSet.has(rank)).length;
+    if (hits === 5) {
+      hasMadeStraight = true;
+      continue;
+    }
+    if (hits !== 4) {
+      continue;
+    }
+    const missing = sequence.find((rank) => !rankSet.has(rank));
+    if (missing === void 0) {
+      continue;
+    }
+    if (missing === start || missing === start + 4) {
+      hasOpenEnded = true;
+    } else {
+      hasGutshot = true;
+    }
+  }
+  return { hasOpenEnded, hasGutshot, hasMadeStraight };
+};
+var combination = (n, k) => {
+  if (k < 0 || n < k) {
+    return 0;
+  }
+  if (k === 0 || n === k) {
+    return 1;
+  }
+  if (k === 1) {
+    return n;
+  }
+  return n * (n - 1) / 2;
+};
+var clamp = (value, min, max) => {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
+  if (value < min) {
+    return min;
+  }
+  if (value > max) {
+    return max;
+  }
+  return value;
+};
+
 // src/app/ai/engine/strategyEngine.ts
 var StrategyEngine = class {
-  constructor(style) {
+  constructor(style, profile = getAIProfile("simple")) {
     this.equityCalculator = new EquityCalculator(600);
     this.style = style;
+    this.profile = profile;
+    this.outsAnalyzer = new OutsAnalyzer();
+  }
+  setProfile(profile) {
+    this.profile = profile;
+    this.style = profile.style;
   }
   generateDecision(player, gameState) {
     const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
@@ -940,6 +1228,8 @@ var StrategyEngine = class {
       abstractState.hasFlushDraw || abstractState.hasStraightDraw
     );
     const distribution = this.computeStrategyDistribution(
+      player,
+      gameState,
       abstractState,
       validActions,
       handCategory,
@@ -972,7 +1262,33 @@ var StrategyEngine = class {
     }
     return actions;
   }
-  computeStrategyDistribution(state, validActions, category, callAmount, bigBlind) {
+  computeStrategyDistribution(player, gameState, state, validActions, category, callAmount, bigBlind) {
+    let dist = this.buildBaseDistribution(state, category, callAmount);
+    if (this.profile.rules.usePreflopRangeFilter) {
+      dist = this.applyPreflopRangeFilter(player, gameState, state, dist, callAmount);
+    } else if (callAmount > 0 && state.stage === "preflop" && bigBlind > 0) {
+      dist = this.applyGenericThreeBbShift(state, category, dist, callAmount, bigBlind);
+    }
+    if (this.profile.rules.useThreeBbResponse) {
+      dist = this.applyThreeBbResponse(player, gameState, state, dist, callAmount, bigBlind);
+    }
+    if (this.profile.rules.useMediumDrawMix) {
+      dist = this.applyMediumDrawMix(state, category, dist, callAmount);
+    }
+    if (this.profile.rules.useOutsGate) {
+      dist = this.applyOutsGate(player, gameState, state, category, dist, callAmount);
+    }
+    if (callAmount === 0) {
+      const checkProbability = (dist["call"] || 0) + (dist["fold"] || 0);
+      if (checkProbability > 0) {
+        dist["check"] = (dist["check"] || 0) + checkProbability;
+      }
+      delete dist["call"];
+      delete dist["fold"];
+    }
+    return this.normalize(dist, validActions);
+  }
+  buildBaseDistribution(state, category, callAmount) {
     const { equity, potOdds } = state;
     const dist = {};
     const isPlusEV = equity > potOdds;
@@ -992,69 +1308,250 @@ var StrategyEngine = class {
         dist["raise"] = raise;
         dist["call"] = Math.max(0, (dist["call"] || 0) - raise);
       }
+      return dist;
+    }
+    switch (category) {
+      case "nuts":
+        dist["raise"] = 0.95;
+        dist["call"] = 0.05;
+        break;
+      case "strongMade":
+        dist["raise"] = Math.max(0.55, this.style.aggression);
+        dist["call"] = 1 - dist["raise"];
+        break;
+      case "mediumMade":
+        dist["call"] = 0.55;
+        dist["raise"] = Math.min(0.35, this.style.semiBluffRate + 0.1);
+        dist["fold"] = Math.max(0, 1 - dist["call"] - dist["raise"]);
+        break;
+      case "draw":
+        dist["raise"] = Math.min(0.4, this.style.semiBluffRate + 0.15);
+        dist["call"] = 0.45;
+        dist["fold"] = Math.max(0, 1 - dist["raise"] - dist["call"]);
+        break;
+      case "weak":
+        dist["call"] = Math.max(this.style.looseFactor, 0.2);
+        dist["fold"] = 1 - dist["call"];
+        break;
+      case "air":
+        dist["raise"] = Math.min(0.35, Math.max(this.style.bluffRate, 0.15));
+        dist["fold"] = 1 - dist["raise"];
+        break;
+      default:
+        if (callAmount === 0) {
+          dist["check"] = 1;
+        } else {
+          dist["fold"] = 1;
+        }
+        break;
+    }
+    return dist;
+  }
+  applyGenericThreeBbShift(state, category, dist, callAmount, bigBlind) {
+    const openSize = callAmount / bigBlind;
+    if (openSize > 3.5) {
+      return dist;
+    }
+    const fold = dist["fold"] || 0;
+    if (fold <= 0) {
+      return dist;
+    }
+    const next = { ...dist };
+    const shift = Math.min(0.2, fold * 0.6);
+    if (category === "nuts" || category === "strongMade") {
+      next["raise"] = (next["raise"] || 0) + shift * 0.5;
+      next["call"] = (next["call"] || 0) + shift * 0.5;
+    } else if (category === "mediumMade" || category === "draw") {
+      next["call"] = (next["call"] || 0) + shift * 0.8;
+      next["raise"] = (next["raise"] || 0) + shift * 0.2;
+    } else if (category === "weak") {
+      next["call"] = (next["call"] || 0) + shift;
     } else {
-      switch (category) {
-        case "nuts":
-          dist["raise"] = 0.95;
-          dist["call"] = 0.05;
-          break;
-        case "strongMade":
-          dist["raise"] = Math.max(0.55, this.style.aggression);
-          dist["call"] = 1 - dist["raise"];
-          break;
-        case "mediumMade":
-          dist["call"] = 0.55;
-          dist["raise"] = Math.min(0.35, this.style.semiBluffRate + 0.1);
-          dist["fold"] = Math.max(0, 1 - dist["call"] - dist["raise"]);
-          break;
-        case "draw":
-          dist["raise"] = Math.min(0.4, this.style.semiBluffRate + 0.15);
-          dist["call"] = 0.45;
-          dist["fold"] = Math.max(0, 1 - dist["raise"] - dist["call"]);
-          break;
-        case "weak":
-          dist["call"] = Math.max(this.style.looseFactor, 0.2);
-          dist["fold"] = 1 - dist["call"];
-          break;
-        case "air":
-          dist["raise"] = Math.min(0.35, Math.max(this.style.bluffRate, 0.15));
-          dist["fold"] = 1 - dist["raise"];
-          break;
-      }
+      next["call"] = (next["call"] || 0) + shift * 0.4;
+      next["raise"] = (next["raise"] || 0) + shift * 0.1;
+    }
+    next["fold"] = Math.max(0, fold - shift);
+    return next;
+  }
+  applyPreflopRangeFilter(player, gameState, state, dist, callAmount) {
+    if (state.stage !== "preflop" || player.cards.length < 2) {
+      return dist;
+    }
+    const handGroup = this.classifyPreflopGroup(player.cards);
+    const position = this.classifyTablePosition(player, gameState);
+    const isLate = position === "late";
+    if (handGroup === "trash") {
+      return callAmount > 0 ? { fold: 1 } : { check: 1 };
+    }
+    if (handGroup === "speculative" && !isLate && callAmount > 0) {
+      return { fold: 1 };
     }
     if (callAmount === 0) {
-      const checkProbability = (dist["call"] || 0) + (dist["fold"] || 0);
-      if (checkProbability > 0) {
-        dist["check"] = (dist["check"] || 0) + checkProbability;
+      if (handGroup === "speculative") {
+        return isLate ? { raise: 0.7, check: 0.3 } : { check: 1 };
       }
-      delete dist["call"];
-      delete dist["fold"];
-    }
-    if (callAmount > 0 && state.stage === "preflop" && bigBlind > 0) {
-      const openSize = callAmount / bigBlind;
-      if (openSize <= 3.5) {
-        const fold = dist["fold"] || 0;
-        if (fold > 0) {
-          const shift = Math.min(0.2, fold * 0.6);
-          if (category === "nuts" || category === "strongMade") {
-            dist["raise"] = (dist["raise"] || 0) + shift * 0.5;
-            dist["call"] = (dist["call"] || 0) + shift * 0.5;
-          } else if (category === "mediumMade" || category === "draw") {
-            dist["call"] = (dist["call"] || 0) + shift * 0.8;
-            dist["raise"] = (dist["raise"] || 0) + shift * 0.2;
-          } else if (category === "weak") {
-            dist["call"] = (dist["call"] || 0) + shift;
-          } else {
-            dist["call"] = (dist["call"] || 0) + shift * 0.4;
-            dist["raise"] = (dist["raise"] || 0) + shift * 0.1;
-          }
-          dist["fold"] = Math.max(0, fold - shift);
-        }
+      if (handGroup === "medium") {
+        return { raise: 0.85, check: 0.15 };
       }
+      return { raise: 0.95, check: 0.05 };
     }
-    return this.normalize(dist, validActions);
+    if (handGroup === "medium") {
+      return {
+        fold: Math.min(0.25, dist["fold"] || 0.1),
+        call: Math.max(0.65, dist["call"] || 0.65),
+        raise: Math.min(0.15, dist["raise"] || 0.15)
+      };
+    }
+    if (handGroup === "speculative") {
+      if (isLate && state.spr >= 8) {
+        return { call: 0.85, fold: 0.15 };
+      }
+      return { fold: 1 };
+    }
+    return dist;
+  }
+  applyThreeBbResponse(player, gameState, state, dist, callAmount, bigBlind) {
+    if (state.stage !== "preflop" || callAmount <= 0 || bigBlind <= 0 || player.cards.length < 2) {
+      return dist;
+    }
+    const openSize = callAmount / bigBlind;
+    if (openSize < 2.5 || openSize > 3.5) {
+      return dist;
+    }
+    const handGroup = this.classifyPreflopGroup(player.cards);
+    const position = this.classifyTablePosition(player, gameState);
+    const isLate = position === "late";
+    if (handGroup === "medium") {
+      return { call: 0.75, raise: 0.15, fold: 0.1 };
+    }
+    if (handGroup === "premium") {
+      return { raise: 0.65, call: 0.35 };
+    }
+    if (handGroup === "speculative") {
+      if (isLate && state.spr >= 8) {
+        return { call: 0.8, fold: 0.2 };
+      }
+      return { fold: 1 };
+    }
+    return { fold: 1 };
+  }
+  applyOutsGate(player, gameState, state, category, dist, callAmount) {
+    if (callAmount <= 0) {
+      return dist;
+    }
+    if (state.stage !== "flop" && state.stage !== "turn") {
+      return dist;
+    }
+    if (category !== "mediumMade" && category !== "draw") {
+      return dist;
+    }
+    const outs = this.outsAnalyzer.analyze({
+      holeCards: player.cards,
+      communityCards: gameState.communityCards,
+      stage: state.stage,
+      activePlayers: gameState.activePlayers,
+      potOdds: state.potOdds,
+      equity: state.equity
+    });
+    if (outs.meetsThreshold) {
+      return dist;
+    }
+    const next = { ...dist };
+    next["fold"] = Math.max(0.75, next["fold"] || 0);
+    const remain = Math.max(0, 1 - next["fold"]);
+    const continueWeight = (next["call"] || 0) + (next["raise"] || 0);
+    if (continueWeight > 0) {
+      const scale = remain / continueWeight;
+      next["call"] = (next["call"] || 0) * scale;
+      next["raise"] = (next["raise"] || 0) * scale;
+    } else {
+      next["call"] = remain;
+    }
+    return next;
+  }
+  applyMediumDrawMix(state, category, dist, callAmount) {
+    if (state.stage === "preflop") {
+      return dist;
+    }
+    if (category !== "mediumMade" && category !== "draw") {
+      return dist;
+    }
+    if (callAmount === 0) {
+      return { check: 0.5, raise: 0.5 };
+    }
+    return { call: 0.5, raise: 0.5, fold: 0 };
+  }
+  classifyPreflopGroup(cards) {
+    if (cards.length < 2) {
+      return "trash";
+    }
+    const first = rankToValue(cards[0].rank);
+    const second = rankToValue(cards[1].rank);
+    const high = Math.max(first, second);
+    const low = Math.min(first, second);
+    const suited = cards[0].suit === cards[1].suit;
+    const isPair = first === second;
+    if (isPair) {
+      if (high >= 12) return "premium";
+      if (high >= 7) return "medium";
+      return "speculative";
+    }
+    if (high === 14 && low === 13) {
+      return "premium";
+    }
+    if (high === 14 && low === 12) {
+      return "medium";
+    }
+    if (high === 14 && low === 11 && suited) {
+      return "medium";
+    }
+    if (high === 14 && suited && low >= 2 && low <= 10) {
+      return "speculative";
+    }
+    if (suited && Math.abs(high - low) === 1) {
+      return "speculative";
+    }
+    return "trash";
+  }
+  classifyTablePosition(player, gameState) {
+    const label = player.position.toUpperCase();
+    if (label.includes("BTN") || label.includes("CO")) {
+      return "late";
+    }
+    if (label.includes("HJ") || label.includes("MP")) {
+      return "middle";
+    }
+    if (label.includes("UTG") || label.includes("SB") || label.includes("BB")) {
+      return "early";
+    }
+    const seatCount = gameState.players.length;
+    if (seatCount <= 1) {
+      return "early";
+    }
+    const playerIndex = gameState.players.findIndex((item) => item.id === player.id);
+    const dealerIndex = gameState.players.findIndex((item) => item.id === gameState.dealerId);
+    if (playerIndex < 0 || dealerIndex < 0) {
+      return "early";
+    }
+    const offset = (playerIndex - dealerIndex + seatCount) % seatCount;
+    if (seatCount <= 3) {
+      return offset === 0 ? "late" : "early";
+    }
+    if (seatCount === 4) {
+      return offset === 0 || offset === seatCount - 1 ? "late" : "early";
+    }
+    if (offset === 0 || offset === seatCount - 1) {
+      return "late";
+    }
+    if (offset === 1 || offset === seatCount - 2) {
+      return "middle";
+    }
+    return "early";
   }
   normalize(dist, validActions) {
+    if (validActions.length === 0) {
+      return {};
+    }
     let total = 0;
     for (const action of validActions) {
       total += dist[action] || 0;
@@ -1072,11 +1569,33 @@ var StrategyEngine = class {
     return normalized;
   }
 };
+var rankToValue = (rank) => {
+  const mapping = {
+    "2": 2,
+    "3": 3,
+    "4": 4,
+    "5": 5,
+    "6": 6,
+    "7": 7,
+    "8": 8,
+    "9": 9,
+    "10": 10,
+    J: 11,
+    Q: 12,
+    K: 13,
+    A: 14
+  };
+  return mapping[rank] || 0;
+};
 
 // src/app/ai/engine/actionSampler.ts
 var ActionSampler = class {
-  constructor(config) {
+  constructor(config, profile = getAIProfile("simple")) {
     this.config = config;
+    this.profile = profile;
+  }
+  setProfile(profile) {
+    this.profile = profile;
   }
   makeDecision(context) {
     const fallback = context.callAmount > 0 ? "call" : "check";
@@ -1140,7 +1659,8 @@ var ActionSampler = class {
         baseAmount = context.pot * 0.5;
         break;
     }
-    const rawAmount = Math.max(context.minRaiseSize, Math.floor(baseAmount));
+    const minPotBasedAmount = context.gameStage === "preflop" ? 0 : Math.floor(context.pot * this.profile.rules.minPostflopRaisePotRatio);
+    const rawAmount = Math.max(context.minRaiseSize, Math.floor(baseAmount), minPotBasedAmount);
     return Math.min(rawAmount, context.maxRaise);
   }
   getPreflopThreeBbRaise(context) {
@@ -1344,13 +1864,20 @@ var MonteCarloSimulator = class {
 
 // src/app/ai/engine/AIManager.ts
 var AIManager = class {
-  constructor(config = defaultConfig) {
-    this.config = config;
-    this.styleProfile = this.buildStyleProfile(config);
-    this.strategyEngine = new StrategyEngine(this.styleProfile);
-    this.actionSampler = new ActionSampler(config);
+  constructor(config = defaultConfig, profile) {
+    const baseProfile = profile ? { ...profile } : getAIProfile("simple");
+    this.config = { ...config };
+    this.styleProfile = profile ? { ...baseProfile.style } : this.buildStyleProfile(config);
+    this.profile = {
+      ...baseProfile,
+      config: { ...this.config },
+      style: { ...this.styleProfile },
+      rules: { ...baseProfile.rules }
+    };
+    this.strategyEngine = new StrategyEngine(this.styleProfile, this.profile);
+    this.actionSampler = new ActionSampler(this.config, this.profile);
     this.handEvaluator = new HandEvaluator();
-    this.equityCalculator = new EquityCalculator(config.monteCarloSamples);
+    this.equityCalculator = new EquityCalculator(this.config.monteCarloSamples);
     this.boardAnalyzer = new BoardAnalyzer();
     this.monteCarloSimulator = new MonteCarloSimulator();
   }
@@ -1367,6 +1894,9 @@ var AIManager = class {
       callAmount,
       minRaiseSize,
       maxRaise,
+      currentBet: gameState.currentBet,
+      bigBlind: gameState.minBet,
+      gameStage: gameState.gameStage,
       pot: gameState.pot,
       handCategory: strategyResult.handCategory,
       boardTexture: strategyResult.boardTexture,
@@ -1407,76 +1937,48 @@ var AIManager = class {
     const boardPotential = safeRatio(boardAnalysis?.potential);
     switch (action) {
       case "call":
-        return `\uFFFD\uFFFD\uFFFD\uFFFD\u01FF\uFFFD\uFFFD\u053C ${(handStrength * 100).toFixed(0)}%\uFFFD\uFFFD\u02A4\uFFFD\uFFFD\u053C ${(winRate * 100).toFixed(0)}%\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u05E2\uFFFD\uFFFD`;
+        return `\u624B\u724C\u5F3A\u5EA6\u7EA6 ${(handStrength * 100).toFixed(0)}%\uFF0C\u80DC\u7387\u7EA6 ${(winRate * 100).toFixed(0)}%\uFF0C\u56E0\u6B64\u9009\u62E9\u8DDF\u6CE8\u3002`;
       case "check":
-        return "\uFFFD\uFFFD\u01F0\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u05E2\uFFFD\uFFFD\u0461\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u053F\uFFFD\uFFFD\u01B5\u05F3\u0621\uFFFD";
+        return "\u5F53\u524D\u65E0\u9700\u6295\u5165\u7B79\u7801\uFF0C\u9009\u62E9\u8FC7\u724C\u4EE5\u63A7\u5236\u5E95\u6C60\u3002";
       case "raise":
-        return `\uFFFD\uFFFD\uFFFD\uFFFD\u01F1\uFFFD\uFFFD\u053C ${(boardPotential * 100).toFixed(0)}%\uFFFD\uFFFD\uFFFD\u07F1\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u05B5\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u05E2\uFFFD\uFFFD`;
+        return `\u724C\u9762\u6F5C\u529B\u7EA6 ${(boardPotential * 100).toFixed(0)}%\uFF0C\u9884\u8BA1\u53EF\u901A\u8FC7\u52A0\u6CE8\u83B7\u5F97\u66F4\u9AD8\u6536\u76CA\u3002`;
       case "fold":
-        return "\uFFFD\uFFFD\uFFFD\uFFFD\u01FF\uFFFD\uFFFD\uFFFD\uFFFD\u02A4\uFFFD\uFFFD\u01AB\uFFFD\u0363\uFFFD\u0461\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u01A1\uFFFD";
+        return "\u5F53\u524D\u724C\u529B\u4E0E\u8D54\u7387\u4E0D\u652F\u6301\u7EE7\u7EED\u6295\u5165\uFF0C\u9009\u62E9\u5F03\u724C\u3002";
       default:
-        return `\uFFFD\uFFFD\uFFFD\u0775\uFFFD\u01F0\uFFFD\uFFFD\uFFFD\uFFFD\u0461\uFFFD\uFFFD ${action}\uFFFD\uFFFD`;
+        return `\u6839\u636E\u5F53\u524D\u5C40\u52BF\u9009\u62E9 ${action}\u3002`;
     }
   }
   getConfig() {
     return { ...this.config };
   }
   setConfig(config) {
-    this.config = config;
+    this.config = { ...config };
     this.styleProfile = this.buildStyleProfile(config);
-    this.strategyEngine = new StrategyEngine(this.styleProfile);
-    this.actionSampler = new ActionSampler(config);
+    this.profile = {
+      ...this.profile,
+      config: { ...this.config },
+      style: { ...this.styleProfile }
+    };
+    this.strategyEngine = new StrategyEngine(this.styleProfile, this.profile);
+    this.actionSampler = new ActionSampler(this.config, this.profile);
     this.equityCalculator = new EquityCalculator(config.monteCarloSamples);
   }
   getDifficulty() {
-    if (this.config.aggression < 0.4 && this.config.bluffRate < 0.2) {
-      return "easy";
-    } else if (this.config.aggression < 0.7 && this.config.bluffRate < 0.4) {
-      return "medium";
-    } else {
-      return "hard";
-    }
+    return this.profile.id === "jax" ? "hard" : "easy";
   }
   setDifficulty(difficulty) {
-    let newConfig;
     switch (difficulty) {
       case "easy":
-        newConfig = {
-          ...defaultConfig,
-          aggression: 0.3,
-          bluffRate: 0.1,
-          tightness: 0.2,
-          callThreshold: 0.1,
-          raiseThreshold: 0.8,
-          foldThreshold: 0.05
-        };
+        this.setProfile(getAIProfile("simple"));
         break;
       case "medium":
-        newConfig = {
-          ...defaultConfig,
-          aggression: 0.5,
-          bluffRate: 0.2,
-          tightness: 0.5,
-          callThreshold: 0.3,
-          raiseThreshold: 0.6,
-          foldThreshold: 0.2
-        };
-        break;
       case "hard":
-        newConfig = {
-          ...defaultConfig,
-          aggression: 0.7,
-          bluffRate: 0.3,
-          tightness: 0.7,
-          callThreshold: 0.5,
-          raiseThreshold: 0.4,
-          foldThreshold: 0.3
-        };
+        this.setProfile(getAIProfile("jax"));
         break;
       default:
-        newConfig = defaultConfig;
+        this.setProfile(getAIProfile("simple"));
+        break;
     }
-    this.setConfig(newConfig);
   }
   buildStyleProfile(config) {
     return {
@@ -1488,8 +1990,28 @@ var AIManager = class {
     };
   }
   setStyleProfile(style) {
-    this.styleProfile = style;
-    this.strategyEngine = new StrategyEngine(this.styleProfile);
+    this.styleProfile = { ...style };
+    this.profile = {
+      ...this.profile,
+      style: { ...this.styleProfile }
+    };
+    this.strategyEngine = new StrategyEngine(this.styleProfile, this.profile);
+  }
+  setProfile(profile) {
+    this.profile = {
+      ...profile,
+      config: { ...profile.config },
+      style: { ...profile.style },
+      rules: { ...profile.rules }
+    };
+    this.config = { ...this.profile.config };
+    this.styleProfile = { ...this.profile.style };
+    this.strategyEngine = new StrategyEngine(this.styleProfile, this.profile);
+    this.actionSampler = new ActionSampler(this.config, this.profile);
+    this.equityCalculator = new EquityCalculator(this.config.monteCarloSamples);
+  }
+  getProfileId() {
+    return this.profile.id;
   }
 };
 
@@ -1676,13 +2198,30 @@ var OpponentModel = class {
 };
 
 // src/app/ai/engine/AIDecisionService.ts
-var AIDecisionService = class {
+var AIDecisionService = class _AIDecisionService {
   constructor(config = defaultConfig, humanPlayerId = 0) {
     this.mapper = new AIStateMapper();
     this.opponentModel = new OpponentModel();
+    this.profileId = "simple";
     this.manager = new AIManager(config);
     this.humanPlayerId = humanPlayerId;
     this.baseStyle = this.buildStyleProfile(config);
+  }
+  static fromProfile(profileId, humanPlayerId = 0) {
+    const profile = getAIProfile(profileId);
+    const service = new _AIDecisionService(profile.config, humanPlayerId);
+    service.setProfile(profile.id);
+    return service;
+  }
+  setProfile(profileId) {
+    const normalized = normalizeProfileId(profileId);
+    const profile = getAIProfile(normalized);
+    this.profileId = normalized;
+    this.manager.setProfile(profile);
+    this.baseStyle = { ...profile.style };
+  }
+  getProfileId() {
+    return this.profileId;
   }
   decideAction(snapshot, playerId, validActions) {
     const adaptiveStyle = this.opponentModel.getAdaptiveStyle(
@@ -1775,8 +2314,38 @@ var AIDecisionService = class {
 };
 
 // server/index.ts
-import pokersolver from "pokersolver";
-var { Hand } = pokersolver;
+import pokersolver2 from "pokersolver";
+
+// src/app/utils/showdownUtils.ts
+var uniqueNumbers = (values) => Array.from(new Set(values));
+var getContestedPots = (pots) => {
+  return pots.filter((pot) => (pot.eligiblePlayerIds?.length || 0) > 1);
+};
+var getShowdownDisplayWinnerIds = (pots = [], payouts = []) => {
+  const contestedPots = getContestedPots(pots);
+  const sourcePots = contestedPots.length > 0 ? contestedPots : pots;
+  const winnerIds = uniqueNumbers(sourcePots.flatMap((pot) => pot.winnerIds || []));
+  if (winnerIds.length > 0) {
+    return winnerIds;
+  }
+  return uniqueNumbers(
+    payouts.filter((payout) => payout.amount > 0).map((payout) => payout.playerId)
+  );
+};
+var getPrimaryShowdownWinnerId = (pots = [], payouts = []) => {
+  const winnerIds = getShowdownDisplayWinnerIds(pots, payouts);
+  return winnerIds.length === 1 ? winnerIds[0] : null;
+};
+var getWinnerIdSetForHandResults = (pots = [], fallbackWinnerIds = []) => {
+  const contestedWinnerIds = uniqueNumbers(
+    getContestedPots(pots).flatMap((pot) => pot.winnerIds || [])
+  );
+  const winnerIds = contestedWinnerIds.length > 0 ? contestedWinnerIds : uniqueNumbers(fallbackWinnerIds);
+  return new Set(winnerIds);
+};
+
+// server/index.ts
+var { Hand } = pokersolver2;
 var __filename = fileURLToPath(import.meta.url);
 var __dirname = path.dirname(__filename);
 var app = express();
@@ -1787,6 +2356,7 @@ var connections = /* @__PURE__ */ new Map();
 var nextConnectionId = 1;
 var DEFAULT_SEAT_COUNT = 3;
 var DEFAULT_BOT_COUNT = 1;
+var DEFAULT_BOT_PROFILE = "simple";
 var MAX_SEAT_COUNT = 6;
 var distDir = path.resolve(__dirname, "../dist");
 app.use(express.static(distDir));
@@ -1861,6 +2431,7 @@ var buildRoomState = (room) => {
     hostId: room.hostId,
     seatCount: room.seatCount,
     botCount: room.botCount,
+    botProfile: room.botProfile,
     players
   };
 };
@@ -1955,6 +2526,8 @@ var resolveShowdownIfNeeded = (room, snapshot) => {
     potResults.push({ ...pot, winnerIds });
     splitPot(pot.amount, winnerIds, snapshot, payouts);
   }
+  const fallbackWinnerIds = Array.from(payouts.entries()).filter(([, amount]) => amount > 0).map(([playerId]) => playerId);
+  const winnerIdSet = getWinnerIdSetForHandResults(potResults, fallbackWinnerIds);
   handResults = activePlayers.map((player) => {
     const solved = solvedHands.get(player.id);
     return {
@@ -1962,7 +2535,7 @@ var resolveShowdownIfNeeded = (room, snapshot) => {
       handName: solved?.name || "Unknown",
       rank: solved?.rank || 0,
       description: solved?.descr || "Hand unavailable",
-      isWinner: (payouts.get(player.id) || 0) > 0
+      isWinner: winnerIdSet.has(player.id)
     };
   });
   const summary = commitShowdown(room, "cards", totalPot, allInPlayerIds, payouts, potResults, handResults);
@@ -1993,7 +2566,7 @@ var buildGameStateForPlayer = (room, viewerId) => {
   const viewer = snapshot.players.find((player) => player.id === viewerId);
   const amountToCall = Math.max(0, (snapshot.currentBet || 0) - (viewer?.chipsInPot || 0));
   const activePlayers = snapshot.players.filter((player) => player.inGame && player.isActive);
-  const showdownWinnerId = snapshot.state === "showdown" ? room.showdownSummary?.payouts.find((payout) => payout.amount > 0)?.playerId ?? (activePlayers.length === 1 ? activePlayers[0].id : null) : null;
+  const showdownWinnerId = snapshot.state === "showdown" ? getPrimaryShowdownWinnerId(room.showdownSummary?.pots || [], room.showdownSummary?.payouts || []) ?? (activePlayers.length === 1 ? activePlayers[0].id : null) : null;
   const showdownReason = snapshot.state !== "showdown" ? null : room.showdownSummary?.reason ?? (showdownWinnerId !== null ? "fold" : "cards");
   const canHumanAct = (() => {
     if (!viewer || snapshot.state === "waiting" || snapshot.state === "showdown") {
@@ -2039,6 +2612,7 @@ var buildGameStateForPlayer = (room, viewerId) => {
     showdownSummary: room.showdownSummary,
     canHumanAct,
     humanValidActions,
+    botProfile: room.botProfile,
     showdownWinnerId,
     showdownReason
   };
@@ -2052,6 +2626,7 @@ var broadcastGameState = (room) => {
       code: room.code,
       seatCount: room.seatCount,
       botCount: room.botCount,
+      botProfile: room.botProfile,
       state
     };
     send(connection.ws, payload);
@@ -2231,7 +2806,7 @@ var handleStartGame = (room) => {
       }
     }
     if (!room.aiDecisionService) {
-      room.aiDecisionService = new AIDecisionService(void 0, -1);
+      room.aiDecisionService = AIDecisionService.fromProfile(room.botProfile, -1);
     }
     room.aiDecisionService.resetLearning();
     const started2 = room.game.startGame();
@@ -2252,7 +2827,7 @@ var handleStartGame = (room) => {
     maxPlayers: room.seatCount,
     startingChips: 1e3
   });
-  room.aiDecisionService = new AIDecisionService(void 0, -1);
+  room.aiDecisionService = AIDecisionService.fromProfile(room.botProfile, -1);
   room.aiDecisionService.resetLearning();
   room.seatIndexByPlayerId.clear();
   room.botPlayerIds = [];
@@ -2399,11 +2974,13 @@ wss.on("connection", (ws) => {
         }
         const seatCount = normalizeSeatCount(payload.seatCount);
         const botCount = normalizeBotCount(seatCount, payload.botCount);
+        const botProfile = normalizeProfileId(payload.botProfile || DEFAULT_BOT_PROFILE);
         const room = {
           code,
           hostId: connection.id,
           seatCount,
           botCount,
+          botProfile,
           connections: /* @__PURE__ */ new Map([[connection.id, connection]]),
           joinOrder: [connection.id],
           game: null,
@@ -2425,7 +3002,8 @@ wss.on("connection", (ws) => {
           playerId: connection.id,
           hostId: room.hostId,
           seatCount: room.seatCount,
-          botCount: room.botCount
+          botCount: room.botCount,
+          botProfile: room.botProfile
         };
         send(ws, joinedPayload);
         broadcastRoom(room, buildRoomState(room));
@@ -2461,7 +3039,8 @@ wss.on("connection", (ws) => {
           playerId: connection.id,
           hostId: room.hostId,
           seatCount: room.seatCount,
-          botCount: room.botCount
+          botCount: room.botCount,
+          botProfile: room.botProfile
         };
         send(ws, joinedPayload);
         broadcastRoom(room, buildRoomState(room));
@@ -2491,8 +3070,10 @@ wss.on("connection", (ws) => {
         if (humanCount > seatCount - botCount) {
           botCount = Math.max(0, seatCount - humanCount);
         }
+        const botProfile = normalizeProfileId(payload.botProfile || room.botProfile);
         room.seatCount = seatCount;
         room.botCount = botCount;
+        room.botProfile = botProfile;
         broadcastRoom(room, buildRoomState(room));
         return;
       }

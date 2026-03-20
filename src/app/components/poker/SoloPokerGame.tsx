@@ -4,10 +4,14 @@ import { Controls } from './Controls';
 import { Card } from './Card';
 import { Card as CardType, HandResult } from './utils';
 import { SimpleGameAdapter } from '@/app/adapters/SimpleGameAdapter';
-import { Hand } from 'pokersolver';
+import { AIProfileId } from '@/app/ai/config/aiProfiles';
+import { getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
+import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
 import { clsx } from 'clsx';
+
+const { Hand } = pokersolver;
 
 type GameStage = 'idle' | 'pre-flop' | 'flop' | 'turn' | 'river' | 'showdown';
 
@@ -67,6 +71,7 @@ interface GameStateData {
     confidence: number;
     reasoning: string;
   } | null;
+  botProfileId: AIProfileId;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
 }
@@ -163,6 +168,7 @@ const initialGameState: GameStateData = {
   canHumanAct: false,
   humanValidActions: [],
   humanSuggestion: null,
+  botProfileId: 'simple',
   showdownWinnerId: null,
   showdownReason: null
 };
@@ -171,6 +177,11 @@ const clampBots = (bots: number, seats: number) => {
   const maxBots = Math.max(1, seats - 1);
   return Math.max(1, Math.min(bots, maxBots));
 };
+
+const normalizeAdapterState = (state: any): GameStateData => ({
+  ...state,
+  stage: state.stage as GameStage
+});
 
 export const SoloPokerGame: React.FC = () => {
   const adapterRef = useRef<SimpleGameAdapter | null>(null);
@@ -181,7 +192,9 @@ export const SoloPokerGame: React.FC = () => {
   const [gameState, setGameState] = useState<GameStateData>(initialGameState);
   const [seatCount, setSeatCount] = useState(3);
   const [botCount, setBotCount] = useState(2);
+  const [botProfileId, setBotProfileId] = useState<AIProfileId>('simple');
   const [winnerIds, setWinnerIds] = useState<number[]>([]);
+  const [isSplitPot, setIsSplitPot] = useState(false);
   const [handResults, setHandResults] = useState<HandResult[]>([]);
   const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
 
@@ -190,32 +203,37 @@ export const SoloPokerGame: React.FC = () => {
       const summary = gameState.showdownSummary;
       if (summary) {
         setHandResults(summary.handResults || []);
-        const winners = summary.payouts
-          .filter(payout => payout.amount > 0)
-          .map(payout => payout.playerId);
-        setWinnerIds(Array.from(new Set(winners)));
+        setWinnerIds(getShowdownDisplayWinnerIds(summary.pots || [], summary.payouts || []));
+        setIsSplitPot(isShowdownSplitPot(summary.pots || []));
       } else {
         setWinnerIds([]);
+        setIsSplitPot(false);
         setHandResults([]);
       }
       return;
     }
 
     setWinnerIds([]);
+    setIsSplitPot(false);
     setHandResults([]);
   }, [gameState.stage, gameState.showdownSummary]);
 
   useEffect(() => {
     const adapter = adapterRef.current;
     if (!adapter) return;
-    adapter.setOnUpdate(setGameState);
-    setGameState(adapter.getCurrentState());
+    adapter.setOnUpdate(next => {
+      setGameState(normalizeAdapterState(next));
+      setBotProfileId(next.botProfileId || 'simple');
+    });
+    const nextState = normalizeAdapterState(adapter.getCurrentState());
+    setGameState(nextState);
+    setBotProfileId(nextState.botProfileId || 'simple');
   }, []);
 
-  const applySetup = useCallback((nextSeatCount: number, nextBotCount: number) => {
+  const applySetup = useCallback((nextSeatCount: number, nextBotCount: number, nextProfileId: AIProfileId) => {
     const adapter = adapterRef.current;
     if (!adapter) return;
-    adapter.configurePlayers({ seatCount: nextSeatCount, botCount: nextBotCount });
+    adapter.configurePlayers({ seatCount: nextSeatCount, botCount: nextBotCount, botProfileId: nextProfileId });
   }, []);
 
   const handleSeatCountChange = useCallback((value: number) => {
@@ -223,27 +241,33 @@ export const SoloPokerGame: React.FC = () => {
     const nextBotCount = clampBots(botCount, nextSeatCount);
     setSeatCount(nextSeatCount);
     setBotCount(nextBotCount);
-    applySetup(nextSeatCount, nextBotCount);
-  }, [botCount, applySetup]);
+    applySetup(nextSeatCount, nextBotCount, botProfileId);
+  }, [botCount, botProfileId, applySetup]);
 
   const handleBotCountChange = useCallback((value: number) => {
     const nextBotCount = clampBots(value, seatCount);
     setBotCount(nextBotCount);
-    applySetup(seatCount, nextBotCount);
-  }, [seatCount, applySetup]);
+    applySetup(seatCount, nextBotCount, botProfileId);
+  }, [seatCount, botProfileId, applySetup]);
+
+  const handleBotProfileChange = useCallback((value: string) => {
+    const nextProfileId: AIProfileId = value === 'jax' ? 'jax' : 'simple';
+    setBotProfileId(nextProfileId);
+    applySetup(seatCount, botCount, nextProfileId);
+  }, [seatCount, botCount, applySetup]);
 
   const startGame = useCallback(() => {
     const adapter = adapterRef.current;
     if (!adapter) return;
     adapter.startGame();
-    setGameState(adapter.getCurrentState());
+    setGameState(normalizeAdapterState(adapter.getCurrentState()));
   }, []);
 
   const resetGame = useCallback(() => {
     const adapter = adapterRef.current;
     if (!adapter) return;
     adapter.resetGame();
-    setGameState(adapter.getCurrentState());
+    setGameState(normalizeAdapterState(adapter.getCurrentState()));
   }, []);
 
   const handleFold = useCallback(() => {
@@ -452,7 +476,9 @@ export const SoloPokerGame: React.FC = () => {
               <div className="flex flex-col">
                 <div className="text-lg font-bold text-yellow-400 leading-none whitespace-nowrap">
                   {winnerIds.length > 1
-                    ? `${winnerIds.map(id => legacyPlayers.find(p => p.id === id)?.name).filter(Boolean).join(' / ')} Split Pot`
+                    ? isSplitPot
+                      ? `${winnerIds.map(id => legacyPlayers.find(p => p.id === id)?.name).filter(Boolean).join(' / ')} Split Pot`
+                      : `${winnerIds.map(id => legacyPlayers.find(p => p.id === id)?.name).filter(Boolean).join(' / ')} Win Different Pots`
                     : `${legacyPlayers.find(p => p.id === winnerIds[0])?.name} Wins!`}
                 </div>
                 <div className="text-xs text-yellow-200/80 font-semibold whitespace-nowrap">
@@ -506,7 +532,7 @@ export const SoloPokerGame: React.FC = () => {
             <div className="w-full max-w-xl mx-4 bg-black/70 border border-white/10 rounded-2xl p-6 md:p-8 shadow-2xl">
               <div className="text-center text-white text-xl md:text-2xl font-bold mb-6">单机模式</div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="flex flex-col gap-2">
                   <label className="text-xs uppercase tracking-widest text-slate-300">Seats</label>
                   <select
@@ -534,6 +560,18 @@ export const SoloPokerGame: React.FC = () => {
                         {count}
                       </option>
                     ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <label className="text-xs uppercase tracking-widest text-slate-300">Bot 策略</label>
+                  <select
+                    value={botProfileId}
+                    onChange={event => handleBotProfileChange(event.target.value)}
+                    className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
+                  >
+                    <option value="simple">简单</option>
+                    <option value="jax">Jax</option>
                   </select>
                 </div>
               </div>

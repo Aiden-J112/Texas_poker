@@ -1,8 +1,15 @@
 import { AIDecisionService, AIAction, AIActionDecision } from '../ai/engine/AIDecisionService';
 import { AIConfig } from '../ai/config/aiConfig';
+import { AIProfileId, normalizeProfileId } from '../ai/config/aiProfiles';
 import { GameStateManager } from '../services/GameStateManager';
-import { Hand } from 'pokersolver';
+import pokersolver from 'pokersolver';
 import { HandResult } from '../components/poker/utils';
+import {
+  getPrimaryShowdownWinnerId,
+  getWinnerIdSetForHandResults
+} from '../utils/showdownUtils';
+
+const { Hand } = pokersolver;
 
 interface ShowdownPotResult {
   amount: number;
@@ -45,6 +52,7 @@ interface AdapterState {
   canHumanAct: boolean;
   humanValidActions: string[];
   humanSuggestion: AIActionDecision | null;
+  botProfileId: AIProfileId;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
 }
@@ -53,11 +61,13 @@ interface PlayerSetup {
   seatCount: number;
   botCount: number;
   aiConfig?: AIConfig;
+  botProfileId?: AIProfileId;
 }
 
 export class SimpleGameAdapter {
   private readonly gameStateManager: GameStateManager;
-  private aiDecisionService: AIDecisionService;
+  private botDecisionService: AIDecisionService;
+  private readonly suggestionDecisionService: AIDecisionService;
   private readonly humanPlayerId = 0;
   private readonly maxAutoActionsPerTurn = 24;
   private pendingStageTransition: ReturnType<typeof setTimeout> | null = null;
@@ -65,7 +75,7 @@ export class SimpleGameAdapter {
   private showdownSummary: ShowdownSummary | null = null;
   private handCounter = 0;
   private resolvedShowdownHandCounter = -1;
-  private currentSetup: PlayerSetup = { seatCount: 3, botCount: 2 };
+  private currentSetup: PlayerSetup = { seatCount: 3, botCount: 2, botProfileId: 'simple' };
 
   constructor() {
     this.gameStateManager = new GameStateManager({
@@ -74,7 +84,8 @@ export class SimpleGameAdapter {
       maxPlayers: 6,
       startingChips: 1000
     });
-    this.aiDecisionService = new AIDecisionService(undefined, this.humanPlayerId);
+    this.botDecisionService = AIDecisionService.fromProfile('simple', this.humanPlayerId);
+    this.suggestionDecisionService = AIDecisionService.fromProfile('jax', this.humanPlayerId);
     this.applySetup(this.currentSetup, false);
   }
 
@@ -94,7 +105,9 @@ export class SimpleGameAdapter {
       this.resolvedShowdownHandCounter = -1;
       const result = this.gameStateManager.startGame();
       if (result) {
-        this.aiDecisionService.beginHand(this.gameStateManager.getSnapshot());
+        const nextSnapshot = this.gameStateManager.getSnapshot();
+        this.botDecisionService.beginHand(nextSnapshot);
+        this.suggestionDecisionService.beginHand(nextSnapshot);
         this.notifyUpdate();
         this.autoPlayFromCurrentTurn();
       }
@@ -172,11 +185,12 @@ export class SimpleGameAdapter {
     const humanValidActions = this.getHumanValidActions();
     const humanSuggestion =
       canHumanAct && humanValidActions.length > 0
-        ? this.aiDecisionService.decideAction(snapshot, this.humanPlayerId, humanValidActions)
+        ? this.suggestionDecisionService.decideAction(snapshot, this.humanPlayerId, humanValidActions)
         : null;
     const showdownWinnerId =
       snapshot.state === 'showdown'
-        ? this.showdownSummary?.payouts.find(payout => payout.amount > 0)?.playerId ?? (activePlayers.length === 1 ? activePlayers[0].id : null)
+        ? getPrimaryShowdownWinnerId(this.showdownSummary?.pots || [], this.showdownSummary?.payouts || [])
+          ?? (activePlayers.length === 1 ? activePlayers[0].id : null)
         : null;
     const showdownReason =
       snapshot.state !== 'showdown'
@@ -209,6 +223,7 @@ export class SimpleGameAdapter {
       canHumanAct,
       humanValidActions,
       humanSuggestion,
+      botProfileId: this.currentSetup.botProfileId || 'simple',
       showdownWinnerId,
       showdownReason
     };
@@ -326,7 +341,7 @@ export class SimpleGameAdapter {
       return true;
     }
 
-    const botDecision = this.aiDecisionService.decideAction(snapshot, playerId, validActions);
+    const botDecision = this.botDecisionService.decideAction(snapshot, playerId, validActions);
     const success = this.executeAction(playerId, botDecision.action, botDecision.amount);
     if (success) {
       return true;
@@ -367,7 +382,8 @@ export class SimpleGameAdapter {
     }
 
     if (result?.success) {
-      this.aiDecisionService.recordAction(snapshot, playerId, action);
+      this.botDecisionService.recordAction(snapshot, playerId, action);
+      this.suggestionDecisionService.recordAction(snapshot, playerId, action);
     }
 
     return !!result?.success;
@@ -411,9 +427,12 @@ export class SimpleGameAdapter {
     this.currentSetup = normalized;
 
     if (normalized.aiConfig) {
-      this.aiDecisionService = new AIDecisionService(normalized.aiConfig, this.humanPlayerId);
+      this.botDecisionService = new AIDecisionService(normalized.aiConfig, this.humanPlayerId);
+    } else {
+      this.botDecisionService = AIDecisionService.fromProfile(normalized.botProfileId || 'simple', this.humanPlayerId);
     }
-    this.aiDecisionService.resetLearning();
+    this.botDecisionService.resetLearning();
+    this.suggestionDecisionService.resetLearning();
 
     this.clearPendingStageTransition();
     this.gameStateManager.reset();
@@ -433,7 +452,8 @@ export class SimpleGameAdapter {
     const seatCount = Math.min(6, Math.max(2, Math.floor(rawSeatCount)));
     const maxBots = Math.max(1, seatCount - 1);
     const botCount = Math.min(maxBots, Math.max(1, Math.floor(rawBotCount)));
-    return { seatCount, botCount, aiConfig: setup.aiConfig };
+    const botProfileId = normalizeProfileId(setup.botProfileId || 'simple');
+    return { seatCount, botCount, aiConfig: setup.aiConfig, botProfileId };
   }
 
   private seedPlayers(setup: PlayerSetup) {
@@ -531,6 +551,11 @@ export class SimpleGameAdapter {
       this.splitPot(pot.amount, winnerIds, snapshot, payouts);
     }
 
+    const fallbackWinnerIds = Array.from(payouts.entries())
+      .filter(([, amount]) => amount > 0)
+      .map(([playerId]) => playerId);
+    const winnerIdSet = getWinnerIdSetForHandResults(potResults, fallbackWinnerIds);
+
     handResults = activePlayers.map(player => {
       const solved = solvedHands.get(player.id);
       return {
@@ -538,7 +563,7 @@ export class SimpleGameAdapter {
         handName: solved?.name || 'Unknown',
         rank: solved?.rank || 0,
         description: solved?.descr || 'Hand unavailable',
-        isWinner: (payouts.get(player.id) || 0) > 0
+        isWinner: winnerIdSet.has(player.id)
       };
     });
 

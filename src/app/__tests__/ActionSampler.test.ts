@@ -1,5 +1,6 @@
 import { ActionSampler } from '../ai/engine/actionSampler';
 import { defaultConfig } from '../ai/config/aiConfig';
+import { getAIProfile } from '../ai/config/aiProfiles';
 import { AIStyleProfile } from '../ai/strategy/styleProfile';
 
 const describe = (name: string, fn: () => void) => {
@@ -120,5 +121,25 @@ describe('ActionSampler', () => {
 
     expect(decision.action).toBe('call');
     expect(decision.amount).toBe(15);
+  });
+
+  test('jax profile enforces >= 0.5 pot raise sizing postflop', () => {
+    const jaxSampler = new ActionSampler(defaultConfig, getAIProfile('jax'));
+    const decision = jaxSampler.makeDecision({
+      distribution: { raise: 1 },
+      callAmount: 0,
+      minRaiseSize: 10,
+      maxRaise: 200,
+      currentBet: 0,
+      bigBlind: 10,
+      gameStage: 'flop',
+      pot: 100,
+      handCategory: 'weak',
+      boardTexture: 'dry',
+      style
+    });
+
+    expect(decision.action).toBe('raise');
+    expect(decision.amount).toBeGreaterThanOrEqual(50);
   });
 });
