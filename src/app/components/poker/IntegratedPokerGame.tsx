@@ -221,6 +221,7 @@ export const IntegratedPokerGame: React.FC = () => {
   const [nickname, setNickname] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const [winnerIds, setWinnerIds] = useState<number[]>([]);
   const [isSplitPot, setIsSplitPot] = useState(false);
   const [handResults, setHandResults] = useState<HandResult[]>([]);
@@ -278,6 +279,7 @@ export const IntegratedPokerGame: React.FC = () => {
           setBotCount(message.botCount);
           setBotProfileId(message.botProfile || 'simple');
           setErrorMessage(null);
+          setCopyStatus(null);
           return;
         case 'room_state':
           setRoomPlayers(message.players || []);
@@ -323,6 +325,7 @@ export const IntegratedPokerGame: React.FC = () => {
           setHostId(null);
           setPlayerId(null);
           setErrorMessage(message.message);
+          setCopyStatus(null);
           return;
         case 'kick':
           setRoomCode(null);
@@ -331,6 +334,7 @@ export const IntegratedPokerGame: React.FC = () => {
           setHostId(null);
           setPlayerId(null);
           setErrorMessage(message.message);
+          setCopyStatus(null);
           return;
         default:
           return;
@@ -482,7 +486,7 @@ export const IntegratedPokerGame: React.FC = () => {
       return;
     }
     if (!joinCode.trim()) {
-      setErrorMessage('请输入房间邀请码');
+      setErrorMessage('请输入房间号');
       return;
     }
     if (nickname.trim()) {
@@ -490,6 +494,46 @@ export const IntegratedPokerGame: React.FC = () => {
     }
     sendMessage({ type: 'join_room', code: joinCode.trim().toUpperCase() });
   };
+
+  const handleCopyRoomCode = useCallback(async () => {
+    if (!roomCode || typeof document === 'undefined') return;
+
+    const fallbackCopy = (text: string) => {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', 'true');
+      textarea.style.position = 'fixed';
+      textarea.style.top = '-1000px';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return copied;
+    };
+
+    let copied = false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(roomCode);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (!copied) {
+      copied = fallbackCopy(roomCode);
+    }
+
+    if (copied) {
+      setCopyStatus('房间号已复制');
+      setTimeout(() => setCopyStatus(null), 2000);
+      return;
+    }
+
+    setCopyStatus('复制失败，请手动记录房间号');
+  }, [roomCode]);
 
   const handleSeatCountChange = (value: number) => {
     setSeatCount(value);
@@ -697,7 +741,7 @@ export const IntegratedPokerGame: React.FC = () => {
                 </div>
 
                 <div className="flex flex-col gap-2">
-                  <label className="text-xs uppercase tracking-widest text-slate-300">房间邀请码</label>
+                  <label className="text-xs uppercase tracking-widest text-slate-300">加入房间号</label>
                   <input
                     value={joinCode}
                     onChange={event => setJoinCode(event.target.value)}
@@ -736,9 +780,22 @@ export const IntegratedPokerGame: React.FC = () => {
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-sm rounded-[60px]">
             <div className="w-full max-w-xl mx-4 bg-black/70 border border-white/10 rounded-2xl p-6 md:p-8 shadow-2xl">
               <div className="flex items-center justify-between mb-4">
-                <div className="text-white text-xl font-bold">房间 {roomCode}</div>
+                <div className="flex items-center gap-3">
+                  <div className="text-white text-xl font-bold">房间 {roomCode}</div>
+                  <button
+                    onClick={handleCopyRoomCode}
+                    className="px-3 py-1 text-xs font-semibold rounded-md bg-slate-800 border border-slate-500 text-slate-100 hover:bg-slate-700 transition-colors"
+                  >
+                    复制房间号
+                  </button>
+                </div>
                 <div className="text-xs text-slate-300">{isHost ? '房主' : '玩家'}</div>
               </div>
+              {copyStatus && (
+                <div className={`mb-3 text-xs ${copyStatus.includes('失败') ? 'text-red-300' : 'text-emerald-300'}`}>
+                  {copyStatus}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="flex flex-col gap-2">

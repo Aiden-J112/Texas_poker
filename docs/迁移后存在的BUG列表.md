@@ -1,7 +1,26 @@
 ﻿# BUG列表
 
 > 文档更新：AI（Codex）
-> 日期：2026-03-20
+> 日期：2026-03-28
+
+## 已修复（2026.3.28）
+
+### 1. 联机中机器人弃牌后，其余玩家点击 Fold 无效
+**现象**
+- 多人联机对局里，机器人弃牌后，后续轮到真人玩家时点击 `Fold` 无响应（服务端拒绝动作），表现为“弃牌按钮失效”。
+
+**根因**
+- 联机服务端 `handlePlayerAction()` 仅允许 `getValidActions()` 返回的动作。
+- `GameStateManager.getValidActions()` 在 `amountToCall = 0` 时不返回 `fold`，导致真人在可 `check` 的轮次无法执行 `fold`。
+
+**修复**
+- 更新 `server/index.ts`：
+  - 人类玩家在自己回合执行动作时，`fold` 不再受 `getValidActions()` 限制；
+  - 下发到前端的 `humanValidActions` 与实际行为对齐，始终补齐 `fold`。
+
+**验证**
+- 类型检查：`npx tsc --noEmit` 通过。
+- 联机手测：待执行多人回归（机器人弃牌后，真人可继续正常 `fold`）。
 
 ## 已修复（2026.3.20）
 

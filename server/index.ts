@@ -460,7 +460,12 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
     return room.game?.getValidActions(viewerId).length > 0;
   })();
 
-  const humanValidActions = canHumanAct ? room.game?.getValidActions(viewerId) ?? [] : [];
+  const humanValidActions = canHumanAct
+    ? (() => {
+        const actions = room.game?.getValidActions(viewerId) ?? [];
+        return actions.includes('fold') ? actions : [...actions, 'fold'];
+      })()
+    : [];
 
   const players = snapshot.players.map(player => {
     const seatIndex = room.seatIndexByPlayerId.get(player.id) ?? 0;
@@ -821,7 +826,8 @@ const handlePlayerAction = (room: Room, playerId: number, action: AIAction, amou
   }
 
   const validActions = room.game.getValidActions(playerId);
-  if (!validActions.includes(action)) {
+  // Human players should always be able to fold on their turn, even when check is available.
+  if (action !== 'fold' && !validActions.includes(action)) {
     throw new Error('Action not allowed.');
   }
 
