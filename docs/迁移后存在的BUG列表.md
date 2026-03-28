@@ -22,6 +22,24 @@
 - 类型检查：`npx tsc --noEmit` 通过。
 - 联机手测：待执行多人回归（机器人弃牌后，真人可继续正常 `fold`）。
 
+### 2. 联机牌桌视觉顺序与真实位次顺序不一致（看起来像“盲注/行动错位”）
+**现象**
+- 真人联机中，用户按牌桌视觉“顺时针”观察时，会出现“庄位后像是大盲-小盲”或“行动顺序和桌面顺序不一致”的体感。
+- 典型表现：桌面上看起来某玩家应先行动，但实际由另一个方向的玩家先行动。
+
+**根因**
+- `IntegratedPokerGame` / `SoloPokerGame` 的 `SEAT_LAYOUTS` 不是按顺时针映射。
+- 规则引擎内部位次推进（庄/盲注/首行动位）是按 seatIndex 递增推进的，导致“视觉方向”与“真实位次方向”不一致，产生错觉。
+
+**修复**
+- 更新 `src/app/components/poker/IntegratedPokerGame.tsx` 与 `src/app/components/poker/SoloPokerGame.tsx`：
+  - 座位布局改为严格顺时针映射（从自己座位 `bottom` 开始，seatIndex 递增即顺时针）。
+- 新增回归测试 `src/app/__tests__/GameStateManager.turnOrder.test.ts`，校验 4 人局与 heads-up 的庄位/盲注/翻前首行动/翻后首行动顺序。
+
+**验证**
+- 回归测试：`npx tsx "src/app/__tests__/GameStateManager.turnOrder.test.ts"` 通过。
+- 构建验证：`npm run build` 通过。
+
 ## 已修复（2026.3.20）
 
 ### 1. Showdown 单一赢家被误显示为 `Split Pot`（单机/联机）

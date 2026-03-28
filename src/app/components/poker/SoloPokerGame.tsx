@@ -76,10 +76,11 @@ type SeatPosition = PlayerState['position'];
 
 const SEAT_LAYOUTS: Record<number, SeatPosition[]> = {
   2: ['bottom', 'top'],
-  3: ['bottom', 'top-left', 'top-right'],
-  4: ['bottom', 'left', 'right', 'top'],
-  5: ['bottom', 'left', 'right', 'top-left', 'top-right'],
-  6: ['bottom', 'top-left', 'top-right', 'top', 'left', 'right']
+  // Seat index grows clockwise from current player at bottom.
+  3: ['bottom', 'top-right', 'top-left'],
+  4: ['bottom', 'right', 'top', 'left'],
+  5: ['bottom', 'right', 'top-right', 'top-left', 'left'],
+  6: ['bottom', 'right', 'top-right', 'top', 'top-left', 'left']
 };
 
 const getSeatPositions = (seatCount: number): SeatPosition[] => {
