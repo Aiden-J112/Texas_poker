@@ -134,7 +134,7 @@ async function inspectSettlement(page, name, game) {
   const result = page.getByRole('region', { name: '本手结算' });
   await result.waitFor({ timeout: 20000 });
   for (const item of await result.locator(':scope > div').all()) await reachable(item);
-  const again = page.getByRole('button', { name: 'Play Again', exact: true });
+  const again = page.getByRole('button', { name: '下一手', exact: true });
   await reachable(again, true);
   await page.screenshot({ path: `${output}/${name}-settlement.png` });
   game.stopOpponents?.();

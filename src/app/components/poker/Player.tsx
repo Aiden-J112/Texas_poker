@@ -13,6 +13,7 @@ interface PlayerProps {
   isCurrentTurn?: boolean;
   isMe?: boolean;
   isActive?: boolean;
+  isSittingOut?: boolean;
   isWinner?: boolean;
   handDescription?: string;
   isDealer?: boolean; // 新增：庄家标记
@@ -27,12 +28,13 @@ export const Player: React.FC<PlayerProps> = ({
   isCurrentTurn, 
   isMe = false,
   isActive = true,
+  isSittingOut = false,
   isWinner,
   handDescription,
   isDealer = false,
   gameStage
 }) => {
-  const shouldShowBacks = !isMe && gameStage && gameStage !== 'idle';
+  const shouldShowBacks = !isSittingOut && !isMe && gameStage && gameStage !== 'idle';
   const missingCardCount = Math.max(0, 2 - cards.length);
 
   return (
@@ -55,13 +57,15 @@ export const Player: React.FC<PlayerProps> = ({
             <Card key={`back-${index}`} />
           ))
         )}
-        {missingCardCount > 0 && !shouldShowBacks && (
+        {missingCardCount > 0 && !shouldShowBacks && !isSittingOut && (
            <>
             <div className="poker-card-placeholder w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20" />
             <div className="poker-card-placeholder w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 -ml-4" />
            </>
         )}
       </div>
+
+      {isSittingOut && <div className="text-xs text-amber-200" role="status">筹码已用完 · 留座观看</div>}
 
       {/* Avatar & Info */}
       <div className={clsx(

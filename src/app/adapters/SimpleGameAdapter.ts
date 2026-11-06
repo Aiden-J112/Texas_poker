@@ -28,6 +28,8 @@ interface ShowdownSummary {
 }
 
 interface AdapterState {
+  canStartHand: boolean;
+  startHandBlockedReason: string | null;
   stage: string;
   players: Array<{
     id: number;
@@ -35,6 +37,7 @@ interface AdapterState {
     chips: number;
     cards: Array<{ suit: string; rank: string; id?: string }>;
     isActive: boolean;
+    isSittingOut: boolean;
     chipsInPot: number;
     isDealer: boolean;
     isAI: boolean;
@@ -96,16 +99,17 @@ export class SimpleGameAdapter {
 
   startGame() {
     try {
-      this.clearPendingStageTransition();
       const snapshot = this.gameStateManager.getSnapshot();
+      if (snapshot.state !== 'waiting' && snapshot.state !== 'showdown') return false;
       if (snapshot.state === 'showdown') {
         this.resolveShowdownIfNeeded(snapshot);
       }
-      this.showdownSummary = null;
-      this.handCounter += 1;
-      this.resolvedShowdownHandCounter = -1;
       const result = this.gameStateManager.startGame();
       if (result) {
+        this.clearPendingStageTransition();
+        this.showdownSummary = null;
+        this.handCounter += 1;
+        this.resolvedShowdownHandCounter = -1;
         const nextSnapshot = this.gameStateManager.getSnapshot();
         this.botDecisionService.beginHand(nextSnapshot);
         this.suggestionDecisionService.beginHand(nextSnapshot);
@@ -202,6 +206,7 @@ export class SimpleGameAdapter {
         : this.showdownSummary?.reason ?? (showdownWinnerId !== null ? 'fold' : 'cards');
 
     return {
+      ...this.gameStateManager.getHandStartAvailability(),
       stage: this.mapStage(snapshot.state),
       players: snapshot.players.map(player => ({
         id: player.id,
@@ -209,6 +214,7 @@ export class SimpleGameAdapter {
         chips: player.chips,
         cards: player.cards,
         isActive: player.inGame && player.isActive,
+        isSittingOut: player.chips <= 0 && (!player.inGame || snapshot.state === 'waiting' || snapshot.state === 'showdown'),
         chipsInPot: player.chipsInPot,
         isDealer: player.isDealer || false,
         isAI: player.isAI ?? player.id !== this.humanPlayerId,
