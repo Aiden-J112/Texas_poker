@@ -387,6 +387,9 @@ export class GameStateManager {
     if (actualAmount <= 0) {
       return { success: false, message: 'Player has no chips to bet' };
     }
+    if (player.chipsInPot + actualAmount > this.currentBet + 0.001 && !this.hasOpponentAbleToRespond(playerId)) {
+      return { success: false, message: 'No opponent can respond to a raise' };
+    }
     
     // 更新玩家状态
     player.chips -= actualAmount;
@@ -507,6 +510,10 @@ export class GameStateManager {
       return { success: false, message: 'Player not found' };
     }
 
+    if (!this.hasOpponentAbleToRespond(playerId)) {
+      return { success: false, message: 'No opponent can respond to a raise' };
+    }
+
     const amountToCall = Math.max(0, this.currentBet - player.chipsInPot);
     if (player.chips <= amountToCall) {
       return { success: false, message: 'Insufficient chips to raise' };
@@ -552,8 +559,14 @@ export class GameStateManager {
     }
 
     const playersAbleToAct = activePlayers.filter(player => player.chips > 0);
-    if (playersAbleToAct.length <= 1) {
+    if (playersAbleToAct.length === 0) {
       return true;
+    }
+
+    if (playersAbleToAct.length === 1) {
+      // An all-in opponent cannot act again, but the remaining player still
+      // owns a call/fold decision until their outstanding amount is covered.
+      return playersAbleToAct[0].chipsInPot + 0.001 >= this.currentBet;
     }
 
     // 检查所有可行动玩家是否都已行动且下注金额相等
@@ -639,14 +652,14 @@ export class GameStateManager {
     if (Math.abs(amountToCall) < 0.001) {
       // 没有待跟注金额
       actions.push('check');
-      if (player.chips > 0) {
+      if (player.chips > 0 && this.hasOpponentAbleToRespond(playerId)) {
         actions.push('raise');
       }
     } else {
       // 有待跟注金额
       actions.push('fold');
       actions.push('call');
-      if (player.chips > amountToCall) {
+      if (player.chips > amountToCall && this.hasOpponentAbleToRespond(playerId)) {
         actions.push('raise');
       }
     }
@@ -705,6 +718,10 @@ export class GameStateManager {
 
   private canPlayerActInCurrentRound(player: PlayerState): boolean {
     return player.inGame && player.isActive && player.chips > 0;
+  }
+
+  private hasOpponentAbleToRespond(playerId: number): boolean {
+    return this.players.some(player => player.id !== playerId && this.canPlayerActInCurrentRound(player));
   }
 
   private addContribution(playerId: number, amount: number): void {
