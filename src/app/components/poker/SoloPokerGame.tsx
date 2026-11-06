@@ -666,6 +666,7 @@ export const SoloPokerGame: React.FC = () => {
               playerChips={humanPlayer?.chips || 0}
               potSize={gameState.pot || 0}
               disabled={!gameState.canHumanAct}
+              validActions={gameState.humanValidActions}
             />
           )}
 
