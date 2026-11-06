@@ -83,13 +83,13 @@ interface GameStateData {
   currentPlayerId: number | null;
   amountToCall: number;
   blinds: { small: number; big: number };
-  potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[] }>;
+  potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }>;
   showdownSummary: {
     reason: 'fold' | 'cards';
     totalPot: number;
     allInPlayerIds: number[];
     payouts: Array<{ playerId: number; amount: number }>;
-    pots: Array<{ amount: number; eligiblePlayerIds: number[]; winnerIds: number[] }>;
+    pots: Array<{ amount: number; eligiblePlayerIds: number[]; winnerIds: number[]; isUncalled?: boolean }>;
     handResults: HandResult[];
   } | null;
   canHumanAct: boolean;
@@ -482,8 +482,9 @@ export const IntegratedPokerGame: React.FC = () => {
     ? gameState.showdownSummary?.totalPot ?? gameState.pot ?? 0
     : gameState.pot ?? 0;
   const shouldShowSplitDetails =
-    (gameState.showdownSummary?.allInPlayerIds?.length || 0) > 1 &&
-    (gameState.showdownSummary?.pots?.length || 0) > 1;
+    ((gameState.showdownSummary?.allInPlayerIds?.length || 0) > 1 &&
+      (gameState.showdownSummary?.pots?.length || 0) > 1) ||
+    gameState.showdownSummary?.pots.some(pot => pot.isUncalled);
   const seatPositions = getSeatPositions(seatCount);
   const playersBySeat = new Map(legacyPlayers.map(player => [player.seatIndex, player]));
   const humanPlayer = legacyPlayers.find(player => player.id === playerId);
@@ -724,7 +725,7 @@ export const IntegratedPokerGame: React.FC = () => {
               <div className="w-full max-w-[360px] space-y-1">
                 {gameState.showdownSummary?.pots.map((pot, index) => (
                   <div key={`pot-${index}`} className="text-[11px] text-blue-200 bg-blue-500/10 border border-blue-400/20 rounded-md px-3 py-1">
-                    {index === 0 ? 'Main Pot' : `Side Pot ${index}`}: ${pot.amount}{' -> '}{pot.winnerIds.map(id => legacyPlayers.find(p => p.id === id)?.name).filter(Boolean).join(' / ') || 'No winner'}
+                    {pot.isUncalled ? '未跟注返还' : index === 0 ? 'Main Pot' : `Side Pot ${index}`}: ${pot.amount}{' -> '}{pot.winnerIds.map(id => legacyPlayers.find(p => p.id === id)?.name).filter(Boolean).join(' / ') || 'No winner'}
                   </div>
                 ))}
               </div>

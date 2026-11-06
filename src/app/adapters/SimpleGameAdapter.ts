@@ -14,6 +14,7 @@ const { Hand } = pokersolver;
 
 interface ShowdownPotResult {
   amount: number;
+  isUncalled?: boolean;
   eligiblePlayerIds: number[];
   winnerIds: number[];
 }
@@ -51,7 +52,7 @@ interface AdapterState {
   currentPlayerId: number | null;
   amountToCall: number;
   blinds: { small: number; big: number };
-  potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[] }>;
+  potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }>;
   showdownSummary: ShowdownSummary | null;
   canHumanAct: boolean;
   humanValidActions: string[];

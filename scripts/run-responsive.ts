@@ -21,6 +21,7 @@ try {
     process.env[variable] = frontend.resolvedUrls?.local[0];
   }
   await import('./check-responsive.mjs');
+  await import('./check-terminal.mjs');
 } finally {
   await Promise.all(frontends.map(frontend => frontend.close()));
   await poker.close();

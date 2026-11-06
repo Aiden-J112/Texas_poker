@@ -1,6 +1,14 @@
 import { StrategyEngine } from '../ai/engine/strategyEngine';
 import { AIGameState, AIPlayerState } from '../ai/engine/aiTypes';
 import { getAIProfile } from '../ai/config/aiProfiles';
+import assert from 'node:assert/strict';
+
+function withSeed<T>(seed: number, run: () => T): T {
+  const random = Math.random;
+  let state = seed >>> 0;
+  Math.random = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296);
+  try { return run(); } finally { Math.random = random; }
+}
 
 const describe = (name: string, fn: () => void) => {
   console.log(`Running test suite: ${name}`);
@@ -10,7 +18,8 @@ const describe = (name: string, fn: () => void) => {
 const test = (name: string, fn: () => void) => {
   try {
     console.log(`  Running test: ${name}`);
-    fn();
+    // Monte Carlo input is reset for every case, independent of case order.
+    withSeed(1, fn);
     console.log(`  ✓ ${name}`);
   } catch (error) {
     console.error(`  ✗ ${name}:`, error);
@@ -148,8 +157,28 @@ describe('StrategyEngine(Jax)', () => {
     });
 
     const result = engine.generateDecision(hero, gameState);
+    assert.equal(result.handCategory, 'mediumMade', 'fixed sample retains the medium/draw precondition');
     expect(result.distribution.check || 0).toBeCloseTo(0.5, 2);
     expect(result.distribution.raise || 0).toBeCloseTo(0.5, 2);
+  });
+
+  test('seed 82 reproducibly crosses into strongMade without changing the Jax style', () => {
+    const hero = createPlayer({ id: 1, chipsInPot: 20, cards: [
+      { suit: 'hearts', rank: 'A' }, { suit: 'diamonds', rank: '8' }
+    ] });
+    const gameState = createGameState({
+      players: [hero, createPlayer({ id: 2, chipsInPot: 20 })],
+      communityCards: [
+        { suit: 'hearts', rank: '6' }, { suit: 'spades', rank: '7' }, { suit: 'clubs', rank: '8' }
+      ], pot: 60, currentBet: 20, gameStage: 'flop', dealerId: 2
+    });
+    const first = withSeed(82, () => engine.generateDecision(hero, gameState));
+    const second = withSeed(82, () => engine.generateDecision(hero, gameState));
+    assert.equal(first.abstractState.equity, 0.715);
+    assert.equal(first.handCategory, 'strongMade');
+    expect(first.distribution.check || 0).toBeCloseTo(0.22, 12);
+    expect(first.distribution.raise || 0).toBeCloseTo(0.78, 12);
+    assert.deepEqual(second, first, 'same random sample produces the same category and strategy');
   });
 
   test('enforces high fold floor when outs gate fails', () => {
