@@ -26,6 +26,8 @@ export class GameStateManager {
   private round: number = 0;
   private config: GameConfig;
   private handContributions: Map<number, number> = new Map();
+  // 回应义务由 hasActed/投入表达；加注权以每位玩家最近行动时的完整幅度单独判断。
+  private actionBaselines = new Map<number, { bet: number; minRaiseSize: number }>();
   private readonly suits = ['hearts', 'diamonds', 'clubs', 'spades'] as const;
   private readonly ranks = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'] as const;
 
@@ -56,6 +58,7 @@ export class GameStateManager {
     this.blinds = this.config.blinds;
     this.round = 0;
     this.handContributions.clear();
+    this.actionBaselines.clear();
   }
 
   /**
@@ -162,6 +165,7 @@ export class GameStateManager {
     this.communityCards = [];
     this.deck = this.createShuffledDeck();
     this.handContributions.clear();
+    this.actionBaselines.clear();
     
     // 重置玩家状态
     for (const player of this.players) {
@@ -310,6 +314,7 @@ export class GameStateManager {
   public resetBettingRound(): void {
     this.currentBet = 0;
     this.lastRaiseSize = this.blinds.big;
+    this.actionBaselines.clear();
     for (const player of this.players) {
       player.chipsInPot = 0;
       player.hasActed = false;
@@ -374,7 +379,10 @@ export class GameStateManager {
    * @param amount 下注金额
    * @returns 操作结果
    */
-  public placeBet(playerId: number, amount: number, reopenAction?: boolean): BettingActionResult {
+  public placeBet(playerId: number, amount: number, _reopenAction?: boolean): BettingActionResult {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return { success: false, message: 'Bet amount must be a positive finite number' };
+    }
     const player = this.players.find(p => p.id === playerId);
     if (!player || !player.inGame || !player.isActive || this.state === 'waiting' || this.state === 'showdown') {
       return { success: false, message: 'Invalid player or player not in game' };
@@ -386,6 +394,9 @@ export class GameStateManager {
     const actualAmount = Math.min(amount, player.chips);
     if (actualAmount <= 0) {
       return { success: false, message: 'Player has no chips to bet' };
+    }
+    if (player.chipsInPot + actualAmount > previousBet + 0.001 && !this.hasRaiseRights(playerId)) {
+      return { success: false, message: 'Betting has not reopened for this player' };
     }
     
     // 更新玩家状态
@@ -401,8 +412,7 @@ export class GameStateManager {
     }
 
     const betIncreased = this.currentBet - previousBet > epsilon;
-    const shouldReopen = reopenAction ?? betIncreased;
-    if (betIncreased && shouldReopen) {
+    if (betIncreased) {
       for (const other of this.players) {
         if (other.id !== playerId && other.inGame && other.isActive) {
           other.hasActed = false;
@@ -411,6 +421,7 @@ export class GameStateManager {
     }
 
     player.hasActed = true;
+    this.recordActionBaseline(playerId);
 
     return { 
       success: true, 
@@ -467,6 +478,8 @@ export class GameStateManager {
 
     player.hasActed = true;
 
+    this.recordActionBaseline(playerId);
+
     return { 
       success: true, 
       message: `Player ${playerId} checked`,
@@ -502,6 +515,9 @@ export class GameStateManager {
    * @returns 操作结果
    */
   public raise(playerId: number, amount: number): BettingActionResult {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return { success: false, message: 'Raise amount must be a positive finite number' };
+    }
     const player = this.players.find(p => p.id === playerId);
     if (!player || !player.inGame || !player.isActive || this.state === 'waiting' || this.state === 'showdown') {
       return { success: false, message: 'Player not found' };
@@ -510,6 +526,9 @@ export class GameStateManager {
     const amountToCall = Math.max(0, this.currentBet - player.chipsInPot);
     if (player.chips <= amountToCall) {
       return { success: false, message: 'Insufficient chips to raise' };
+    }
+    if (!this.hasRaiseRights(playerId)) {
+      return { success: false, message: 'Betting has not reopened for this player' };
     }
 
     const previousBet = this.currentBet;
@@ -535,6 +554,7 @@ export class GameStateManager {
     const result = this.placeBet(playerId, addAmount, true);
     if (result.success && actualTotal - previousBet > epsilon) {
       this.lastRaiseSize = actualTotal - previousBet;
+      this.recordActionBaseline(playerId);
     }
     return result;
   }
@@ -633,20 +653,19 @@ export class GameStateManager {
     if (!player || !player.inGame || !player.isActive || this.state === 'waiting' || this.state === 'showdown') return [];
     if (player.chips <= 0) return [];
 
-    const actions: string[] = [];
+    const actions: string[] = ['fold'];
     const amountToCall = this.currentBet - player.chipsInPot;
 
     if (Math.abs(amountToCall) < 0.001) {
       // 没有待跟注金额
       actions.push('check');
-      if (player.chips > 0) {
+      if (player.chips > 0 && this.hasRaiseRights(playerId)) {
         actions.push('raise');
       }
     } else {
       // 有待跟注金额
-      actions.push('fold');
       actions.push('call');
-      if (player.chips > amountToCall) {
+      if (player.chips > amountToCall && this.hasRaiseRights(playerId)) {
         actions.push('raise');
       }
     }
@@ -705,6 +724,15 @@ export class GameStateManager {
 
   private canPlayerActInCurrentRound(player: PlayerState): boolean {
     return player.inGame && player.isActive && player.chips > 0;
+  }
+
+  private hasRaiseRights(playerId: number): boolean {
+    const baseline = this.actionBaselines.get(playerId);
+    return !baseline || this.currentBet - baseline.bet + 0.001 >= baseline.minRaiseSize;
+  }
+
+  private recordActionBaseline(playerId: number): void {
+    this.actionBaselines.set(playerId, { bet: this.currentBet, minRaiseSize: this.lastRaiseSize });
   }
 
   private addContribution(playerId: number, amount: number): void {
