@@ -4,6 +4,8 @@
     "version": "0.0.1",
     "type": "module",
     "scripts": {
+        "test": "node scripts/run-tests.mjs",
+        "check": "node scripts/check.mjs",
         "build": "vite build",
         "check:responsive": "tsx scripts/run-responsive.ts",
         "dev": "vite",

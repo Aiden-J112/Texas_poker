@@ -593,7 +593,12 @@ export class GameStateManager {
     if (playersAbleToAct.length === 1) {
       // An all-in opponent cannot act again, but the remaining player still
       // owns a call/fold decision until their outstanding amount is covered.
-      return playersAbleToAct[0].chipsInPot + 0.001 >= this.currentBet;
+      const remaining = playersAbleToAct[0];
+      // A short all-in blind does not create a nominal BB call when nobody
+      // can contest that extra amount. With two funded players the normal
+      // currentBet/BB bring-in still applies below.
+      const coveredBet = Math.max(0, ...activePlayers.filter(player => player.id !== remaining.id).map(player => player.chipsInPot));
+      return remaining.chipsInPot + 0.001 >= coveredBet;
     }
 
     // 检查所有可行动玩家是否都已行动且下注金额相等
@@ -703,7 +708,7 @@ export class GameStateManager {
     const activePlayers = this.getActiveInGamePlayers();
     return activePlayers.length === 1 ? activePlayers[0] : null;
   }
-  public getPotBreakdown(): Array<{ amount: number; eligiblePlayerIds: number[] }> {
+  public getPotBreakdown(): Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }> {
     const committedPlayers = this.players
       .map(player => ({ player, committed: this.handContributions.get(player.id) || 0 }))
       .filter(entry => entry.committed > 0);
@@ -713,7 +718,7 @@ export class GameStateManager {
     }
 
     const levels = Array.from(new Set(committedPlayers.map(entry => entry.committed))).sort((a, b) => a - b);
-    const pots: Array<{ amount: number; eligiblePlayerIds: number[] }> = [];
+    const pots: Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }> = [];
     let previousLevel = 0;
 
     for (const level of levels) {
@@ -722,6 +727,7 @@ export class GameStateManager {
       if (amount > 0) {
         pots.push({
           amount,
+          ...(participants.length === 1 ? { isUncalled: true } : {}),
           eligiblePlayerIds: participants.filter(player => player.inGame).map(player => player.id)
         });
       }

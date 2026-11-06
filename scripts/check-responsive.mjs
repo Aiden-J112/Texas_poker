@@ -133,6 +133,7 @@ async function inspectAction(page, mode, name) {
 async function inspectSettlement(page, name, game) {
   const result = page.getByRole('region', { name: '本手结算' });
   await result.waitFor({ timeout: 20000 });
+  assert.equal(await result.getByText(/^Main Pot:/).count(), 1, 'fold-win main pot is not mislabeled as an uncalled return');
   for (const item of await result.locator(':scope > div').all()) await reachable(item);
   const again = page.getByRole('button', { name: '下一手', exact: true });
   await reachable(again, true);
@@ -199,6 +200,7 @@ try {
       assert.equal(settlement.totalPot, 3200, 'summary accounts for every contribution including return');
       assert.deepEqual(settlement.pots.map(pot => pot.amount), [900, 500, 600, 600, 400, 200]);
       assert.equal(settlement.pots.at(-1).eligiblePlayerIds.length, 1, 'unmatched 200 belongs only to its original player');
+      await reachable(result.getByText(/未跟注返还: \$200/));
       for (const pot of await result.getByText(/^(Main Pot|Side Pot)/).all()) await reachable(pot);
       for (const row of await result.locator(':scope > div').all()) await reachable(row);
       await reachable(page.getByRole('region', { name: '手牌说明', exact: true }));
@@ -246,6 +248,7 @@ try {
       const summary = states.findLast(state => state.showdownSummary)?.showdownSummary;
       assert.equal(summary.totalPot, 350);
       assert.deepEqual(summary.pots.map(pot => pot.amount), [300, 50], 'short call forms 300 contested and returns 50');
+      await reachable(page.getByRole('region', { name: '本手结算' }).getByText(/未跟注返还: \$50/));
       await reachable(page.getByRole('region', { name: '手牌说明', exact: true }));
       results.push({ name: `online-2-${viewport.width}x${viewport.height}-short-call`, actualCall: 140, contestedPot: 300, returned: 50 });
     } finally { host.close(); await page.close(); }

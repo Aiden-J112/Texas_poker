@@ -72,6 +72,7 @@ interface RoomClosedPayload {
 
 interface ShowdownPotResult {
   amount: number;
+  isUncalled?: boolean;
   eligiblePlayerIds: number[];
   winnerIds: number[];
 }
@@ -118,7 +119,7 @@ interface AdapterState {
   currentPlayerId: number | null;
   amountToCall: number;
   blinds: { small: number; big: number };
-  potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[] }>;
+  potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }>;
   showdownSummary: ShowdownSummary | null;
   canHumanAct: boolean;
   humanValidActions: string[];
@@ -494,7 +495,7 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
 
   const players = snapshot.players.map(player => {
     const seatIndex = room.seatIndexByPlayerId.get(player.id) ?? 0;
-    const canReveal = snapshot.state === 'showdown' && player.inGame && player.isActive;
+    const canReveal = snapshot.state === 'showdown' && room.showdownSummary?.reason === 'cards' && player.inGame && player.isActive;
     const canSeeCards = player.id === viewerId || canReveal;
     return {
       id: player.id,
