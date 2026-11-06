@@ -1,11 +1,12 @@
 # 项目结构与阶段梳理（AI 维护版）
 
-> 版本：v2.12
-> 更新日期：2026-11-07（最终审查收尾；旧功能保留原验收日期）
+> 版本：v2.13
+> 更新日期：2026-11-07（离桌返还复核补充；旧功能保留原验收日期）
 > 目标：在一次对话内让新进入的协作者快速理解“现在做什么、哪里改、要注意什么”。
 > 约定：本文件是当前状态与开发注意事项的“单点来源”，提交重要改动后要同步更新。
 
 ## 1. 当前在做什么（摘要）
+- 2026-11-07 返还复核补充：有效跟注目标降低后，BB 已投 10 并离桌、其他玩家只跟实际 7 时，未跟注 3 原来在比牌分支无收款人、弃牌分支错给胜者。核心单出资者层保留原出资者返还身份，单机／服务器两结算分支直接按原金额返还，公共展示 helper 排除纯返还赢家／平分／牌力标记；未修改连接或开桌流程。新增真实 WS Call／Fold 两例与 helper 两例，最终 `npm run check` 通过 24 文件、类型检查、前后端构建及原有 32 浏览器场景，三个汇总 `errors: []`。本轮最终证据 `output/review-fixes/18-check-departed-return-final.log`；第 17 轮的 Vite `504 Outdated Optimize Dep` 失败保留，测试 runner 已改为每实例独立临时缓存。前述两 P2 收尾与历史日期／日志继续保留，真机未验收。
 - 2026-11-07 最终审查收尾：修复短 BB=7 时名义跟注额与实际回应义务不一致，以及只有一名 All-in 时真实边池明细被隐藏的两项 P2。`GameStateManager.getCurrentBet()` 统一对外有效跟注目标，Call、Check、合法动作与 UI／AI 快照同源；内部保留多人名义 BB 和完整加注幅度。单机与 WS 覆盖 100/7 只扣 2／底池 14、多人弃牌后即时改用实际投入；两页面按底池数量展示全部明细，保留未跟注返还标签。新一轮 `npm run check` 通过 23 测试文件、类型检查、两端构建、原 22+6 及新 4 浏览器场景，三个汇总 `errors: []`，52 张截图本地保留；本轮完整日志 `output/review-fixes/10-check-final.log`，独立红绿证据见[审查收尾](综合回归与真机试玩_2026-11-06.md#2026-11-07-最终审查收尾)。下文 2026-11-06 记录保留其原日期和证据，不替代真机验收。
 - 2026-11-06 #6：`npm test` 逐文件隔离并聚合失败退出码，`npm run check` 串行执行测试、类型检查、两端构建与浏览器回归；23 个文件全部通过。旧核心 27 例独立构造公开操作局面；Jax 用固定种子复现随机 equity 跨分类导致的失败，保留原 mediumMade 断言与生产风格。同桌连续三手在单机和三个真实 WS 客户端中保持 2150 总筹码，覆盖短码限制、下一街边池、零码留座及只剩一人停止开手。补修双人短盲实际覆盖后自动补牌、fold-win 手牌隐私和未跟注返还文案。原 22 个布局场景与新增 6 个终桌恢复／下一手旋转场景通过且无浏览器错误；[完整记录及真机步骤](综合回归与真机试玩_2026-11-06.md)。本机 CSS 视口和 WS 通过，安卓／iOS 真机与真人跨设备联机仍待反馈。
 - 以下 #2–#5 保留各票交付时的验证记录；随后完成的综合自动回归以本节 #6 及[综合回归记录](综合回归与真机试玩_2026-11-06.md)为准，真机结果仍待用户反馈。
@@ -45,6 +46,7 @@
 - 测试：`src/app/__tests__/GameStateManager.test.ts`
 - #6 回归入口：`npm test`（23 文件）与 `npm run check`（测试 → TypeScript → Vite → tsup → 真实 Chrome）。最终日志 `output/issue6/16-check-final.log`；`output/playwright/responsive/results.json` 22 场景、`terminal-results.json` 6 场景均为 `errors: []`，46 张截图本地保留。执行环境、红绿证据及覆盖范围见[综合回归记录](综合回归与真机试玩_2026-11-06.md)，生成产物不提交，已跟踪的 `dist-server/index.js` 与源码同步构建提交。
 - 审查回归补充（2026-11-07）：`scripts/run-review.ts`／`check-review.mjs` 已接入 `check:responsive`，通过本地 `LocalGameOptions`、仅测试时的 Vite 构造参数注入和真实页面按钮，验证两模式 Call 2／扣 2 及单一 All-in 的 420 主池／20 边池金额和获奖者可访问；生产源码及远端协议没有测试开关。`review-results.json` 新增 4 场景，连同上方 22／6 场景，本轮共 32 场景。
+- 返还边界回归补充（2026-11-07）：`tests/uncalledReturn.ws.test.ts` 使用三真人 7/100/100，公开 `leave_room` 后分别 Call／Fold，验证原 BB 收回 3、pot=0、payouts 合计等于 24／22、总筹码 207、重复请求稳定及固定名单拒绝开手；`ShowdownUtils.test.ts` 共 6 例验证比牌／弃牌赢家及纯返还排除。测试数由此前 23 增至 24；完整证据与启动缓存失败记录见[复核补充](综合回归与真机试玩_2026-11-06.md#2026-11-07-离桌返还复核补充)。
 - #2 回归：`npx tsx src/app/__tests__/GameStateManager.allIn.test.ts`、`npx tsx src/app/__tests__/SimpleGameAdapter.allIn.test.ts`、`npx tsx tests/allIn.ws.test.ts`。2026-11-06 通过足额／不足额跟注、未跟注返还、弃牌、无人可行动、多人继续下注、重复／非法输入与联机手牌隐私；另通过 `npx tsc --noEmit`、前端构建、服务端构建（实际使用根目录已装工具的 Node CLI 等价执行）。
 - #3 回归：`npx tsx src/app/__tests__/GameStateManager.raiseRights.test.ts`（12 场景）、`npx tsx tests/raiseRights.adapter.test.ts`（5 场景，含 simple／jax）和 `npx tsx tests/raiseRights.ws.test.ts`（4 场景）。2026-11-06 通过短码越权加注拒绝且余额不变、未行动者完整加注重开、累计 189／190 边界、翻后首注 6 时最小完整总额 16、独立玩家基准、下一街边池和非法数值不改状态；合并 #2 后其三组回归也通过，类型检查和前／后端构建通过。本机 WebSocket 在沙箱内被 EACCES 拒绝，授权的隔离外重跑通过。
 - #5 回归：`npm run check:responsive` 一次启动本地单机／联机 Vite 与真实 WebSocket 服务；本地构造差异筹码，无生产调试端点。`scripts/check-responsive.mjs` 检查视口边界、中心点击命中、主要目标至少 44×44、真实动作与结算；`output/playwright/responsive/` 保存 36 张矩阵截图、4 张长边池／短 Call 截图和 `results.json`。2026-11-06 7 类 CSS 视口共 18 桌配置、另 4 个边界桌通过，控制台和运行时错误为零；类型检查及前／后端构建通过。截图本地留存，不把生成产物全量提交。真实移动浏览器工具栏／安全区及触控硬件未验收。

@@ -1,4 +1,6 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { createServer } from 'vite';
 import { createPokerServer } from '../server/createPokerServer';
 import type { LocalGameOptions } from '../src/app/types/localGameOptions';
@@ -7,6 +9,7 @@ import { checkReviewScenario } from './check-review.mjs';
 const output = process.env.RESPONSIVE_OUTPUT || 'output/playwright/responsive';
 const results: unknown[] = [];
 const errors: unknown[] = [];
+const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'texas-poker-review-'));
 await fs.mkdir(output, { recursive: true });
 try {
   for (const scenario of ['short-blind-call', 'single-all-in-side-pot']) {
@@ -28,6 +31,7 @@ try {
       for (const mode of ['solo', 'online']) {
         const frontend = await createServer({
           mode,
+          cacheDir: path.join(cacheRoot, scenario, mode),
           server: { host: '127.0.0.1', port: 0 },
           // Test-only Vite startup fixture passes LocalGameOptions to the real
           // adapter constructor. Production source/protocol has no debug API.
@@ -55,4 +59,9 @@ try {
   }
 } finally {
   await fs.writeFile(`${output}/review-results.json`, JSON.stringify({ results, errors }, null, 2));
+  const cacheTarget = path.resolve(cacheRoot);
+  if (path.dirname(cacheTarget) !== path.resolve(os.tmpdir()) || !path.basename(cacheTarget).startsWith('texas-poker-review-')) {
+    throw new Error('Unexpected review cache cleanup path');
+  }
+  await fs.rm(cacheTarget, { recursive: true, force: true });
 }

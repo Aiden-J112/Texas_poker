@@ -724,7 +724,10 @@ export class GameStateManager {
         pots.push({
           amount,
           ...(participants.length === 1 ? { isUncalled: true } : {}),
-          eligiblePlayerIds: participants.filter(player => player.inGame).map(player => player.id)
+          // A single contributor owns an uncalled return even after folding
+          // or leaving; contested layers still require a live hand.
+          eligiblePlayerIds: (participants.length === 1 ? participants : participants.filter(player => player.inGame))
+            .map(player => player.id)
         });
       }
       previousLevel = level;
