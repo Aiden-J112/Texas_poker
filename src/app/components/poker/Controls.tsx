@@ -16,6 +16,7 @@ interface ControlsProps {
   playerChips: number;
   potSize: number;
   disabled?: boolean;
+  validActions?: readonly string[];
 }
 
 export const Controls: React.FC<ControlsProps> = ({ 
@@ -30,12 +31,15 @@ export const Controls: React.FC<ControlsProps> = ({
   gameStage,
   playerChips,
   potSize,
-  disabled 
+  disabled,
+  validActions
 }) => {
   const normalizedMinRaise = Math.max(1, minRaiseSize);
-  // Ensure we don't exceed player chips (allow short all-in below min)
-  const safeMinRaise = Math.min(normalizedMinRaise, playerChips);
   const maxRaiseSize = Math.max(0, playerChips - callAmount);
+  // Ensure we don't exceed player chips (allow short all-in below min)
+  const safeMinRaise = Math.min(normalizedMinRaise, maxRaiseSize);
+  const allows = (action: string) => !disabled && (!validActions || validActions.includes(action));
+  const canRaise = allows('raise') && maxRaiseSize > 0;
   
   const [raiseAmount, setRaiseAmount] = useState(safeMinRaise);
 
@@ -51,12 +55,12 @@ export const Controls: React.FC<ControlsProps> = ({
   const setPercentage = (percent: number) => {
       const amount = Math.floor(potSize * percent);
       // Clamp between min and max
-      const clamped = Math.max(safeMinRaise, Math.min(amount, playerChips));
+      const clamped = Math.max(safeMinRaise, Math.min(amount, maxRaiseSize));
       setRaiseAmount(clamped);
   };
 
   const handleAllIn = () => {
-      setRaiseAmount(playerChips);
+      setRaiseAmount(maxRaiseSize);
   };
 
   const isCheckAction = callAmount <= 0;
@@ -72,6 +76,7 @@ export const Controls: React.FC<ControlsProps> = ({
     playerChips,
     isBetAction ? raiseAmount : callAmount + raiseAmount
   );
+  const actualCallAmount = Math.min(callAmount, playerChips);
 
   const handleThreeBb = () => {
       if (!canQuickThreeBb) return;
@@ -85,17 +90,20 @@ export const Controls: React.FC<ControlsProps> = ({
     )}>
       <button 
         onClick={onFold}
+        disabled={!allows('fold')}
         className="px-4 md:px-6 py-2 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg shadow-lg active:scale-95 transition-all text-sm md:text-base"
       >
         Fold
       </button>
       <button 
         onClick={isCheckAction ? onCheck : onCall}
+        disabled={!allows(isCheckAction ? 'check' : 'call')}
         className="px-4 md:px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-lg active:scale-95 transition-all text-sm md:text-base"
       >
-        {isCheckAction ? 'Check' : `Call ${callAmount}`}
+        {isCheckAction ? 'Check' : `Call ${actualCallAmount}${actualCallAmount < callAmount ? ' (All-in)' : ''}`}
       </button>
       
+      {canRaise && <>
       {/* Divider */}
       <div className="poker-controls-divider w-px h-10 bg-slate-700 mx-1 md:mx-2"></div>
 
@@ -134,7 +142,7 @@ export const Controls: React.FC<ControlsProps> = ({
                 aria-label="加注增量"
                 className="relative flex items-center select-none touch-none w-full h-4"
                 value={[raiseAmount]}
-                max={playerChips}
+                max={maxRaiseSize}
                 min={safeMinRaise}
                 step={10}
                 onValueChange={handleSliderChange}
@@ -153,6 +161,7 @@ export const Controls: React.FC<ControlsProps> = ({
             {isBetAction ? 'Bet' : 'Raise'}
           </button>
       </div>
+      </>}
     </div>
   );
 };

@@ -92,6 +92,14 @@ export class AIDecisionService {
 
     const raw = this.manager.chooseAction(aiPlayer, aiState);
     const decisionInsights = this.composeInsights(adaptiveStyle, raw.insights ?? fallbackManagerInsights);
+    // 策略建议可以偏向加注，但对外展示的动作和概率必须服从权威规则的权限。
+    const distribution = decisionInsights.strategy.distribution;
+    const validWeight = validActions.reduce((sum, action) => sum + (distribution[action] || 0), 0);
+    decisionInsights.strategy.validActions = [...validActions];
+    decisionInsights.strategy.distribution = Object.fromEntries(validActions.map(action => [
+      action,
+      validWeight > 0 ? (distribution[action] || 0) / validWeight : 1 / validActions.length
+    ]));
     return this.normalizeDecision(raw, snapshot, playerId, validActions, decisionInsights);
   }
 
