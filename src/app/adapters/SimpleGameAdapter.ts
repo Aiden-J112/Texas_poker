@@ -517,9 +517,10 @@ export class SimpleGameAdapter {
     if (activePlayers.length <= 1) {
       const winnerId = activePlayers[0]?.id ?? null;
       for (const pot of potBreakdown) {
-        if (winnerId !== null) {
-          potResults.push({ ...pot, winnerIds: [winnerId] });
-          payouts.set(winnerId, (payouts.get(winnerId) || 0) + pot.amount);
+        const recipientId = pot.isUncalled ? pot.eligiblePlayerIds[0] : winnerId;
+        if (recipientId !== null) {
+          potResults.push({ ...pot, winnerIds: [recipientId] });
+          payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
         } else {
           potResults.push({ ...pot, winnerIds: [] });
         }
@@ -551,6 +552,12 @@ export class SimpleGameAdapter {
     }
 
     for (const pot of potBreakdown) {
+      if (pot.isUncalled) {
+        const recipientId = pot.eligiblePlayerIds[0];
+        potResults.push({ ...pot, winnerIds: [recipientId] });
+        payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
+        continue;
+      }
       const eligibleIds = pot.eligiblePlayerIds.filter(id => solvedHands.has(id));
       if (eligibleIds.length === 0) {
         potResults.push({ ...pot, winnerIds: [] });

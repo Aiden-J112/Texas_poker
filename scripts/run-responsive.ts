@@ -1,4 +1,7 @@
 import { createServer } from 'vite';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { createPokerServer } from '../server/createPokerServer';
 
 // Local-only startup data gives the browser real unequal-stack side pots.
@@ -8,6 +11,7 @@ const poker = createPokerServer({
   stageTransitionDelayMs: 25
 });
 const frontends: Awaited<ReturnType<typeof createServer>>[] = [];
+const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'texas-poker-responsive-'));
 try {
   await new Promise<void>(resolve => poker.server.listen(0, '127.0.0.1', resolve));
   const address = poker.server.address();
@@ -15,7 +19,10 @@ try {
   process.env.WS_URL = `ws://127.0.0.1:${address.port}/ws`;
   process.env.VITE_WS_URL = process.env.WS_URL;
   for (const [mode, variable] of [['solo', 'SOLO_URL'], ['online', 'ONLINE_URL']]) {
-    const frontend = await createServer({ mode, server: { host: '127.0.0.1', port: 0 } });
+    const frontend = await createServer({
+      mode, cacheDir: path.join(cacheRoot, mode),
+      server: { host: '127.0.0.1', port: 0 }
+    });
     frontends.push(frontend);
     await frontend.listen();
     process.env[variable] = frontend.resolvedUrls?.local[0];
@@ -26,4 +33,9 @@ try {
 } finally {
   await Promise.all(frontends.map(frontend => frontend.close()));
   await poker.close();
+  const cacheTarget = path.resolve(cacheRoot);
+  if (path.dirname(cacheTarget) !== path.resolve(os.tmpdir()) || !path.basename(cacheTarget).startsWith('texas-poker-responsive-')) {
+    throw new Error('Unexpected browser cache cleanup path');
+  }
+  await fs.rm(cacheTarget, { recursive: true, force: true });
 }

@@ -603,7 +603,9 @@ var GameStateManager = class {
         pots.push({
           amount,
           ...participants.length === 1 ? { isUncalled: true } : {},
-          eligiblePlayerIds: participants.filter((player) => player.inGame).map((player) => player.id)
+          // A single contributor owns an uncalled return even after folding
+          // or leaving; contested layers still require a live hand.
+          eligiblePlayerIds: (participants.length === 1 ? participants : participants.filter((player) => player.inGame)).map((player) => player.id)
         });
       }
       previousLevel = level;
@@ -2474,13 +2476,13 @@ import pokersolver2 from "pokersolver";
 // src/app/utils/showdownUtils.ts
 var uniqueNumbers = (values) => Array.from(new Set(values));
 var getContestedPots = (pots) => {
-  return pots.filter((pot) => (pot.eligiblePlayerIds?.length || 0) > 1);
+  return pots.filter((pot) => !pot.isUncalled && (pot.eligiblePlayerIds?.length || 0) > 1);
 };
 var getShowdownDisplayWinnerIds = (pots = [], payouts = []) => {
   const contestedPots = getContestedPots(pots);
-  const sourcePots = contestedPots.length > 0 ? contestedPots : pots;
+  const sourcePots = contestedPots.length > 0 ? contestedPots : pots.filter((pot) => !pot.isUncalled);
   const winnerIds = uniqueNumbers(sourcePots.flatMap((pot) => pot.winnerIds || []));
-  if (winnerIds.length > 0) {
+  if (winnerIds.length > 0 || pots.length > 0) {
     return winnerIds;
   }
   return uniqueNumbers(
@@ -2492,10 +2494,7 @@ var getPrimaryShowdownWinnerId = (pots = [], payouts = []) => {
   return winnerIds.length === 1 ? winnerIds[0] : null;
 };
 var getWinnerIdSetForHandResults = (pots = [], fallbackWinnerIds = []) => {
-  const contestedWinnerIds = uniqueNumbers(
-    getContestedPots(pots).flatMap((pot) => pot.winnerIds || [])
-  );
-  const winnerIds = contestedWinnerIds.length > 0 ? contestedWinnerIds : uniqueNumbers(fallbackWinnerIds);
+  const winnerIds = pots.length > 0 ? getShowdownDisplayWinnerIds(pots) : uniqueNumbers(fallbackWinnerIds);
   return new Set(winnerIds);
 };
 
@@ -2653,9 +2652,10 @@ var createPokerServer = (options = {}) => {
     if (activePlayers.length <= 1) {
       const winnerId = activePlayers[0]?.id ?? null;
       for (const pot of potBreakdown) {
-        if (winnerId !== null) {
-          potResults.push({ ...pot, winnerIds: [winnerId] });
-          payouts.set(winnerId, (payouts.get(winnerId) || 0) + pot.amount);
+        const recipientId = pot.isUncalled ? pot.eligiblePlayerIds[0] : winnerId;
+        if (recipientId !== null) {
+          potResults.push({ ...pot, winnerIds: [recipientId] });
+          payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
         } else {
           potResults.push({ ...pot, winnerIds: [] });
         }
@@ -2683,6 +2683,12 @@ var createPokerServer = (options = {}) => {
       }
     }
     for (const pot of potBreakdown) {
+      if (pot.isUncalled) {
+        const recipientId = pot.eligiblePlayerIds[0];
+        potResults.push({ ...pot, winnerIds: [recipientId] });
+        payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
+        continue;
+      }
       const eligibleIds = pot.eligiblePlayerIds.filter((id) => solvedHands.has(id));
       if (eligibleIds.length === 0) {
         potResults.push({ ...pot, winnerIds: [] });

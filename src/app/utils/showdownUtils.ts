@@ -1,6 +1,7 @@
 export interface PotOutcomeLike {
   eligiblePlayerIds: number[];
   winnerIds: number[];
+  isUncalled?: boolean;
 }
 
 export interface PayoutLike {
@@ -11,7 +12,7 @@ export interface PayoutLike {
 const uniqueNumbers = (values: number[]): number[] => Array.from(new Set(values));
 
 const getContestedPots = (pots: PotOutcomeLike[]): PotOutcomeLike[] => {
-  return pots.filter(pot => (pot.eligiblePlayerIds?.length || 0) > 1);
+  return pots.filter(pot => !pot.isUncalled && (pot.eligiblePlayerIds?.length || 0) > 1);
 };
 
 export const getShowdownDisplayWinnerIds = (
@@ -19,10 +20,10 @@ export const getShowdownDisplayWinnerIds = (
   payouts: PayoutLike[] = []
 ): number[] => {
   const contestedPots = getContestedPots(pots);
-  const sourcePots = contestedPots.length > 0 ? contestedPots : pots;
+  const sourcePots = contestedPots.length > 0 ? contestedPots : pots.filter(pot => !pot.isUncalled);
   const winnerIds = uniqueNumbers(sourcePots.flatMap(pot => pot.winnerIds || []));
 
-  if (winnerIds.length > 0) {
+  if (winnerIds.length > 0 || pots.length > 0) {
     return winnerIds;
   }
 
@@ -43,7 +44,7 @@ export const getPrimaryShowdownWinnerId = (
 
 export const isShowdownSplitPot = (pots: PotOutcomeLike[] = []): boolean => {
   const contestedPots = getContestedPots(pots);
-  const sourcePots = contestedPots.length > 0 ? contestedPots : pots;
+  const sourcePots = contestedPots.length > 0 ? contestedPots : pots.filter(pot => !pot.isUncalled);
   return sourcePots.some(pot => (pot.winnerIds?.length || 0) > 1);
 };
 
@@ -51,11 +52,8 @@ export const getWinnerIdSetForHandResults = (
   pots: PotOutcomeLike[] = [],
   fallbackWinnerIds: number[] = []
 ): Set<number> => {
-  const contestedWinnerIds = uniqueNumbers(
-    getContestedPots(pots).flatMap(pot => pot.winnerIds || [])
-  );
-  const winnerIds = contestedWinnerIds.length > 0
-    ? contestedWinnerIds
+  const winnerIds = pots.length > 0
+    ? getShowdownDisplayWinnerIds(pots)
     : uniqueNumbers(fallbackWinnerIds);
   return new Set(winnerIds);
 };

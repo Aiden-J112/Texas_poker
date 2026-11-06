@@ -5,6 +5,14 @@
 > 补充日期：2026-11-06（#6 综合自动回归；下文保留各历史记录原日期）
 > 审查收尾：2026-11-07（本节使用独立证据，以下历史记录原日期不变）
 
+## 离桌未跟注返还复核（2026-11-07）
+
+- 现象：三真人 7/100/100、盲注 5/10，UTG 跟注全下 7，已投 10 的 BB 离桌。SB 跟 2 后，总底池 24 只派 21、剩余 3 滞留；SB 若弃牌，原 BB 的未跟注 3 被错给弃牌赢家。
+- 修复：单出资者层保留原出资者作为返还收款人，单机／服务器在比牌与弃牌结算中均直接返还原金额，不依赖仍在局资格或牌力评估。公共展示 helper 排除 `isUncalled` 层；离桌者可以收回自己筹码，但不成为争夺底池赢家／平分者。连接、离桌及名单变化拒绝开手的产品规则保持不变。
+- 新证据：`11-departed-return-ws-red.log` 记录 Call 漏派与 Fold 错派；`12-departed-return-winner-red.log`、`13-return-display-helper-red.log` 记录纯返还被误列赢家。WS 两例与 helper 6 例绿灯分别见 `14-departed-return-ws-green.log`、`15-return-display-helper-green.log`，均在 `output/review-fixes/`。
+- 最终完整验证：`output/review-fixes/18-check-departed-return-final.log` 退出 0，通过 24 测试文件、TypeScript、两端构建和 32 浏览器场景，三个汇总无错误，52 PNG 本地保留；同步重建跟踪的服务端产物。两条真实 WS 路径均 pot=0、payouts 合计等于 totalPot，207 总筹码守恒，重复请求和名单变化后的拒绝开手保留结果。
+- 中间失败保留：第 17 轮浏览器首桌未加载，实际依赖请求返回 `504 Outdated Optimize Dep`；原 JSON 保留为 `output/review-fixes/17-responsive-error.json`，未计入通过。测试 Vite 实例改用独立临时 `cacheDir` 后，第 18 轮完整通过；未改生产 Vite 配置或停止用户服务。以下旧日志不作为本轮验证；真机／真人跨设备验收仍待反馈。
+
 ## 最终审查修复并完整自动回归（2026-11-07）
 
 ### 短大盲的跟注显示与扣款仍使用名义 BB
