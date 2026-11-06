@@ -85,7 +85,7 @@ export const Controls: React.FC<ControlsProps> = ({
 
   return (
     <div className={clsx(
-      "flex items-center gap-2 md:gap-4 p-3 md:p-4 bg-slate-900/90 backdrop-blur rounded-xl border border-slate-700 shadow-2xl transition-opacity",
+      "poker-controls flex items-center gap-2 md:gap-4 p-3 md:p-4 bg-slate-900/90 backdrop-blur rounded-xl border border-slate-700 shadow-2xl transition-opacity",
       disabled && "opacity-50 pointer-events-none"
     )}>
       <button 
@@ -105,11 +105,11 @@ export const Controls: React.FC<ControlsProps> = ({
       
       {canRaise && <>
       {/* Divider */}
-      <div className="w-px h-10 bg-slate-700 mx-1 md:mx-2"></div>
+      <div className="poker-controls-divider w-px h-10 bg-slate-700 mx-1 md:mx-2"></div>
 
       {/* Bet / Raise Controls */}
-      <div className="flex items-center gap-3 md:gap-4">
-          <div className="flex flex-col w-40 md:w-64 gap-2">
+      <div className="poker-raise-controls flex items-center gap-3 md:gap-4">
+          <div className="poker-raise-input flex flex-col w-40 md:w-64 gap-2">
             <div className="flex justify-between items-center text-xs font-medium text-slate-300">
                <div className="flex gap-1">
                  {canQuickThreeBb && (
@@ -139,6 +139,7 @@ export const Controls: React.FC<ControlsProps> = ({
             </div>
             
             <Slider.Root 
+                aria-label="加注增量"
                 className="relative flex items-center select-none touch-none w-full h-4"
                 value={[raiseAmount]}
                 max={maxRaiseSize}
