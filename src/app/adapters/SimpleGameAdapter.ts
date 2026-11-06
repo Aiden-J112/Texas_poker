@@ -2,6 +2,7 @@ import { AIDecisionService, AIAction, AIActionDecision } from '../ai/engine/AIDe
 import { AIConfig } from '../ai/config/aiConfig';
 import { AIProfileId, normalizeProfileId } from '../ai/config/aiProfiles';
 import { GameStateManager } from '../services/GameStateManager';
+import type { LocalGameOptions } from '../types/localGameOptions';
 import pokersolver from 'pokersolver';
 import { HandResult } from '../components/poker/utils';
 import {
@@ -77,7 +78,7 @@ export class SimpleGameAdapter {
   private resolvedShowdownHandCounter = -1;
   private currentSetup: PlayerSetup = { seatCount: 3, botCount: 2, botProfileId: 'simple' };
 
-  constructor() {
+  constructor(private readonly options: LocalGameOptions = {}) {
     this.gameStateManager = new GameStateManager({
       minBet: 10,
       blinds: { small: 5, big: 10 },
@@ -149,6 +150,9 @@ export class SimpleGameAdapter {
   }
 
   isHumanTurn(): boolean {
+    if (this.pendingStageTransition !== null || this.gameStateManager.isBettingRoundComplete()) {
+      return false;
+    }
     const snapshot = this.gameStateManager.getSnapshot();
     if (snapshot.state === 'waiting' || snapshot.state === 'showdown') {
       return false;
@@ -319,7 +323,7 @@ export class SimpleGameAdapter {
       this.gameStateManager.nextState();
       this.notifyUpdate();
       this.autoPlayFromCurrentTurn();
-    }, 600);
+    }, this.options.stageTransitionDelayMs ?? 600);
   }
 
   private clearPendingStageTransition() {
@@ -341,8 +345,9 @@ export class SimpleGameAdapter {
       return true;
     }
 
-    const botDecision = this.botDecisionService.decideAction(snapshot, playerId, validActions);
-    const success = this.executeAction(playerId, botDecision.action, botDecision.amount);
+    const botDecision = this.options.decideBotAction?.(snapshot, playerId, validActions)
+      ?? this.botDecisionService.decideAction(snapshot, playerId, validActions);
+    const success = this.executeAction(playerId, botDecision.action, botDecision.amount ?? 0);
     if (success) {
       return true;
     }
@@ -463,7 +468,7 @@ export class SimpleGameAdapter {
     this.gameStateManager.addPlayer({
       id: 0,
       name: 'You',
-      chips: 1000,
+      chips: this.options.initialChips?.[0] ?? 1000,
       isDealer: false,
       isAI: false,
       position: 'Seat 1'
@@ -473,7 +478,7 @@ export class SimpleGameAdapter {
       this.gameStateManager.addPlayer({
         id: i,
         name: `Bot ${i}`,
-        chips: 1000,
+        chips: this.options.initialChips?.[i] ?? 1000,
         isDealer: false,
         isAI: true,
         position: `Seat ${i + 1}`
