@@ -11,7 +11,7 @@ const wsUrl = process.env.WS_URL || 'ws://127.0.0.1:3005/ws';
 const output = process.env.RESPONSIVE_OUTPUT || 'output/playwright/responsive';
 await fs.mkdir(output, { recursive: true });
 const browser = await chromium.launch({ headless: true, channel: process.env.BROWSER_CHANNEL || 'chrome' });
-const results = [], errors = [], staticWarnings = [];
+const results = [], errors = [];
 
 async function reachable(locator, touch = false) {
   await locator.scrollIntoViewIfNeeded();
@@ -32,16 +32,24 @@ async function newPage(viewport) {
   page.on('console', message => {
     if (message.type() !== 'error') return;
     const url = message.location().url;
-    // The app has no favicon. Record that known static 404 separately from
-    // runtime failures; do not suppress any other console error or request.
-    if (url.endsWith('/favicon.ico') && message.text().includes('404')) staticWarnings.push({ url, message: message.text() });
-    else errors.push({ url, message: message.text() });
+    errors.push({ url, message: message.text() });
   });
   await page.addInitScript(() => {
     let seed = 20261106;
     Math.random = () => ((seed = (1664525 * seed + 1013904223) >>> 0) / 4294967296);
   });
   return page;
+}
+async function nextMessage(socket, predicate) {
+  return await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { socket.off('message', onMessage); reject(new Error('Timed out waiting for WebSocket state')); }, 10000);
+    function onMessage(raw) {
+      const message = JSON.parse(String(raw));
+      if (!predicate(message)) return;
+      clearTimeout(timer); socket.off('message', onMessage); resolve(message);
+    }
+    socket.on('message', onMessage);
+  });
 }
 async function soloSetup(page, seats) {
   await page.goto(soloUrl);
@@ -52,7 +60,7 @@ async function soloSetup(page, seats) {
   await reachable(start, true); await start.click();
   return { cleanup: async () => {}, sent: [], states: [] };
 }
-async function onlineSetup(page, seats) {
+async function onlineSetup(page, seats, opponentAction = 'fold') {
   const states = [], sent = [], sockets = [], players = new Map();
   let hostId, roomCode, autoFold = false;
   page.on('websocket', socket => {
@@ -62,7 +70,11 @@ async function onlineSetup(page, seats) {
       if (message.type === 'game_state') {
         states.push(message.state);
         const current = message.state.currentPlayerId;
-        if (autoFold && current !== hostId && players.has(current)) players.get(current).send(JSON.stringify({ type: 'player_action', action: 'fold' }));
+        if (autoFold && current !== hostId && players.has(current)) {
+          const actor = message.state.players.find(player => player.id === current);
+          const action = opponentAction === 'fold' ? 'fold' : actor.chipsInPot < message.state.currentBet ? 'call' : 'check';
+          players.get(current).send(JSON.stringify({ type: 'player_action', action }));
+        }
       }
     });
     socket.on('framesent', ({ payload }) => sent.push(JSON.parse(String(payload))));
@@ -88,7 +100,7 @@ async function onlineSetup(page, seats) {
   }
   const start = page.getByRole('button', { name: 'Start Game', exact: true });
   await reachable(start, true); autoFold = true; await start.click();
-  return { states, sent, stopOpponents: () => { autoFold = false; }, cleanup: async () => { for (const ws of sockets) ws.close(); } };
+  return { states, sent, roomCode, hostId, stopOpponents: () => { autoFold = false; }, cleanup: async () => { for (const ws of sockets) ws.close(); } };
 }
 async function inspectAction(page, mode, name) {
   const fold = page.getByRole('button', { name: 'Fold', exact: true });
@@ -96,6 +108,11 @@ async function inspectAction(page, mode, name) {
   for (const label of ['Fold', /^(Call|Check)/, /^(Raise|Bet)$/]) await reachable(page.getByRole('button', { name: label, exact: true }), true);
   const hand = page.getByLabel('我的手牌', { exact: true });
   await reachable(hand);
+  const actor = page.getByRole('status', { name: '当前行动者', exact: true });
+  await reachable(actor);
+  const actorSeat = await page.getByRole('group', { name: /，当前行动者$/ }).getAttribute('aria-label');
+  assert.equal(await actor.innerText(), `当前行动者：${actorSeat.split('，筹码')[0]}`, 'fixed status names the actual highlighted actor');
+  await reachable(page.getByRole('region', { name: '手牌说明', exact: true }));
   assert.equal(await hand.getByRole('img').count(), 2, 'own cards remain beside controls');
   for (const seat of await page.getByRole('group', { name: /，筹码/ }).all()) await reachable(seat);
   await reachable(page.getByText('Pot:', { exact: true }).locator('..'));
@@ -105,6 +122,8 @@ async function inspectAction(page, mode, name) {
     await page.getByText('AI 建议', { exact: true }).click();
     await reachable(metrics);
     const close = page.getByRole('button', { name: '关闭建议' });
+    const advice = close.locator('..');
+    assert(await advice.evaluate(node => node.scrollHeight > node.clientHeight), 'long advice scrolls within its own region');
     await reachable(close, true); await close.click();
     assert.equal(await metrics.isVisible(), false, 'advice closes');
   }
@@ -137,13 +156,17 @@ try {
         if (viewport.width === 375 && seats === 2) {
           const readState = async () => ({
             hand: await page.getByLabel('我的手牌', { exact: true }).getByRole('img').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))),
-            seats: await page.getByRole('group', { name: /，筹码/ }).evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')))
+            seats: await page.getByRole('group', { name: /，筹码/ }).evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))),
+            actor: await page.getByRole('status', { name: '当前行动者', exact: true }).innerText(),
+            onlineActor: game.states.at(-1)?.currentPlayerId
           });
           const before = await readState();
           const joins = game.sent.filter(message => ['create_room', 'join_room'].includes(message.type)).length;
           await page.setViewportSize({ width: 667, height: 375 });
           assert.deepEqual(await readState(), before, 'rotation preserves cards, chips and actor');
           assert.equal(game.sent.filter(message => ['create_room', 'join_room'].includes(message.type)).length, joins, 'rotation preserves connection');
+          await reachable(page.getByRole('status', { name: '当前行动者', exact: true }));
+          assert.match(before.actor, /当前行动者：.+/, 'actor is explicitly visible beside controls');
           await page.setViewportSize(viewport);
         }
         await page.getByRole('button', { name: 'Fold', exact: true }).click();
@@ -154,8 +177,81 @@ try {
       } finally { await game?.cleanup(); await page.close(); }
     }
   }
+  // Raise an unequal-stack six-player table through the real All In + Raise
+  // buttons. Every opponent responds through the production WebSocket protocol.
+  for (const viewport of core) {
+    const page = await newPage(viewport); let game;
+    try {
+      game = await onlineSetup(page, 6, 'call');
+      const slider = page.getByRole('slider');
+      assert.equal(await slider.getAttribute('aria-valuemin'), '10');
+      assert.equal(await slider.getAttribute('aria-valuemax'), '990', 'raise increment excludes the 10 call');
+      await page.getByRole('button', { name: 'All In', exact: true }).click();
+      assert.equal(await slider.getAttribute('aria-valuenow'), '990');
+      await reachable(page.getByText('本次投入 $1000', { exact: true }));
+      await page.getByRole('button', { name: 'Raise', exact: true }).click();
+      const result = page.getByRole('region', { name: '本手结算' });
+      await result.waitFor({ timeout: 20000 });
+      const request = game.sent.find(message => message.type === 'player_action' && message.action === 'raise');
+      assert.equal(request?.amount, 990, 'All In sends raiseSize, not total contribution');
+      const settlement = game.states.findLast(state => state.showdownSummary)?.showdownSummary;
+      assert(settlement.pots.length >= 5, 'real all-in produces multiple side pots');
+      assert.equal(settlement.totalPot, 3200, 'summary accounts for every contribution including return');
+      assert.deepEqual(settlement.pots.map(pot => pot.amount), [900, 500, 600, 600, 400, 200]);
+      assert.equal(settlement.pots.at(-1).eligiblePlayerIds.length, 1, 'unmatched 200 belongs only to its original player');
+      for (const pot of await result.getByText(/^(Main Pot|Side Pot)/).all()) await reachable(pot);
+      for (const row of await result.locator(':scope > div').all()) await reachable(row);
+      await reachable(page.getByRole('region', { name: '手牌说明', exact: true }));
+      await page.screenshot({ path: `${output}/online-6-${viewport.width}x${viewport.height}-side-pots.png` });
+      results.push({ name: `online-6-${viewport.width}x${viewport.height}-side-pots`, potEntries: settlement.pots.length, contestedPots: 5, returned: 200, raiseSize: request.amount });
+    } finally { await game?.cleanup(); await page.close(); }
+  }
+  // A real browser joins an existing room in the short stack seat. The host
+  // raises to 200; the browser must show its actual remaining 140, not 190.
+  for (const viewport of core) {
+    const page = await newPage(viewport);
+    const host = new WebSocket(wsUrl);
+    try {
+      await new Promise(resolve => host.once('open', resolve));
+      const created = nextMessage(host, message => message.type === 'room_joined');
+      host.send(JSON.stringify({ type: 'create_room' }));
+      const room = await created;
+      host.send(JSON.stringify({ type: 'configure_room', seatCount: 2, botCount: 0 }));
+      const sent = [], states = [];
+      page.on('websocket', socket => {
+        socket.on('framesent', ({ payload }) => sent.push(JSON.parse(String(payload))));
+        socket.on('framereceived', ({ payload }) => {
+          const message = JSON.parse(String(payload));
+          if (message.type === 'game_state') states.push(message.state);
+        });
+      });
+      await page.goto(onlineUrl);
+      await page.getByText('状态：在线', { exact: true }).waitFor();
+      await page.getByPlaceholder('输入昵称').fill('短码玩家甲乙丙丁戊己庚辛壬癸');
+      await page.getByPlaceholder('例如 ABC12').fill(room.code);
+      const join = page.getByRole('button', { name: '加入房间', exact: true });
+      await reachable(join, true); await join.click();
+      await page.getByText('等待房主开始游戏...', { exact: true }).waitFor();
+      const started = nextMessage(host, message => message.type === 'game_state' && message.state.stage === 'pre-flop');
+      host.send(JSON.stringify({ type: 'start_game' })); await started;
+      host.send(JSON.stringify({ type: 'player_action', action: 'raise', amount: 190 }));
+      const call = page.getByRole('button', { name: 'Call 140 (All-in)', exact: true });
+      await call.waitFor(); await reachable(call, true);
+      assert.equal(await page.getByRole('button', { name: /^(Raise|Bet|All In)$/ }).count(), 0, 'short call has no raise controls');
+      await page.screenshot({ path: `${output}/online-2-${viewport.width}x${viewport.height}-short-call.png` });
+      await call.click();
+      await page.getByRole('region', { name: '本手结算' }).waitFor({ timeout: 20000 });
+      assert(sent.some(message => message.type === 'join_room' && message.code === room.code), 'join button sends requested room code');
+      assert(sent.some(message => message.type === 'player_action' && message.action === 'call'), 'short call button sends actual action');
+      const summary = states.findLast(state => state.showdownSummary)?.showdownSummary;
+      assert.equal(summary.totalPot, 350);
+      assert.deepEqual(summary.pots.map(pot => pot.amount), [300, 50], 'short call forms 300 contested and returns 50');
+      await reachable(page.getByRole('region', { name: '手牌说明', exact: true }));
+      results.push({ name: `online-2-${viewport.width}x${viewport.height}-short-call`, actualCall: 140, contestedPot: 300, returned: 50 });
+    } finally { host.close(); await page.close(); }
+  }
   assert.deepEqual(errors, [], 'no browser console/runtime errors');
 } finally {
-  await fs.writeFile(`${output}/results.json`, JSON.stringify({ results, errors, staticWarnings }, null, 2));
+  await fs.writeFile(`${output}/results.json`, JSON.stringify({ results, errors }, null, 2));
   await browser.close();
 }

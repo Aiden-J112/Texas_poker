@@ -5,6 +5,7 @@
     "type": "module",
     "scripts": {
         "build": "vite build",
+        "check:responsive": "tsx scripts/run-responsive.ts",
         "dev": "vite",
         "dev:solo": "vite --mode solo",
         "dev:online": "vite --mode online",

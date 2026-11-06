@@ -879,6 +879,11 @@ export const IntegratedPokerGame: React.FC = () => {
       </div>
       <div className="poker-sidebar">
       {gameState.stage !== 'idle' && roomCode && (
+        <div role="status" aria-label="当前行动者" className="poker-turn-status">
+          当前行动者：{gameState.stage === 'showdown' ? '本手已结束' : legacyPlayers.find(player => player.id === gameState.currentPlayerId)?.name || '等待行动'}
+        </div>
+      )}
+      {gameState.stage !== 'idle' && roomCode && (
         <div className="poker-action-zone" aria-label="玩家操作区">
           {gameState.stage !== 'showdown' && (
             <Controls
@@ -899,7 +904,7 @@ export const IntegratedPokerGame: React.FC = () => {
           )}
 
           {humanPlayer && (
-            <div className="poker-hand-preview bg-black/90 backdrop-blur-md text-white px-4 py-3 rounded-xl border border-yellow-500/40 shadow-2xl max-w-[260px]">
+            <div role="region" aria-label="手牌说明" className="poker-hand-preview bg-black/90 backdrop-blur-md text-white px-4 py-3 rounded-xl border border-yellow-500/40 shadow-2xl max-w-[260px]">
               <div className="poker-hand-cards" aria-label="我的手牌">
                 {humanPlayer.cards.map(card => <Card key={card.id} card={card} />)}
               </div>

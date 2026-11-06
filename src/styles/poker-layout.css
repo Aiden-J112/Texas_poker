@@ -79,6 +79,7 @@
 .poker-player-description { max-width: 100%; overflow-wrap: anywhere; text-align: center; }
 .poker-sidebar { min-width: 0; max-height: 70dvh; overflow: auto; overscroll-behavior: contain; }
 .poker-sidebar:empty { display: none; }
+.poker-turn-status { position: sticky; top: 0; z-index: 1; padding: 6px 10px; margin-bottom: 6px; background: #0f172a; color: #fde68a; font-size: 12px; overflow-wrap: anywhere; }
 .poker-action-zone { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 1152px; margin: auto; }
 .poker-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; min-width: 0; gap: 6px; padding: 8px; }
 .poker-controls button, .poker-game button, .poker-game select, .poker-game input,
