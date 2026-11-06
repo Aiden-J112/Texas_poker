@@ -1,11 +1,12 @@
 # 项目结构与阶段梳理（AI 维护版）
 
 > 版本：v2.9
-> 更新日期：2026-11-05（流程与文档治理；游戏功能记录截至 2026-03-28，本轮未重新验收）
+> 更新日期：2026-11-06（补充 #2 All-in 回应与跨模式自动化验证；旧功能保留原验收日期）
 > 目标：在一次对话内让新进入的协作者快速理解“现在做什么、哪里改、要注意什么”。
 > 约定：本文件是当前状态与开发注意事项的“单点来源”，提交重要改动后要同步更新。
 
 ## 1. 当前在做什么（摘要）
+- 2026-11-06 #2：修复仅剩一名有筹码玩家仍欠跟注时提前推进；单机／联机等待其跟注或弃牌，无需回应时自动补牌。阶段等待拒绝重复动作，无有筹码对手时禁止加注。本票引擎、单机适配器和真实 localhost WebSocket 回归通过；手机／真人联机验收仍待执行，操作区合法按钮随 #3 合并验收。
 - 主线目标：稳定下注规则与回合推进，保证行为与德州扑克规则一致。
 - 当前重点：已有 simple／jax 档位的体验核对、AI 调优与回归（规则一致性、下注尺度、合法动作兜底）。
 - 2026-11-05 流程初始化完成：GitHub Issues、五个默认 triage 标签、`docs/agents/` 配置、根目录术语表及 ADR 目录已建立；原开发规则已适配本项目。新任务与旧 BUG／历史资料的维护边界见 [文档索引](README.md)。尚未拆票或开始 APK 开发。
@@ -27,6 +28,7 @@
 - 单机入口：`src/app/components/poker/SoloPokerGame.tsx`
 - 控制面板：`src/app/components/poker/Controls.tsx`
 - 联机服务器入口：`server/index.ts`
+- 联机服务工厂：`server/createPokerServer.ts`；默认生产配置不变，`LocalGameOptions` 仅从本地构造注入固定筹码、Bot 动作和阶段延时，远端消息不可设置。
 - 核心规则与状态机：`src/app/services/GameStateManager.ts`
 - 适配层（离线参考）：`src/app/adapters/SimpleGameAdapter.ts`
 - AI 入口：`src/app/ai/engine/AIDecisionService.ts`
@@ -34,6 +36,7 @@
 - 类型定义：`src/app/types/gameTypes.ts`
 - 联机部署：`docs/联机对战部署指南.md`
 - 测试：`src/app/__tests__/GameStateManager.test.ts`
+- #2 回归：`npx tsx src/app/__tests__/GameStateManager.allIn.test.ts`、`npx tsx src/app/__tests__/SimpleGameAdapter.allIn.test.ts`、`npx tsx tests/allIn.ws.test.ts`。2026-11-06 通过足额／不足额跟注、未跟注返还、弃牌、无人可行动、多人继续下注、重复／非法输入与联机手牌隐私；另通过 `npx tsc --noEmit`、前端构建、服务端构建（实际使用根目录已装工具的 Node CLI 等价执行）。
 
 ## 3. 联机数据流（实际运行路径）
 1. UI 连接 WebSocket -> 创建/加入房间
