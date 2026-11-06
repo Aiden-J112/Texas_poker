@@ -482,7 +482,7 @@ export class GameStateManager {
 
     // 检查是否可以过牌（当前没有未跟上的下注）
     const epsilon = 0.001;
-    if (Math.abs(player.chipsInPot - this.currentBet) > epsilon) {
+    if (player.chipsInPot + epsilon < this.getCurrentBet()) {
       return { success: false, message: 'Cannot check when there is an outstanding bet' };
     }
 
@@ -508,7 +508,7 @@ export class GameStateManager {
       return { success: false, message: 'Player not found' };
     }
 
-    const amountToCall = this.currentBet - player.chipsInPot;
+    const amountToCall = this.getCurrentBet() - player.chipsInPot;
     
     // 如果没有需要跟注的金额，则执行过牌
     if (amountToCall <= 0) {
@@ -594,11 +594,7 @@ export class GameStateManager {
       // An all-in opponent cannot act again, but the remaining player still
       // owns a call/fold decision until their outstanding amount is covered.
       const remaining = playersAbleToAct[0];
-      // A short all-in blind does not create a nominal BB call when nobody
-      // can contest that extra amount. With two funded players the normal
-      // currentBet/BB bring-in still applies below.
-      const coveredBet = Math.max(0, ...activePlayers.filter(player => player.id !== remaining.id).map(player => player.chipsInPot));
-      return remaining.chipsInPot + 0.001 >= coveredBet;
+      return remaining.chipsInPot + 0.001 >= this.getCurrentBet();
     }
 
     // 检查所有可行动玩家是否都已行动且下注金额相等
@@ -660,7 +656,7 @@ export class GameStateManager {
       players: this.players.map(p => ({ ...p })),
       communityCards: this.communityCards.map(c => ({ ...c })),
       pot: this.pot,
-      currentBet: this.currentBet,
+      currentBet: this.getCurrentBet(),
       lastRaiseSize: this.lastRaiseSize,
       currentPlayerIndex: this.currentPlayerIndex,
       blinds: { ...this.blinds },
@@ -679,7 +675,7 @@ export class GameStateManager {
     if (player.chips <= 0) return [];
 
     const actions: string[] = ['fold'];
-    const amountToCall = this.currentBet - player.chipsInPot;
+    const amountToCall = Math.max(0, this.getCurrentBet() - player.chipsInPot);
 
     if (Math.abs(amountToCall) < 0.001) {
       // 没有待跟注金额
@@ -742,7 +738,20 @@ export class GameStateManager {
     }
   }
   public getPot(): number { return this.pot; }
-  public getCurrentBet(): number { return this.currentBet; }
+  public getCurrentBet(): number {
+    const activePlayers = this.getActiveInGamePlayers();
+    const fundedPlayers = activePlayers.filter(player => player.chips > 0);
+    // Keep the nominal BB/raise baseline while opponents can still respond.
+    // Once folds or all-ins leave one funded player, only actual opposing
+    // commitments can be called. Snapshots, AI, legal actions and call() all
+    // consume this same live target rather than inventing an uncalled layer.
+    if (activePlayers.length > 1 && fundedPlayers.length === 1) {
+      return Math.max(0, ...activePlayers
+        .filter(player => player.id !== fundedPlayers[0].id)
+        .map(player => player.chipsInPot));
+    }
+    return this.currentBet;
+  }
   public getCurrentPlayerIndex(): number { return this.currentPlayerIndex; }
   public getCommunityCards(): Array<{ suit: string; rank: string; id?: string }> { return [...this.communityCards]; }
   public getBlinds(): BlindStructure { return { ...this.blinds }; }

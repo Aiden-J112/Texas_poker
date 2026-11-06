@@ -22,6 +22,7 @@ try {
   }
   await import('./check-responsive.mjs');
   await import('./check-terminal.mjs');
+  await import('./run-review.ts');
 } finally {
   await Promise.all(frontends.map(frontend => frontend.close()));
   await poker.close();
