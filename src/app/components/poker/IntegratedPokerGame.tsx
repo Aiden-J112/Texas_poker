@@ -46,6 +46,7 @@ interface PlayerState {
   chips: number;
   cards: CardType[];
   isActive: boolean;
+  isSittingOut: boolean;
   position: 'bottom' | 'top' | 'left' | 'right' | 'top-left' | 'top-right';
   chipsInPot?: number;
   isDealer?: boolean;
@@ -59,6 +60,8 @@ interface FlyingChip {
 }
 
 interface GameStateData {
+  canStartHand: boolean;
+  startHandBlockedReason: string | null;
   stage: GameStage;
   players: Array<{
     id: number;
@@ -66,6 +69,7 @@ interface GameStateData {
     chips: number;
     cards: CardType[];
     isActive: boolean;
+    isSittingOut: boolean;
     chipsInPot: number;
     isDealer: boolean;
     isAI: boolean;
@@ -174,6 +178,8 @@ const buildHandPreview = (holeCards: CardType[], communityCards: CardType[]) => 
 };
 
 const initialGameState: GameStateData = {
+  canStartHand: false,
+  startHandBlockedReason: null,
   stage: 'idle',
   players: [],
   communityCards: [],
@@ -301,6 +307,7 @@ export const IntegratedPokerGame: React.FC = () => {
                 chips: 1000,
                 cards: [],
                 isActive: true,
+                isSittingOut: false,
                 chipsInPot: 0,
                 isDealer: false,
                 isAI: player.isAI,
@@ -381,6 +388,7 @@ export const IntegratedPokerGame: React.FC = () => {
       chips: 1000,
       cards: [],
       isActive: true,
+      isSittingOut: false,
       chipsInPot: 0,
       isDealer: false,
       isAI: player.isAI,
@@ -400,6 +408,7 @@ export const IntegratedPokerGame: React.FC = () => {
         chips: player.chips,
         cards: player.cards,
         isActive: player.isActive,
+        isSittingOut: player.isSittingOut,
         chipsInPot: player.chipsInPot || 0,
         isDealer: player.isDealer || false,
         seatIndex: relativeSeat,
@@ -433,8 +442,20 @@ export const IntegratedPokerGame: React.FC = () => {
 
   const startGame = useCallback(() => {
     if (!isHost) return;
+    if (gameState.stage !== 'idle' && !gameState.canStartHand) return;
     sendMessage({ type: 'start_game' });
-  }, [isHost, sendMessage]);
+  }, [gameState.stage, gameState.canStartHand, isHost, sendMessage]);
+
+  const returnToLobby = useCallback(() => {
+    sendMessage({ type: 'leave_room' });
+    setRoomCode(null);
+    setRoomPlayers([]);
+    setGameState(initialGameState);
+    setHostId(null);
+    setPlayerId(null);
+    setErrorMessage(null);
+    setCopyStatus(null);
+  }, [sendMessage]);
 
   const handleFold = useCallback(() => {
     if (!gameState.canHumanAct) return;
@@ -647,6 +668,7 @@ export const IntegratedPokerGame: React.FC = () => {
                   cards={player.cards}
                   chipsInPot={player.chipsInPot || 0}
                   isActive={player.isActive}
+                  isSittingOut={player.isSittingOut}
                   isCurrentTurn={gameState.currentPlayerId === player.id && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
                   isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
                   handDescription={handResults.find(r => r.playerId === player.id)?.handName}
@@ -714,14 +736,25 @@ export const IntegratedPokerGame: React.FC = () => {
               </div>
             )}
 
-            {isHost && (
-              <button
-                onClick={startGame}
-                className="ml-2 px-5 py-2 bg-yellow-500 text-black text-sm font-bold rounded-full hover:bg-yellow-400 transition-colors whitespace-nowrap"
-              >
-                Play Again
-              </button>
+            {!gameState.canStartHand && (
+              <p role="status" className="max-w-sm text-center text-sm text-amber-200">
+                {gameState.startHandBlockedReason} 返回大厅重新建房可重新开桌。
+              </p>
             )}
+            <div className="flex flex-wrap justify-center gap-2">
+              {isHost && (
+                <button
+                  onClick={startGame}
+                  disabled={!gameState.canStartHand}
+                  className="ml-2 px-5 py-2 bg-yellow-500 text-black text-sm font-bold rounded-full hover:bg-yellow-400 transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  下一手
+                </button>
+              )}
+              <button onClick={returnToLobby} className="px-5 py-2 bg-slate-700 text-white text-sm font-bold rounded-full hover:bg-slate-600 transition-colors">
+                返回大厅
+              </button>
+            </div>
           </motion.div>
         )}
 
@@ -848,6 +881,7 @@ export const IntegratedPokerGame: React.FC = () => {
               <div className="mt-4 text-sm text-slate-200">
                 当前玩家：{displayPlayers.map(player => player.name).join(' / ') || '等待加入'}
               </div>
+              <p className="mt-2 text-xs text-slate-300">开始后本桌名单保持不变，不自动补码；变更座位或参与者请返回大厅重新建房。</p>
 
               <div className="mt-6 flex flex-col items-center gap-2">
                 {isHost ? (

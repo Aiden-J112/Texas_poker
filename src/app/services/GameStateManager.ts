@@ -36,7 +36,7 @@ export class GameStateManager {
       minBet: config?.minBet || 10,
       blinds: config?.blinds || { small: 5, big: 10 },
       maxPlayers: config?.maxPlayers || 6,
-      startingChips: config?.startingChips || 1000
+      startingChips: config?.startingChips ?? 1000
     };
 
     this.reset();
@@ -82,21 +82,14 @@ export class GameStateManager {
    * 轮转庄家到下一位玩家
    */
   public rotateDealer(): void {
-    if (this.players.length < 2) return;
-    
-    // 找到当前庄家
     const currentDealerIndex = this.players.findIndex(p => p.isDealer);
-    let nextDealerIndex: number;
-    
-    if (currentDealerIndex === -1) {
-      // 如果没有庄家，设置第一个玩家为庄家
-      nextDealerIndex = 0;
-    } else {
-      // 轮转到下一位玩家
-      nextDealerIndex = (currentDealerIndex + 1) % this.players.length;
+    for (let offset = 1; offset <= this.players.length; offset++) {
+      const index = (currentDealerIndex + offset) % this.players.length;
+      if (this.players[index].chips > 0) {
+        this.setDealer(this.players[index].id);
+        return;
+      }
     }
-    
-    this.setDealer(this.players[nextDealerIndex].id);
   }
 
   /**
@@ -128,7 +121,7 @@ export class GameStateManager {
       isActive: false,
       hasActed: false,
       isAI: player.isAI ?? false,
-      chips: player.chips || this.config.startingChips
+      chips: player.chips ?? this.config.startingChips
     };
 
     this.players.push(newPlayer);
@@ -151,10 +144,7 @@ export class GameStateManager {
    * @returns 是否开始成功
    */
   public startGame(): boolean {
-    // 检查玩家数量
-    if (this.players.length < 2) {
-      return false;
-    }
+    if (!this.getHandStartAvailability().canStartHand) return false;
 
     // 重置游戏状态
     this.state = 'betting';
@@ -169,9 +159,9 @@ export class GameStateManager {
     
     // 重置玩家状态
     for (const player of this.players) {
-      player.inGame = true;
+      player.inGame = player.chips > 0;
       player.chipsInPot = 0;
-      player.isActive = true;
+      player.isActive = player.inGame;
       player.hasActed = false;
       player.cards = [];
       // 保留庄家标记，在游戏开始时不重置
@@ -209,6 +199,18 @@ export class GameStateManager {
     return true;
   }
 
+  public getHandStartAvailability(): { canStartHand: boolean; startHandBlockedReason: string | null } {
+    let reason: string | null = null;
+    if (this.state !== 'waiting' && this.state !== 'showdown') {
+      reason = '当前手牌尚未结束，请等待结算。';
+    } else if (this.pot > 0) {
+      reason = '上一手尚未完成结算。';
+    } else if (this.players.filter(player => player.chips > 0).length < 2) {
+      reason = '至少两名有筹码玩家才能继续发牌；零筹码玩家留座观看，不自动补码。';
+    }
+    return { canStartHand: reason === null, startHandBlockedReason: reason };
+  }
+
   private createShuffledDeck(): Array<{ suit: string; rank: string; id: string }> {
     const deck: Array<{ suit: string; rank: string; id: string }> = [];
     for (const suit of this.suits) {
@@ -229,7 +231,7 @@ export class GameStateManager {
 
   private dealHoleCards(): void {
     for (const player of this.players) {
-      if (this.deck.length >= 2) {
+      if (player.inGame && this.deck.length >= 2) {
         player.cards = [this.deck.pop()!, this.deck.pop()!];
       } else {
         player.cards = [];
@@ -251,17 +253,22 @@ export class GameStateManager {
 
   private getSmallBlindIndex(dealerIndex: number): number {
     // heads-up: 庄家同时是小盲
-    if (this.players.length === 2) {
+    if (this.players.filter(player => player.inGame).length === 2) {
       return dealerIndex;
     }
-    return (dealerIndex + 1) % this.players.length;
+    return this.findNextInGamePlayerIndex(dealerIndex);
   }
 
   private getBigBlindIndex(dealerIndex: number): number {
-    if (this.players.length === 2) {
-      return (dealerIndex + 1) % this.players.length;
+    return this.findNextInGamePlayerIndex(this.getSmallBlindIndex(dealerIndex));
+  }
+
+  private findNextInGamePlayerIndex(fromIndex: number): number {
+    for (let offset = 1; offset <= this.players.length; offset++) {
+      const index = (fromIndex + offset) % this.players.length;
+      if (this.players[index].inGame) return index;
     }
-    return (dealerIndex + 2) % this.players.length;
+    return -1;
   }
 
   /**

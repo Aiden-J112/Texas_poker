@@ -94,6 +94,8 @@ interface ShowdownSummary {
 }
 
 interface AdapterState {
+  canStartHand: boolean;
+  startHandBlockedReason: string | null;
   stage: string;
   players: Array<{
     id: number;
@@ -101,6 +103,7 @@ interface AdapterState {
     chips: number;
     cards: Array<{ suit: string; rank: string; id?: string }>;
     isActive: boolean;
+    isSittingOut: boolean;
     chipsInPot: number;
     isDealer: boolean;
     isAI: boolean;
@@ -268,6 +271,23 @@ const buildRoomState = (room: Room): RoomStatePayload => {
     botProfile: room.botProfile,
     players
   };
+};
+
+const hasUnchangedRoster = (room: Room): boolean => {
+  if (!room.game) return false;
+  const humanIds = room.joinOrder.filter(id => room.connections.has(id));
+  const existingIds = new Set(room.game.getPlayers().map(player => player.id));
+  return existingIds.size === humanIds.length + room.botCount
+    && humanIds.every(id => existingIds.has(id))
+    && room.botPlayerIds.length === room.botCount
+    && room.botPlayerIds.every(id => existingIds.has(id));
+};
+
+const getHandStartAvailability = (room: Room) => {
+  if (!hasUnchangedRoster(room)) {
+    return { canStartHand: false, startHandBlockedReason: '本桌参与名单已变化，请返回大厅重新建房；已有结算与筹码保持不变。' };
+  }
+  return room.game!.getHandStartAvailability();
 };
 
 const mapStage = (stage: GameStateSnapshot['state']): string => {
@@ -482,6 +502,7 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
       chips: player.chips,
       cards: canSeeCards ? player.cards : [],
       isActive: player.inGame && player.isActive,
+      isSittingOut: player.chips <= 0 && (!player.inGame || snapshot.state === 'waiting' || snapshot.state === 'showdown'),
       chipsInPot: player.chipsInPot,
       isDealer: player.isDealer || false,
       isAI: player.isAI ?? false,
@@ -493,6 +514,7 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
   const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
 
   return {
+    ...getHandStartAvailability(room),
     stage: mapStage(snapshot.state),
     players,
     communityCards: snapshot.communityCards,
@@ -705,31 +727,27 @@ const handleStartGame = (room: Room) => {
   }
 
   const totalPlayers = humanIds.length + room.botCount;
-  if (totalPlayers < 2) {
+  if (!room.game && totalPlayers < 2) {
     throw new Error('Need at least 2 players (including bots) to start.');
   }
 
-  clearPendingStageTransition(room);
-  const canReuseExistingGame = (() => {
-    if (!room.game) return false;
-    const state = room.game.getState();
-    if (state !== 'waiting' && state !== 'showdown') {
-      return false;
-    }
-    const existingPlayers = room.game.getPlayers();
-    if (existingPlayers.length !== totalPlayers) return false;
-    const existingIds = new Set(existingPlayers.map(player => player.id));
-    if (!humanIds.every(id => existingIds.has(id))) return false;
-    if (room.botPlayerIds.length !== room.botCount) return false;
-    if (room.botPlayerIds.some(id => !existingIds.has(id))) return false;
-    return true;
-  })();
+  if (room.game && room.game.getState() !== 'waiting' && room.game.getState() !== 'showdown') {
+    throw new Error('当前手牌尚未结束，请等待结算。');
+  }
 
-  if (canReuseExistingGame && room.game) {
+  clearPendingStageTransition(room);
+  const canReuseExistingGame = hasUnchangedRoster(room);
+
+  if (room.game) {
     const snapshot = room.game.getSnapshot();
     if (snapshot.state === 'showdown') {
       resolveShowdownIfNeeded(room, snapshot);
     }
+    if (!canReuseExistingGame) {
+      throw new Error('本桌参与名单已变化，请返回大厅重新建房；已有结算与筹码保持不变。');
+    }
+    const availability = room.game.getHandStartAvailability();
+    if (!availability.canStartHand) throw new Error(availability.startHandBlockedReason!);
   }
 
   room.handCounter += 1;
@@ -746,9 +764,7 @@ const handleStartGame = (room: Room) => {
       }
     }
 
-    if (!room.aiDecisionService) {
-      room.aiDecisionService = AIDecisionService.fromProfile(room.botProfile, -1);
-    }
+    room.aiDecisionService = AIDecisionService.fromProfile(room.botProfile, -1);
     room.aiDecisionService.resetLearning();
 
     const started = room.game.startGame();
@@ -810,7 +826,7 @@ const handleStartGame = (room: Room) => {
 
   const started = room.game.startGame();
   if (!started) {
-    throw new Error('Failed to start game.');
+    throw new Error(room.game.getHandStartAvailability().startHandBlockedReason || 'Failed to start game.');
   }
 
   room.aiDecisionService.beginHand(room.game.getSnapshot());
@@ -998,6 +1014,10 @@ wss.on('connection', ws => {
           sendError(ws, 'Room not found.');
           return;
         }
+        if (room.game) {
+          sendError(ws, '本桌已开始，参与名单保持不变；请返回大厅重新建房。');
+          return;
+        }
 
         const humanIds = room.joinOrder.filter(id => room.connections.has(id));
         const maxHumans = room.seatCount - room.botCount;
@@ -1046,6 +1066,10 @@ wss.on('connection', ws => {
         const humanCount = room.joinOrder.filter(id => room.connections.has(id)).length;
         if (humanCount > seatCount - botCount) {
           botCount = Math.max(0, seatCount - humanCount);
+        }
+        if (room.game && (seatCount !== room.seatCount || botCount !== room.botCount)) {
+          sendError(ws, '本桌已开始，座位与参与名单保持不变；请返回大厅重新建房。');
+          return;
         }
         const botProfile = normalizeProfileId(payload.botProfile || room.botProfile);
         room.seatCount = seatCount;
@@ -1111,4 +1135,3 @@ return {
   }
 };
 };
-

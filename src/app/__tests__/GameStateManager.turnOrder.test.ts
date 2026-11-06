@@ -54,6 +54,8 @@ const getBlindAndTurnInfo = (game: GameStateManager) => {
 
 const goToWaiting = (game: GameStateManager) => {
   while (game.getState() !== 'waiting') {
+    // 轮转用例固定发放给首座，不比较牌力；新开手前必须通过公开接口结清底池。
+    if (game.getState() === 'showdown') game.awardPot(game.getPlayers()[0].id);
     game.nextState();
   }
 };

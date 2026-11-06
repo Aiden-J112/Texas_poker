@@ -22,6 +22,7 @@ interface PlayerState {
   chips: number;
   cards: CardType[];
   isActive: boolean;
+  isSittingOut: boolean;
   position: 'bottom' | 'top' | 'left' | 'right' | 'top-left' | 'top-right';
   chipsInPot?: number;
   isDealer?: boolean;
@@ -35,6 +36,8 @@ interface FlyingChip {
 }
 
 interface GameStateData {
+  canStartHand: boolean;
+  startHandBlockedReason: string | null;
   stage: GameStage;
   players: Array<{
     id: number;
@@ -42,6 +45,7 @@ interface GameStateData {
     chips: number;
     cards: CardType[];
     isActive: boolean;
+    isSittingOut: boolean;
     chipsInPot: number;
     isDealer: boolean;
     isAI: boolean;
@@ -150,6 +154,8 @@ const buildHandPreview = (holeCards: CardType[], communityCards: CardType[]) => 
 };
 
 const initialGameState: GameStateData = {
+  canStartHand: false,
+  startHandBlockedReason: null,
   stage: 'idle',
   players: [],
   communityCards: [],
@@ -340,6 +346,7 @@ export const SoloPokerGame: React.FC = () => {
         chips: player.chips,
         cards: player.cards,
         isActive: player.isActive,
+        isSittingOut: player.isSittingOut,
         chipsInPot: player.chipsInPot || 0,
         isDealer: player.isDealer || false,
         seatIndex: relativeSeat,
@@ -381,7 +388,7 @@ export const SoloPokerGame: React.FC = () => {
   const playersBySeat = new Map(legacyPlayers.map(player => [player.seatIndex, player]));
   const humanPlayer = legacyPlayers.find(player => player.id === 0);
   const handPreview = buildHandPreview(humanPlayer?.cards || [], gameState.communityCards || []);
-  const canStartGame = displayPlayers.length >= 2;
+  const canStartGame = gameState.canStartHand;
   const suggestion = gameState.humanSuggestion;
   const suggestionActionLabel = suggestion ? ACTION_LABELS[suggestion.action] : '';
   const suggestionRaiseAmount = suggestion?.action === 'raise' ? suggestion.amount : 0;
@@ -491,6 +498,7 @@ export const SoloPokerGame: React.FC = () => {
                   cards={player.cards}
                   chipsInPot={player.chipsInPot || 0}
                   isActive={player.isActive}
+                  isSittingOut={player.isSittingOut}
                   isCurrentTurn={gameState.currentPlayerId === player.id && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
                   isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
                   handDescription={handResults.find(r => r.playerId === player.id)?.handName}
@@ -558,12 +566,18 @@ export const SoloPokerGame: React.FC = () => {
               </div>
             )}
 
+            {!gameState.canStartHand && (
+              <p role="status" className="max-w-sm text-center text-sm text-amber-200">
+                {gameState.startHandBlockedReason} 点击“重新配置”重置筹码并重新开桌。
+              </p>
+            )}
             <div className="flex items-center gap-2">
               <button
                 onClick={startGame}
-                className="ml-2 px-5 py-2 bg-yellow-500 text-black text-sm font-bold rounded-full hover:bg-yellow-400 transition-colors whitespace-nowrap"
+                disabled={!gameState.canStartHand}
+                className="ml-2 px-5 py-2 bg-yellow-500 text-black text-sm font-bold rounded-full hover:bg-yellow-400 transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                Play Again
+                下一手
               </button>
               <button
                 onClick={resetGame}
