@@ -397,7 +397,7 @@ var GameStateManager = class {
       return { success: false, message: "All-in player cannot check" };
     }
     const epsilon = 1e-3;
-    if (Math.abs(player.chipsInPot - this.currentBet) > epsilon) {
+    if (player.chipsInPot + epsilon < this.getCurrentBet()) {
       return { success: false, message: "Cannot check when there is an outstanding bet" };
     }
     player.hasActed = true;
@@ -418,7 +418,7 @@ var GameStateManager = class {
     if (!player || !player.inGame || !player.isActive || this.state === "waiting" || this.state === "showdown") {
       return { success: false, message: "Player not found" };
     }
-    const amountToCall = this.currentBet - player.chipsInPot;
+    const amountToCall = this.getCurrentBet() - player.chipsInPot;
     if (amountToCall <= 0) {
       return this.check(playerId);
     }
@@ -488,8 +488,7 @@ var GameStateManager = class {
     }
     if (playersAbleToAct.length === 1) {
       const remaining = playersAbleToAct[0];
-      const coveredBet = Math.max(0, ...activePlayers.filter((player) => player.id !== remaining.id).map((player) => player.chipsInPot));
-      return remaining.chipsInPot + 1e-3 >= coveredBet;
+      return remaining.chipsInPot + 1e-3 >= this.getCurrentBet();
     }
     const epsilon = 1e-3;
     return playersAbleToAct.every(
@@ -544,7 +543,7 @@ var GameStateManager = class {
       players: this.players.map((p) => ({ ...p })),
       communityCards: this.communityCards.map((c) => ({ ...c })),
       pot: this.pot,
-      currentBet: this.currentBet,
+      currentBet: this.getCurrentBet(),
       lastRaiseSize: this.lastRaiseSize,
       currentPlayerIndex: this.currentPlayerIndex,
       blinds: { ...this.blinds },
@@ -561,7 +560,7 @@ var GameStateManager = class {
     if (!player || !player.inGame || !player.isActive || this.state === "waiting" || this.state === "showdown") return [];
     if (player.chips <= 0) return [];
     const actions = ["fold"];
-    const amountToCall = this.currentBet - player.chipsInPot;
+    const amountToCall = Math.max(0, this.getCurrentBet() - player.chipsInPot);
     if (Math.abs(amountToCall) < 1e-3) {
       actions.push("check");
       if (player.chips > 0 && this.hasRaiseRights(playerId) && this.hasOpponentAbleToRespond(playerId)) {
@@ -620,6 +619,11 @@ var GameStateManager = class {
     return this.pot;
   }
   getCurrentBet() {
+    const activePlayers = this.getActiveInGamePlayers();
+    const fundedPlayers = activePlayers.filter((player) => player.chips > 0);
+    if (activePlayers.length > 1 && fundedPlayers.length === 1) {
+      return Math.max(0, ...activePlayers.filter((player) => player.id !== fundedPlayers[0].id).map((player) => player.chipsInPot));
+    }
     return this.currentBet;
   }
   getCurrentPlayerIndex() {

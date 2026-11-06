@@ -381,8 +381,7 @@ export const SoloPokerGame: React.FC = () => {
     ? gameState.showdownSummary?.totalPot ?? gameState.pot ?? 0
     : gameState.pot ?? 0;
   const shouldShowSplitDetails =
-    ((gameState.showdownSummary?.allInPlayerIds?.length || 0) > 1 &&
-      (gameState.showdownSummary?.pots?.length || 0) > 1) ||
+    (gameState.showdownSummary?.pots?.length || 0) > 1 ||
     gameState.showdownSummary?.pots.some(pot => pot.isUncalled);
   const seatPositions = getSeatPositions(seatCount);
   const playersBySeat = new Map(legacyPlayers.map(player => [player.seatIndex, player]));

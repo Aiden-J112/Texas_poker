@@ -1,0 +1,58 @@
+import fs from 'node:fs/promises';
+import { createServer } from 'vite';
+import { createPokerServer } from '../server/createPokerServer';
+import type { LocalGameOptions } from '../src/app/types/localGameOptions';
+import { checkReviewScenario } from './check-review.mjs';
+
+const output = process.env.RESPONSIVE_OUTPUT || 'output/playwright/responsive';
+const results: unknown[] = [];
+const errors: unknown[] = [];
+await fs.mkdir(output, { recursive: true });
+try {
+  for (const scenario of ['short-blind-call', 'single-all-in-side-pot']) {
+    const options: LocalGameOptions = {
+      initialChips: scenario === 'short-blind-call' ? [100, 7] : [1000, 150, 1000],
+      stageTransitionDelayMs: 150,
+      decideBotAction: (snapshot, _id, actions) => snapshot.state === 'betting' && snapshot.currentBet === 100
+        ? { action: 'raise', amount: 40 }
+        : { action: actions.includes('check') ? 'check' : 'call' }
+    };
+    const poker = createPokerServer(options);
+    const frontends: Awaited<ReturnType<typeof createServer>>[] = [];
+    try {
+      await new Promise<void>(resolve => poker.server.listen(0, '127.0.0.1', resolve));
+      const address = poker.server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing local server address');
+      process.env.VITE_WS_URL = `ws://127.0.0.1:${address.port}/ws`;
+      const urls: Record<string, string> = {};
+      for (const mode of ['solo', 'online']) {
+        const frontend = await createServer({
+          mode,
+          server: { host: '127.0.0.1', port: 0 },
+          // Test-only Vite startup fixture passes LocalGameOptions to the real
+          // adapter constructor. Production source/protocol has no debug API.
+          plugins: [{
+            name: 'local-review-startup', enforce: 'pre',
+            transform(code, id) {
+              if (!id.replaceAll('\\', '/').endsWith('/SoloPokerGame.tsx')) return;
+              return code.replace('new SimpleGameAdapter()', `new SimpleGameAdapter({
+                initialChips: ${JSON.stringify(options.initialChips)},
+                stageTransitionDelayMs: ${options.stageTransitionDelayMs},
+                decideBotAction: ${options.decideBotAction!.toString()}
+              })`);
+            }
+          }]
+        });
+        frontends.push(frontend);
+        await frontend.listen();
+        urls[mode] = frontend.resolvedUrls!.local[0];
+      }
+      await checkReviewScenario({ scenario, urls, output, results, errors });
+    } finally {
+      await Promise.all(frontends.map(frontend => frontend.close()));
+      await poker.close();
+    }
+  }
+} finally {
+  await fs.writeFile(`${output}/review-results.json`, JSON.stringify({ results, errors }, null, 2));
+}
