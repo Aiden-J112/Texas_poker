@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Player } from './Player';
 import { Controls } from './Controls';
 import { Card } from './Card';
@@ -10,7 +10,6 @@ import { getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/sho
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
-import { clsx } from 'clsx';
 
 const { Hand } = pokersolver;
 
@@ -409,19 +408,20 @@ export const SoloPokerGame: React.FC = () => {
   const profileLabel = suggestionInsights?.profileId === 'jax' ? 'Jax' : '简单';
 
   return (
-    <div className="w-full h-screen bg-slate-900 flex items-center justify-center overflow-hidden p-2 md:p-8">
-      <div className="relative w-full max-w-6xl aspect-[16/9] flex items-center justify-center">
-        <div className="absolute inset-4 md:inset-12 bg-[#35654d] rounded-[60px] md:rounded-[150px] border-[12px] md:border-[20px] border-[#4a3c31] shadow-[inset_0_0_50px_rgba(0,0,0,0.6),0_20px_50px_rgba(0,0,0,0.5)]">
+    <div className="poker-game" data-stage={gameState.stage}>
+      <div className="poker-stage" aria-label="牌桌区域">
+      <div className="poker-table" data-seat-count={seatCount}>
+        <div className="poker-felt">
           <div
             className="absolute inset-0 opacity-20 pointer-events-none rounded-[40px] md:rounded-[130px]"
             style={{ backgroundImage: 'radial-gradient(white 1px, transparent 1px)', backgroundSize: '20px 20px' }}
           />
 
-          <div className="absolute top-1/4 left-1/2 -translate-x-1/2 opacity-10 text-white font-serif text-4xl md:text-6xl font-bold select-none pointer-events-none whitespace-nowrap">
+          <div className="poker-table-logo absolute top-1/4 left-1/2 -translate-x-1/2 opacity-10 text-white font-serif text-4xl md:text-6xl font-bold select-none pointer-events-none whitespace-nowrap">
             TEXAS HOLD'EM
           </div>
 
-          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full flex flex-col items-center gap-6 md:gap-8 z-10">
+          <div className="poker-community flex flex-col items-center z-10">
             <div className="bg-black/40 px-6 py-2 rounded-full border border-yellow-500/30 backdrop-blur-md z-20">
               <div className="text-yellow-400 font-bold text-lg md:text-xl flex items-center gap-2">
                 <span>Pot:</span>
@@ -429,7 +429,7 @@ export const SoloPokerGame: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex gap-2 md:gap-4 h-24 md:h-32 items-center justify-center">
+            <div className="poker-community-cards flex items-center justify-center">
               <AnimatePresence>
                 {(gameState.communityCards || []).map((card, i) => (
                   <motion.div
@@ -444,7 +444,7 @@ export const SoloPokerGame: React.FC = () => {
               </AnimatePresence>
 
               {Array.from({ length: 5 - (gameState.communityCards?.length || 0) }).map((_, i) => (
-                <div key={`placeholder-${i}`} className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-white/10 bg-black/10" />
+                <div key={`placeholder-${i}`} className="poker-card-placeholder w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-white/10 bg-black/10" />
               ))}
             </div>
           </div>
@@ -474,15 +474,8 @@ export const SoloPokerGame: React.FC = () => {
           return (
             <div
               key={`seat-${seatId}`}
-              className={clsx(
-                'absolute z-20 transition-all duration-500',
-                position === 'bottom' && 'bottom-0 left-1/2 -translate-x-1/2 translate-y-4 md:translate-y-0',
-                position === 'top' && 'top-0 left-1/2 -translate-x-1/2 -translate-y-4 md:translate-y-0',
-                position === 'left' && 'left-0 top-1/2 -translate-y-1/2 -translate-x-4 md:translate-x-0',
-                position === 'right' && 'right-0 top-1/2 -translate-y-1/2 translate-x-4 md:translate-x-0',
-                position === 'top-left' && 'top-0 left-0 translate-x-4 translate-y-4 md:translate-x-12 md:translate-y-0',
-                position === 'top-right' && 'top-0 right-0 -translate-x-4 translate-y-4 md:-translate-x-12 md:translate-y-0'
-              )}
+              data-position={position}
+              className="poker-seat"
             >
               {player ? (
                 <Player
@@ -501,8 +494,8 @@ export const SoloPokerGame: React.FC = () => {
               ) : (
                 <div className="flex flex-col items-center gap-2 opacity-60">
                   <div className="flex -space-x-4 mb-2">
-                    <div className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 bg-black/10" />
-                    <div className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 bg-black/10 -ml-4" />
+                    <div className="poker-card-placeholder w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 bg-black/10" />
+                    <div className="poker-card-placeholder w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 bg-black/10 -ml-4" />
                   </div>
                   <div className="px-4 py-2 rounded-full border-2 border-dashed border-slate-600 bg-slate-900/60 text-xs text-slate-300 min-w-[140px] text-center">
                     Empty Seat
@@ -517,7 +510,8 @@ export const SoloPokerGame: React.FC = () => {
           <motion.div
             initial={{ scale: 0.9, opacity: 0, y: -20 }}
             animate={{ scale: 1, opacity: 1, y: 0 }}
-            className="absolute top-[28%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 bg-black/90 backdrop-blur-md text-white px-8 py-4 rounded-2xl border border-yellow-500/50 flex flex-col items-center gap-3 shadow-2xl min-w-[420px]"
+            role="region" aria-label="本手结算"
+            className="poker-settlement z-20 bg-black/90 backdrop-blur-md text-white rounded-2xl border border-yellow-500/50 flex flex-col items-center gap-3 shadow-2xl"
           >
             <div className="flex items-center gap-3">
               <Trophy className="w-8 h-8 text-yellow-400" />
@@ -576,14 +570,15 @@ export const SoloPokerGame: React.FC = () => {
         )}
 
         {gameState.stage === 'idle' && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/50 backdrop-blur-sm rounded-[60px]">
-            <div className="w-full max-w-xl mx-4 bg-black/70 border border-white/10 rounded-2xl p-6 md:p-8 shadow-2xl">
+          <div className="poker-lobby">
+            <div className="poker-lobby-panel bg-black/70 border border-white/10 rounded-2xl shadow-2xl">
               <div className="text-center text-white text-xl md:text-2xl font-bold mb-6">单机模式</div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="flex flex-col gap-2">
-                  <label className="text-xs uppercase tracking-widest text-slate-300">Seats</label>
+                  <label htmlFor="seat-count" className="text-xs uppercase tracking-widest text-slate-300">Seats</label>
                   <select
+                    id="seat-count"
                     value={seatCount}
                     onChange={event => handleSeatCountChange(Number(event.target.value))}
                     className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
@@ -597,8 +592,9 @@ export const SoloPokerGame: React.FC = () => {
                 </div>
 
                 <div className="flex flex-col gap-2">
-                  <label className="text-xs uppercase tracking-widest text-slate-300">Bots</label>
+                  <label htmlFor="bot-count" className="text-xs uppercase tracking-widest text-slate-300">Bots</label>
                   <select
+                    id="bot-count"
                     value={botCount}
                     onChange={event => handleBotCountChange(Number(event.target.value))}
                     className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
@@ -612,8 +608,9 @@ export const SoloPokerGame: React.FC = () => {
                 </div>
 
                 <div className="flex flex-col gap-2">
-                  <label className="text-xs uppercase tracking-widest text-slate-300">Bot 策略</label>
+                  <label htmlFor="bot-profile" className="text-xs uppercase tracking-widest text-slate-300">Bot 策略</label>
                   <select
+                    id="bot-profile"
                     value={botProfileId}
                     onChange={event => handleBotProfileChange(event.target.value)}
                     className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
@@ -650,8 +647,10 @@ export const SoloPokerGame: React.FC = () => {
         )}
       </div>
 
+      </div>
+      <div className="poker-sidebar">
       {gameState.stage !== 'idle' && (
-        <div className="fixed bottom-4 md:bottom-8 left-1/2 -translate-x-[55%] z-40 flex items-end gap-3">
+        <div className="poker-action-zone" aria-label="玩家操作区">
           {gameState.stage !== 'showdown' && (
             <Controls
               onFold={handleFold}
@@ -670,18 +669,24 @@ export const SoloPokerGame: React.FC = () => {
           )}
 
           {humanPlayer && (
-            <div className="bg-black/90 backdrop-blur-md text-white px-4 py-3 rounded-xl border border-yellow-500/40 shadow-2xl max-w-[260px]">
+            <div className="poker-hand-preview bg-black/90 backdrop-blur-md text-white px-4 py-3 rounded-xl border border-yellow-500/40 shadow-2xl max-w-[260px]">
+              <div className="poker-hand-cards" aria-label="我的手牌">
+                {humanPlayer.cards.map(card => <Card key={card.id} card={card} />)}
+              </div>
+              <div>
               <div className="text-xs text-slate-400 tracking-widest uppercase">My Hand</div>
               <div className="text-base font-bold text-yellow-400 leading-none mt-1">{handPreview.title}</div>
               <div className="text-xs text-slate-200 mt-1">{handPreview.description}</div>
+              </div>
             </div>
           )}
         </div>
       )}
 
       {gameState.canHumanAct && suggestion && (
-        <div className="fixed right-4 bottom-24 top-auto translate-y-0 md:bottom-auto md:top-1/2 md:-translate-y-1/2 z-40 w-72 md:w-80 bg-black/90 backdrop-blur-md text-white px-4 py-4 rounded-xl border border-blue-400/40 shadow-2xl">
-          <div className="text-xs text-slate-400 tracking-widest uppercase">AI 建议</div>
+        <details className="poker-suggestion">
+          <summary>AI 建议</summary>
+          <div className="poker-suggestion-body">
           <div className="text-lg font-bold text-blue-200 mt-1">{suggestionActionLabel}</div>
           <div className="text-[11px] text-slate-400 mt-0.5">策略档位：{profileLabel}</div>
 
@@ -772,8 +777,13 @@ export const SoloPokerGame: React.FC = () => {
               </div>
             </>
           )}
-        </div>
+          <button className="poker-suggestion-close" onClick={event => event.currentTarget.closest('details')?.removeAttribute('open')}>
+            关闭建议
+          </button>
+          </div>
+        </details>
       )}
+      </div>
     </div>
   );
 };

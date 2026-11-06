@@ -36,10 +36,10 @@ export const Player: React.FC<PlayerProps> = ({
   const missingCardCount = Math.max(0, 2 - cards.length);
 
   return (
-    <div className={clsx("flex flex-col items-center gap-2 transition-all duration-300", !isActive && "opacity-50 grayscale")}>
+    <div role="group" data-is-me={isMe} aria-label={`${name}，筹码 ${chips}${isCurrentTurn ? '，当前行动者' : ''}`} className={clsx("poker-player flex flex-col items-center gap-2 transition-all duration-300", !isActive && "opacity-50 grayscale")}>
       
       {/* Cards */}
-      <div className="flex -space-x-4 mb-2">
+      <div className="poker-player-cards flex -space-x-4 mb-2">
         {cards.map((card, index) => (
           <motion.div
             key={`${card.id}-${index}`} // 使用卡片ID确保唯一性
@@ -57,15 +57,15 @@ export const Player: React.FC<PlayerProps> = ({
         )}
         {missingCardCount > 0 && !shouldShowBacks && (
            <>
-            <div className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20" />
-            <div className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 -ml-4" />
+            <div className="poker-card-placeholder w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20" />
+            <div className="poker-card-placeholder w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 -ml-4" />
            </>
         )}
       </div>
 
       {/* Avatar & Info */}
       <div className={clsx(
-        "relative flex items-center gap-2 px-4 py-2 rounded-full border-2 bg-slate-900/80 backdrop-blur-sm shadow-xl min-w-[140px]",
+        "poker-player-info relative flex items-center gap-2 px-4 py-2 rounded-full border-2 bg-slate-900/80 backdrop-blur-sm shadow-xl min-w-[140px]",
         isCurrentTurn ? "border-yellow-400 shadow-[0_0_15px_rgba(250,204,21,0.5)]" : "border-slate-700",
         isWinner ? "border-green-500 shadow-[0_0_20px_rgba(34,197,94,0.6)]" : ""
       )}>
@@ -80,11 +80,11 @@ export const Player: React.FC<PlayerProps> = ({
           </motion.div>
         )}
         
-        <div className="w-8 h-8 rounded-full bg-slate-700 flex items-center justify-center overflow-hidden border border-slate-600 shrink-0">
+        <div className="poker-player-avatar w-8 h-8 rounded-full bg-slate-700 flex items-center justify-center overflow-hidden border border-slate-600 shrink-0">
             <User className="text-slate-400 w-5 h-5" />
         </div>
-        <div className="flex flex-col overflow-hidden">
-            <span className="text-white text-xs font-bold leading-none truncate">{name}</span>
+        <div className="poker-player-info-text flex flex-col overflow-hidden">
+            <span className="poker-player-name text-white text-xs font-bold leading-none">{name}</span>
             <div className="flex items-center gap-1 text-yellow-400 text-xs">
                 <Coins className="w-3 h-3 shrink-0" />
                 <span>${chips}</span>
@@ -102,7 +102,7 @@ export const Player: React.FC<PlayerProps> = ({
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
             className={clsx(
-                "px-3 py-1 rounded-md text-xs font-bold shadow-lg border",
+                "poker-player-description px-3 py-1 rounded-md text-xs font-bold shadow-lg border",
                 isWinner 
                     ? "bg-yellow-500 text-black border-yellow-300" 
                     : "bg-slate-800 text-slate-300 border-slate-600"
