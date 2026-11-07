@@ -589,16 +589,11 @@ export const IntegratedPokerGame: React.FC = () => {
       <div className="poker-stage" aria-label="牌桌区域">
       <div className="poker-table" data-seat-count={seatCount}>
         <div className="poker-felt">
-          <div
-            className="absolute inset-0 opacity-20 pointer-events-none rounded-[40px] md:rounded-[130px]"
-            style={{ backgroundImage: 'radial-gradient(white 1px, transparent 1px)', backgroundSize: '20px 20px' }}
-          />
-
           <div className="poker-table-logo absolute top-1/4 left-1/2 -translate-x-1/2 opacity-10 text-white font-serif text-4xl md:text-6xl font-bold select-none pointer-events-none whitespace-nowrap">
             TEXAS HOLD'EM
           </div>
 
-          <div className="poker-community flex flex-col items-center z-10">
+          <div className="poker-community flex flex-col items-center">
             <div className="bg-black/40 px-6 py-2 rounded-full border border-yellow-500/30 backdrop-blur-md z-20">
               <div className="text-yellow-400 font-bold text-lg md:text-xl flex items-center gap-2">
                 <span>Pot:</span>

@@ -10,7 +10,13 @@
     max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
   background: #0f172a;
 }
-.poker-stage { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.poker-stage {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  container: poker-stage / size;
+}
 .poker-table {
   position: relative;
   width: 100%;
@@ -26,28 +32,47 @@
   gap: 10px 4px;
   isolation: isolate;
 }
-.poker-table::before {
-  content: '';
-  position: absolute;
-  inset: 8px;
-  z-index: -1;
-  background: #35654d;
-  border: 8px solid #4a3c31;
-  border-radius: 48px;
-  box-shadow: inset 0 0 50px #0006, 0 10px 30px #0005;
-}
 .poker-felt { display: contents; }
 .poker-table-logo { display: none; }
 .poker-community {
-  position: static;
+  position: relative;
   grid-area: 3 / 1 / 4 / -1;
   translate: none;
   transform: none;
   width: 100%;
   gap: 8px;
 }
+/* Size the felt to the visible stage, and keep it centered on the board when scrolling. */
+.poker-community::before {
+  --felt-length: 1000px;
+  --felt-ratio: 1.8;
+  --felt-height-gutter: 16px;
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(var(--felt-length), calc(100cqw - 16px), calc((100cqh - var(--felt-height-gutter)) * var(--felt-ratio)));
+  aspect-ratio: var(--felt-ratio);
+  box-sizing: border-box;
+  pointer-events: none;
+  z-index: -1;
+  background: radial-gradient(#fff3 1px, transparent 1px) 0 0 / 20px 20px, #35654d;
+  border: 8px solid #4a3c31;
+  border-radius: 9999px;
+  box-shadow: inset 0 0 50px #0006, 0 10px 30px #0005;
+}
+@container poker-stage (aspect-ratio < 4 / 5) {
+  .poker-community::before {
+    width: min(calc(var(--felt-length) / var(--felt-ratio)), calc(100cqw - 16px), calc((100cqh - 16px) / var(--felt-ratio)));
+    aspect-ratio: 1 / var(--felt-ratio);
+  }
+}
 .poker-community-cards { gap: 4px; height: auto; }
 .poker-card, .poker-card-placeholder { width: 44px; height: 64px; flex-shrink: 0; }
+@container poker-stage (width < 320px) {
+  .poker-community-cards :is(.poker-card, .poker-card-placeholder) { width: 34px; height: 48px; }
+}
 .poker-card-corner { font-size: 12px; line-height: 12px; }
 .poker-card-symbol { font-size: 18px; line-height: 20px; }
 .poker-card-corner-bottom { display: none; }
@@ -131,6 +156,7 @@
   .poker-game { padding: 16px; }
   .poker-table { grid-template-columns: minmax(140px, 1fr) minmax(430px, 2fr) minmax(140px, 1fr); grid-template-rows: auto 1fr auto; gap: 12px; }
   .poker-community, .poker-table[data-seat-count='2'] .poker-community { grid-area: 2 / 2; }
+  .poker-community::before { --felt-height-gutter: 48px; }
   .poker-seat[data-position='bottom'], .poker-table[data-seat-count='2'] .poker-seat[data-position='bottom'] { grid-area: 3 / 2; }
   .poker-player-avatar { display: flex; }
   .poker-player-info { padding: 8px 12px; border-radius: 24px; }
