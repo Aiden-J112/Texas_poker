@@ -1,0 +1,1145 @@
+﻿import express from 'express';
+import http from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { WebSocketServer, WebSocket } from 'ws';
+import { GameStateManager } from '../src/app/services/GameStateManager';
+import { AIDecisionService, AIAction } from '../src/app/ai/engine/AIDecisionService';
+import { AIProfileId, normalizeProfileId } from '../src/app/ai/config/aiProfiles';
+import pokersolver from 'pokersolver';
+import { GameStateSnapshot } from '../src/app/types/gameTypes';
+import type { LocalGameOptions } from '../src/app/types/localGameOptions';
+import {
+  getPrimaryShowdownWinnerId,
+  getWinnerIdSetForHandResults
+} from '../src/app/utils/showdownUtils';
+
+interface ClientMessageBase {
+  type: string;
+}
+
+interface ClientMessage extends ClientMessageBase {
+  code?: string;
+  name?: string;
+  seatCount?: number;
+  botCount?: number;
+  botProfile?: AIProfileId;
+  action?: 'fold' | 'check' | 'call' | 'raise';
+  amount?: number;
+}
+
+interface RoomPlayerInfo {
+  id: number;
+  name: string;
+  isAI: boolean;
+  seatIndex: number;
+}
+
+interface RoomStatePayload {
+  type: 'room_state';
+  code: string;
+  hostId: number;
+  seatCount: number;
+  botCount: number;
+  botProfile: AIProfileId;
+  players: RoomPlayerInfo[];
+}
+
+interface RoomJoinedPayload {
+  type: 'room_joined';
+  code: string;
+  playerId: number;
+  hostId: number;
+  seatCount: number;
+  botCount: number;
+  botProfile: AIProfileId;
+}
+
+interface ErrorPayload {
+  type: 'error';
+  message: string;
+}
+
+interface KickPayload {
+  type: 'kick';
+  message: string;
+}
+
+interface RoomClosedPayload {
+  type: 'room_closed';
+  message: string;
+}
+
+interface ShowdownPotResult {
+  amount: number;
+  isUncalled?: boolean;
+  eligiblePlayerIds: number[];
+  winnerIds: number[];
+}
+
+interface HandResult {
+  playerId: number;
+  handName: string;
+  rank: number;
+  isWinner: boolean;
+  description: string;
+}
+
+interface ShowdownSummary {
+  reason: 'fold' | 'cards';
+  totalPot: number;
+  allInPlayerIds: number[];
+  payouts: Array<{ playerId: number; amount: number }>;
+  pots: ShowdownPotResult[];
+  handResults: HandResult[];
+}
+
+interface AdapterState {
+  canStartHand: boolean;
+  startHandBlockedReason: string | null;
+  stage: string;
+  players: Array<{
+    id: number;
+    name: string;
+    chips: number;
+    cards: Array<{ suit: string; rank: string; id?: string }>;
+    isActive: boolean;
+    isSittingOut: boolean;
+    chipsInPot: number;
+    isDealer: boolean;
+    isAI: boolean;
+    position: string;
+    seatIndex: number;
+  }>;
+  communityCards: Array<{ suit: string; rank: string; id?: string }>;
+  pot: number;
+  currentBet: number;
+  lastRaiseSize: number;
+  currentPlayerIndex: number;
+  currentPlayerId: number | null;
+  amountToCall: number;
+  blinds: { small: number; big: number };
+  potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }>;
+  showdownSummary: ShowdownSummary | null;
+  canHumanAct: boolean;
+  humanValidActions: string[];
+  botProfile: AIProfileId;
+  showdownWinnerId: number | null;
+  showdownReason: 'fold' | 'cards' | null;
+}
+
+interface GameStatePayload {
+  type: 'game_state';
+  code: string;
+  seatCount: number;
+  botCount: number;
+  botProfile: AIProfileId;
+  state: AdapterState;
+}
+
+interface ConnectionInfo {
+  id: number;
+  name: string;
+  ws: WebSocket;
+  roomCode?: string;
+}
+
+interface Room {
+  code: string;
+  hostId: number;
+  seatCount: number;
+  botCount: number;
+  botProfile: AIProfileId;
+  connections: Map<number, ConnectionInfo>;
+  joinOrder: number[];
+  game: GameStateManager | null;
+  aiDecisionService: AIDecisionService | null;
+  pendingStageTransition: NodeJS.Timeout | null;
+  handCounter: number;
+  resolvedShowdownHandCounter: number;
+  showdownSummary: ShowdownSummary | null;
+  seatIndexByPlayerId: Map<number, number>;
+  botPlayerIds: number[];
+  lastDealerId: number | null;
+  nextBotId: number;
+}
+
+const { Hand } = pokersolver;
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export const createPokerServer = (options: LocalGameOptions = {}) => {
+const app = express();
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+const rooms = new Map<string, Room>();
+const connections = new Map<number, ConnectionInfo>();
+let nextConnectionId = 1;
+
+const DEFAULT_SEAT_COUNT = 3;
+const DEFAULT_BOT_COUNT = 1;
+const DEFAULT_BOT_PROFILE: AIProfileId = 'simple';
+const MAX_SEAT_COUNT = 6;
+
+const distDir = path.resolve(__dirname, '../dist');
+app.use(express.static(distDir));
+app.get('*', (req, res) => {
+  res.sendFile(path.join(distDir, 'index.html'));
+});
+
+const send = (ws: WebSocket, payload: object) => {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
+};
+
+const sendError = (ws: WebSocket, message: string) => {
+  send(ws, { type: 'error', message } satisfies ErrorPayload);
+};
+
+const broadcastRoom = (room: Room, payload: object) => {
+  for (const connection of room.connections.values()) {
+    send(connection.ws, payload);
+  }
+};
+
+const generateRoomCode = () => {
+  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 5; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return code;
+};
+
+const normalizeSeatCount = (value?: number) => {
+  const raw = Number.isFinite(value) ? Math.floor(value as number) : DEFAULT_SEAT_COUNT;
+  return Math.min(MAX_SEAT_COUNT, Math.max(2, raw));
+};
+
+const normalizeBotCount = (seatCount: number, value?: number) => {
+  const raw = Number.isFinite(value) ? Math.floor(value as number) : DEFAULT_BOT_COUNT;
+  return Math.min(seatCount - 1, Math.max(0, raw));
+};
+
+const getRoomSeatAssignments = (room: Room): RoomPlayerInfo[] => {
+  const humanIds = room.joinOrder.filter(id => room.connections.has(id));
+  const players: RoomPlayerInfo[] = [];
+  let seatIndex = 0;
+
+  for (const id of humanIds) {
+    const connection = room.connections.get(id);
+    if (!connection) continue;
+    players.push({
+      id,
+      name: connection.name,
+      isAI: false,
+      seatIndex
+    });
+    seatIndex += 1;
+  }
+
+  for (let i = 0; i < room.botCount && seatIndex < room.seatCount; i += 1) {
+    players.push({
+      id: -1000 - i,
+      name: `Bot ${i + 1}`,
+      isAI: true,
+      seatIndex
+    });
+    seatIndex += 1;
+  }
+
+  return players;
+};
+
+const buildRoomState = (room: Room): RoomStatePayload => {
+  const players = room.game
+    ? Array.from(room.seatIndexByPlayerId.entries()).map(([playerId, seatIndex]) => {
+        const isAI = room.botPlayerIds.includes(playerId);
+        const connection = room.connections.get(playerId);
+        const name = connection?.name ?? (isAI ? `Bot ${room.botPlayerIds.indexOf(playerId) + 1}` : `Player ${playerId}`);
+        return { id: playerId, name, isAI, seatIndex };
+      })
+    : getRoomSeatAssignments(room);
+
+  return {
+    type: 'room_state',
+    code: room.code,
+    hostId: room.hostId,
+    seatCount: room.seatCount,
+    botCount: room.botCount,
+    botProfile: room.botProfile,
+    players
+  };
+};
+
+const hasUnchangedRoster = (room: Room): boolean => {
+  if (!room.game) return false;
+  const humanIds = room.joinOrder.filter(id => room.connections.has(id));
+  const existingIds = new Set(room.game.getPlayers().map(player => player.id));
+  return existingIds.size === humanIds.length + room.botCount
+    && humanIds.every(id => existingIds.has(id))
+    && room.botPlayerIds.length === room.botCount
+    && room.botPlayerIds.every(id => existingIds.has(id));
+};
+
+const getHandStartAvailability = (room: Room) => {
+  if (!hasUnchangedRoster(room)) {
+    return { canStartHand: false, startHandBlockedReason: '本桌参与名单已变化，请返回大厅重新建房；已有结算与筹码保持不变。' };
+  }
+  return room.game!.getHandStartAvailability();
+};
+
+const mapStage = (stage: GameStateSnapshot['state']): string => {
+  const mapping: Record<string, string> = {
+    waiting: 'idle',
+    betting: 'pre-flop',
+    flop: 'flop',
+    turn: 'turn',
+    river: 'river',
+    showdown: 'showdown'
+  };
+  return mapping[stage] || 'idle';
+};
+
+const toSolverCard = (card: { rank: string; suit: string }) => {
+  const suit = card.suit.charAt(0);
+  const rank = card.rank === '10' ? 'T' : card.rank;
+  return `${rank}${suit}`;
+};
+
+const splitPot = (
+  amount: number,
+  winnerIds: number[],
+  snapshot: GameStateSnapshot,
+  payouts: Map<number, number>
+) => {
+  if (amount <= 0 || winnerIds.length === 0) {
+    return;
+  }
+
+  const seatOrder = snapshot.players.map(player => player.id);
+  const orderedWinnerIds = [...winnerIds].sort((a, b) => seatOrder.indexOf(a) - seatOrder.indexOf(b));
+  const share = Math.floor(amount / orderedWinnerIds.length);
+  let remainder = amount - share * orderedWinnerIds.length;
+
+  for (const winnerId of orderedWinnerIds) {
+    let payout = share;
+    if (remainder > 0) {
+      payout += 1;
+      remainder -= 1;
+    }
+    payouts.set(winnerId, (payouts.get(winnerId) || 0) + payout);
+  }
+};
+
+const resolveShowdownIfNeeded = (room: Room, snapshot: GameStateSnapshot) => {
+  if (snapshot.state !== 'showdown' || !room.game) {
+    return;
+  }
+
+  if (room.resolvedShowdownHandCounter === room.handCounter && room.showdownSummary) {
+    return;
+  }
+
+  const potBreakdown = room.game.getPotBreakdown();
+  const totalPot = potBreakdown.reduce((sum, pot) => sum + pot.amount, 0);
+  const activePlayers = snapshot.players.filter(player => player.inGame && player.isActive);
+  const allInPlayerIds = activePlayers.filter(player => player.chips === 0).map(player => player.id);
+  const payouts = new Map<number, number>();
+  const potResults: ShowdownPotResult[] = [];
+  let handResults: HandResult[] = [];
+
+  if (activePlayers.length <= 1) {
+    const winnerId = activePlayers[0]?.id ?? null;
+    for (const pot of potBreakdown) {
+      const recipientId = pot.isUncalled ? pot.eligiblePlayerIds[0] : winnerId;
+      if (recipientId !== null) {
+        potResults.push({ ...pot, winnerIds: [recipientId] });
+        payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
+      } else {
+        potResults.push({ ...pot, winnerIds: [] });
+      }
+    }
+
+    if (winnerId !== null) {
+      handResults = [{
+        playerId: winnerId,
+        handName: 'Fold Win',
+        rank: 0,
+        isWinner: true,
+        description: 'All opponents folded'
+      }];
+    }
+
+    const summary = commitShowdown(room, 'fold', totalPot, allInPlayerIds, payouts, potResults, handResults);
+    room.showdownSummary = summary;
+    return;
+  }
+
+  const solvedHands = new Map<number, any>();
+  for (const player of activePlayers) {
+    try {
+      const cards = [...player.cards, ...snapshot.communityCards].map(toSolverCard);
+      // @ts-ignore
+      solvedHands.set(player.id, Hand.solve(cards));
+    } catch (error) {
+      console.error('Failed to solve hand for player:', player.id, error);
+    }
+  }
+
+  for (const pot of potBreakdown) {
+    if (pot.isUncalled) {
+      const recipientId = pot.eligiblePlayerIds[0];
+      potResults.push({ ...pot, winnerIds: [recipientId] });
+      payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
+      continue;
+    }
+    const eligibleIds = pot.eligiblePlayerIds.filter(id => solvedHands.has(id));
+    if (eligibleIds.length === 0) {
+      potResults.push({ ...pot, winnerIds: [] });
+      continue;
+    }
+
+    const eligibleHands = eligibleIds.map(id => solvedHands.get(id));
+    // @ts-ignore
+    const winners = Hand.winners(eligibleHands);
+    const winnerIds = eligibleIds.filter(id => winners.includes(solvedHands.get(id)));
+
+    potResults.push({ ...pot, winnerIds });
+    splitPot(pot.amount, winnerIds, snapshot, payouts);
+  }
+
+  const fallbackWinnerIds = Array.from(payouts.entries())
+    .filter(([, amount]) => amount > 0)
+    .map(([playerId]) => playerId);
+  const winnerIdSet = getWinnerIdSetForHandResults(potResults, fallbackWinnerIds);
+
+  handResults = activePlayers.map(player => {
+    const solved = solvedHands.get(player.id);
+    return {
+      playerId: player.id,
+      handName: solved?.name || 'Unknown',
+      rank: solved?.rank || 0,
+      description: solved?.descr || 'Hand unavailable',
+      isWinner: winnerIdSet.has(player.id)
+    };
+  });
+
+  const summary = commitShowdown(room, 'cards', totalPot, allInPlayerIds, payouts, potResults, handResults);
+  room.showdownSummary = summary;
+};
+
+const commitShowdown = (
+  room: Room,
+  reason: 'fold' | 'cards',
+  totalPot: number,
+  allInPlayerIds: number[],
+  payoutsMap: Map<number, number>,
+  pots: ShowdownPotResult[],
+  handResults: HandResult[]
+): ShowdownSummary => {
+  const payouts = Array.from(payoutsMap.entries())
+    .map(([playerId, amount]) => ({ playerId, amount }))
+    .filter(payout => payout.amount > 0);
+
+  room.game?.settlePayouts(payouts);
+  room.resolvedShowdownHandCounter = room.handCounter;
+
+  return {
+    reason,
+    totalPot,
+    allInPlayerIds,
+    payouts,
+    pots,
+    handResults
+  };
+};
+
+const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | null => {
+  if (!room.game) {
+    return null;
+  }
+
+  let snapshot = room.game.getSnapshot();
+  if (snapshot.state === 'showdown') {
+    resolveShowdownIfNeeded(room, snapshot);
+    snapshot = room.game.getSnapshot();
+  }
+
+  const viewer = snapshot.players.find(player => player.id === viewerId);
+  const amountToCall = Math.max(0, (snapshot.currentBet || 0) - (viewer?.chipsInPot || 0));
+  const activePlayers = snapshot.players.filter(player => player.inGame && player.isActive);
+  const showdownWinnerId = snapshot.state === 'showdown'
+    ? getPrimaryShowdownWinnerId(room.showdownSummary?.pots || [], room.showdownSummary?.payouts || [])
+      ?? (activePlayers.length === 1 ? activePlayers[0].id : null)
+    : null;
+  const showdownReason = snapshot.state !== 'showdown'
+    ? null
+    : room.showdownSummary?.reason ?? (showdownWinnerId !== null ? 'fold' : 'cards');
+
+  const canHumanAct = (() => {
+    if (room.pendingStageTransition || room.game?.isBettingRoundComplete()) {
+      return false;
+    }
+    if (!viewer || snapshot.state === 'waiting' || snapshot.state === 'showdown') {
+      return false;
+    }
+    const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
+    if (!currentPlayer || currentPlayer.id !== viewerId || !currentPlayer.inGame || !currentPlayer.isActive) {
+      return false;
+    }
+    return room.game?.getValidActions(viewerId).length > 0;
+  })();
+
+  const humanValidActions = canHumanAct
+    ? (() => {
+        const actions = room.game?.getValidActions(viewerId) ?? [];
+        return actions.includes('fold') ? actions : [...actions, 'fold'];
+      })()
+    : [];
+
+  const players = snapshot.players.map(player => {
+    const seatIndex = room.seatIndexByPlayerId.get(player.id) ?? 0;
+    const canReveal = snapshot.state === 'showdown' && room.showdownSummary?.reason === 'cards' && player.inGame && player.isActive;
+    const canSeeCards = player.id === viewerId || canReveal;
+    return {
+      id: player.id,
+      name: player.name,
+      chips: player.chips,
+      cards: canSeeCards ? player.cards : [],
+      isActive: player.inGame && player.isActive,
+      isSittingOut: player.chips <= 0 && (!player.inGame || snapshot.state === 'waiting' || snapshot.state === 'showdown'),
+      chipsInPot: player.chipsInPot,
+      isDealer: player.isDealer || false,
+      isAI: player.isAI ?? false,
+      position: player.position || `Seat ${seatIndex + 1}`,
+      seatIndex
+    };
+  });
+
+  const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
+
+  return {
+    ...getHandStartAvailability(room),
+    stage: mapStage(snapshot.state),
+    players,
+    communityCards: snapshot.communityCards,
+    pot: snapshot.pot,
+    currentBet: snapshot.currentBet,
+    lastRaiseSize: snapshot.lastRaiseSize,
+    currentPlayerIndex: snapshot.currentPlayerIndex,
+    currentPlayerId: currentPlayer?.id ?? null,
+    amountToCall,
+    blinds: snapshot.blinds,
+    potBreakdown: room.game.getPotBreakdown(),
+    showdownSummary: room.showdownSummary,
+    canHumanAct,
+    humanValidActions,
+    botProfile: room.botProfile,
+    showdownWinnerId,
+    showdownReason
+  };
+};
+
+const broadcastGameState = (room: Room) => {
+  for (const connection of room.connections.values()) {
+    const state = buildGameStateForPlayer(room, connection.id);
+    if (!state) continue;
+    const payload: GameStatePayload = {
+      type: 'game_state',
+      code: room.code,
+      seatCount: room.seatCount,
+      botCount: room.botCount,
+      botProfile: room.botProfile,
+      state
+    };
+    send(connection.ws, payload);
+  }
+};
+
+const clearPendingStageTransition = (room: Room) => {
+  if (room.pendingStageTransition) {
+    clearTimeout(room.pendingStageTransition);
+    room.pendingStageTransition = null;
+  }
+};
+
+const finalizeHandIfSinglePlayerRemaining = (room: Room): boolean => {
+  if (!room.game) return false;
+  const state = room.game.getState();
+  if (state === 'waiting' || state === 'showdown') {
+    return false;
+  }
+
+  if (room.game.getActiveInGamePlayers().length > 1) {
+    return false;
+  }
+
+  clearPendingStageTransition(room);
+  room.game.forceShowdown();
+  return true;
+};
+
+const runBotAction = (room: Room, playerId: number): boolean => {
+  if (!room.game || !room.aiDecisionService) return false;
+  const player = room.game.getPlayers().find(p => p.id === playerId);
+  if (!player || !player.inGame || !player.isActive) {
+    return true;
+  }
+
+  const snapshot = room.game.getSnapshot();
+  const validActions = room.game.getValidActions(playerId);
+  if (validActions.length === 0) {
+    return true;
+  }
+
+  const botDecision = options.decideBotAction?.(snapshot, playerId, validActions)
+    ?? room.aiDecisionService.decideAction(snapshot, playerId, validActions);
+  const success = executeAction(room, playerId, botDecision.action, botDecision.amount ?? 0);
+  if (success) {
+    return true;
+  }
+
+  const fallback: AIAction = validActions.includes('check')
+    ? 'check'
+    : validActions.includes('call')
+      ? 'call'
+      : 'fold';
+
+  return executeAction(room, playerId, fallback, 0);
+};
+
+const executeAction = (
+  room: Room,
+  playerId: number,
+  action: 'fold' | 'check' | 'call' | 'raise',
+  amount: number
+): boolean => {
+  if (!room.game) return false;
+  let result;
+  const snapshot = room.game.getSnapshot();
+
+  switch (action) {
+    case 'fold':
+      result = room.game.fold(playerId);
+      break;
+    case 'check':
+      result = room.game.check(playerId);
+      break;
+    case 'call':
+      result = room.game.call(playerId);
+      break;
+    case 'raise':
+      result = room.game.raise(playerId, amount);
+      break;
+    default:
+      return false;
+  }
+
+  if (result?.success) {
+    room.aiDecisionService?.recordAction(snapshot, playerId, action);
+  }
+
+  return !!result?.success;
+};
+
+const scheduleNextState = (room: Room) => {
+  if (!room.game) return;
+  if (finalizeHandIfSinglePlayerRemaining(room)) {
+    broadcastGameState(room);
+    return;
+  }
+
+  const state = room.game.getState();
+  if (state === 'waiting' || state === 'showdown') {
+    return;
+  }
+
+  if (room.pendingStageTransition) {
+    return;
+  }
+
+  room.pendingStageTransition = setTimeout(() => {
+    room.pendingStageTransition = null;
+    if (!room.game) return;
+    if (finalizeHandIfSinglePlayerRemaining(room)) {
+      broadcastGameState(room);
+      return;
+    }
+    room.game.nextState();
+    broadcastGameState(room);
+    autoPlayFromCurrentTurn(room);
+  }, options.stageTransitionDelayMs ?? 600);
+};
+
+const autoPlayFromCurrentTurn = (room: Room) => {
+  if (!room.game) return;
+  const state = room.game.getState();
+  if (state === 'waiting' || state === 'showdown') {
+    return;
+  }
+
+  if (finalizeHandIfSinglePlayerRemaining(room)) {
+    broadcastGameState(room);
+    return;
+  }
+
+  let autoActionCount = 0;
+  const maxAutoActionsPerTurn = 24;
+
+  while (autoActionCount < maxAutoActionsPerTurn) {
+    if (!room.game) return;
+    if (finalizeHandIfSinglePlayerRemaining(room)) {
+      broadcastGameState(room);
+      return;
+    }
+
+    if (room.game.isBettingRoundComplete()) {
+      scheduleNextState(room);
+      return;
+    }
+
+    const currentPlayer = room.game.getCurrentPlayer();
+    if (!currentPlayer) {
+      return;
+    }
+
+    if (!currentPlayer.isAI) {
+      return;
+    }
+
+    if (!runBotAction(room, currentPlayer.id)) {
+      return;
+    }
+
+    broadcastGameState(room);
+
+    if (room.game.isBettingRoundComplete()) {
+      scheduleNextState(room);
+      return;
+    }
+
+    room.game.nextPlayer();
+    broadcastGameState(room);
+    autoActionCount += 1;
+  }
+};
+
+const handleStartGame = (room: Room) => {
+  const humanIds = room.joinOrder.filter(id => room.connections.has(id));
+  const maxHumans = room.seatCount - room.botCount;
+  if (humanIds.length > maxHumans) {
+    throw new Error('Room is full for current seat/bot settings.');
+  }
+
+  const totalPlayers = humanIds.length + room.botCount;
+  if (!room.game && totalPlayers < 2) {
+    throw new Error('Need at least 2 players (including bots) to start.');
+  }
+
+  if (room.game && room.game.getState() !== 'waiting' && room.game.getState() !== 'showdown') {
+    throw new Error('当前手牌尚未结束，请等待结算。');
+  }
+
+  clearPendingStageTransition(room);
+  const canReuseExistingGame = hasUnchangedRoster(room);
+
+  if (room.game) {
+    const snapshot = room.game.getSnapshot();
+    if (snapshot.state === 'showdown') {
+      resolveShowdownIfNeeded(room, snapshot);
+    }
+    if (!canReuseExistingGame) {
+      throw new Error('本桌参与名单已变化，请返回大厅重新建房；已有结算与筹码保持不变。');
+    }
+    const availability = room.game.getHandStartAvailability();
+    if (!availability.canStartHand) throw new Error(availability.startHandBlockedReason!);
+  }
+
+  room.handCounter += 1;
+  room.resolvedShowdownHandCounter = -1;
+  room.showdownSummary = null;
+
+  if (canReuseExistingGame && room.game) {
+    for (const id of humanIds) {
+      const connection = room.connections.get(id);
+      if (!connection) continue;
+      const player = room.game.getPlayers().find(item => item.id === id);
+      if (player) {
+        player.name = connection.name;
+      }
+    }
+
+    room.aiDecisionService = AIDecisionService.fromProfile(room.botProfile, -1);
+    room.aiDecisionService.resetLearning();
+
+    const started = room.game.startGame();
+    if (!started) {
+      throw new Error('Failed to start game.');
+    }
+
+    room.aiDecisionService.beginHand(room.game.getSnapshot());
+    const dealer = room.game.getPlayers().find(player => player.isDealer);
+    room.lastDealerId = dealer?.id ?? null;
+
+    broadcastRoom(room, buildRoomState(room));
+    broadcastGameState(room);
+    autoPlayFromCurrentTurn(room);
+    return;
+  }
+
+  room.game = new GameStateManager({
+    minBet: 10,
+    blinds: { small: 5, big: 10 },
+    maxPlayers: room.seatCount,
+    startingChips: 1000
+  });
+  room.aiDecisionService = AIDecisionService.fromProfile(room.botProfile, -1);
+  room.aiDecisionService.resetLearning();
+  room.seatIndexByPlayerId.clear();
+  room.botPlayerIds = [];
+
+  let seatIndex = 0;
+  for (const id of humanIds) {
+    const connection = room.connections.get(id);
+    if (!connection) continue;
+    room.game.addPlayer({
+      id,
+      name: connection.name,
+      chips: options.initialChips?.[seatIndex] ?? 1000,
+      isDealer: id === room.lastDealerId,
+      isAI: false,
+      position: `Seat ${seatIndex + 1}`
+    });
+    room.seatIndexByPlayerId.set(id, seatIndex);
+    seatIndex += 1;
+  }
+
+  for (let i = 0; i < room.botCount && seatIndex < room.seatCount; i += 1) {
+    const botId = room.nextBotId--;
+    room.game.addPlayer({
+      id: botId,
+      name: `Bot ${i + 1}`,
+      chips: options.initialChips?.[seatIndex] ?? 1000,
+      isDealer: botId === room.lastDealerId,
+      isAI: true,
+      position: `Seat ${seatIndex + 1}`
+    });
+    room.seatIndexByPlayerId.set(botId, seatIndex);
+    room.botPlayerIds.push(botId);
+    seatIndex += 1;
+  }
+
+  const started = room.game.startGame();
+  if (!started) {
+    throw new Error(room.game.getHandStartAvailability().startHandBlockedReason || 'Failed to start game.');
+  }
+
+  room.aiDecisionService.beginHand(room.game.getSnapshot());
+  const dealer = room.game.getPlayers().find(player => player.isDealer);
+  room.lastDealerId = dealer?.id ?? null;
+
+  broadcastRoom(room, buildRoomState(room));
+  broadcastGameState(room);
+  autoPlayFromCurrentTurn(room);
+};
+
+const handlePlayerAction = (room: Room, playerId: number, action: AIAction, amount: number) => {
+  if (!room.game) {
+    throw new Error('Game has not started.');
+  }
+  if (room.pendingStageTransition || room.game.isBettingRoundComplete()) {
+    throw new Error('Betting round is complete; waiting for the next stage.');
+  }
+  const currentPlayer = room.game.getCurrentPlayer();
+  if (!currentPlayer || currentPlayer.id !== playerId) {
+    throw new Error('Not your turn.');
+  }
+
+  const validActions = room.game.getValidActions(playerId);
+  // Human players should always be able to fold on their turn, even when check is available.
+  if (action !== 'fold' && !validActions.includes(action)) {
+    throw new Error('Action not allowed.');
+  }
+
+  const success = executeAction(room, playerId, action, amount);
+  if (!success) {
+    throw new Error('Action failed.');
+  }
+
+  clearPendingStageTransition(room);
+  broadcastGameState(room);
+
+  if (finalizeHandIfSinglePlayerRemaining(room)) {
+    broadcastGameState(room);
+    return;
+  }
+
+  if (room.game.isBettingRoundComplete()) {
+    scheduleNextState(room);
+    return;
+  }
+
+  room.game.nextPlayer();
+  broadcastGameState(room);
+  autoPlayFromCurrentTurn(room);
+};
+
+const closeRoom = (room: Room, reason: string) => {
+  const payload: RoomClosedPayload = { type: 'room_closed', message: reason };
+  broadcastRoom(room, payload);
+  for (const connection of room.connections.values()) {
+    connection.roomCode = undefined;
+  }
+  rooms.delete(room.code);
+};
+
+const leaveRoom = (connection: ConnectionInfo) => {
+  if (!connection.roomCode) return;
+  const room = rooms.get(connection.roomCode);
+  if (!room) return;
+
+  room.connections.delete(connection.id);
+  room.joinOrder = room.joinOrder.filter(id => id !== connection.id);
+  connection.roomCode = undefined;
+
+  if (room.game) {
+    const player = room.game.getPlayers().find(p => p.id === connection.id);
+    if (player && player.inGame && player.isActive) {
+      room.game.fold(connection.id);
+    }
+  }
+
+  if (room.hostId === connection.id) {
+    closeRoom(room, 'Room closed because host left.');
+    return;
+  }
+
+  broadcastRoom(room, buildRoomState(room));
+  if (room.game) {
+    broadcastGameState(room);
+  }
+};
+
+wss.on('connection', ws => {
+  const connectionId = nextConnectionId++;
+  const connection: ConnectionInfo = {
+    id: connectionId,
+    name: `Player ${connectionId}`,
+    ws
+  };
+  connections.set(connectionId, connection);
+
+  ws.on('message', message => {
+    let payload: ClientMessage;
+    try {
+      payload = JSON.parse(message.toString());
+    } catch (error) {
+      sendError(ws, 'Invalid message format.');
+      return;
+    }
+
+    switch (payload.type) {
+      case 'set_name': {
+        if (payload.name) {
+          connection.name = payload.name.slice(0, 20);
+        }
+        if (connection.roomCode) {
+          const room = rooms.get(connection.roomCode);
+          if (room) {
+            broadcastRoom(room, buildRoomState(room));
+            if (room.game) {
+              broadcastGameState(room);
+            }
+          }
+        }
+        return;
+      }
+      case 'create_room': {
+        if (connection.roomCode) {
+          sendError(ws, 'Already in a room.');
+          return;
+        }
+        let code = generateRoomCode();
+        while (rooms.has(code)) {
+          code = generateRoomCode();
+        }
+
+        const seatCount = normalizeSeatCount(payload.seatCount);
+        const botCount = normalizeBotCount(seatCount, payload.botCount);
+        const botProfile = normalizeProfileId(payload.botProfile || DEFAULT_BOT_PROFILE);
+
+        const room: Room = {
+          code,
+          hostId: connection.id,
+          seatCount,
+          botCount,
+          botProfile,
+          connections: new Map([[connection.id, connection]]),
+          joinOrder: [connection.id],
+          game: null,
+          aiDecisionService: null,
+          pendingStageTransition: null,
+          handCounter: 0,
+          resolvedShowdownHandCounter: -1,
+          showdownSummary: null,
+          seatIndexByPlayerId: new Map(),
+          botPlayerIds: [],
+          lastDealerId: null,
+          nextBotId: -1
+        };
+
+        rooms.set(code, room);
+        connection.roomCode = code;
+
+        const joinedPayload: RoomJoinedPayload = {
+          type: 'room_joined',
+          code,
+          playerId: connection.id,
+          hostId: room.hostId,
+          seatCount: room.seatCount,
+          botCount: room.botCount,
+          botProfile: room.botProfile
+        };
+        send(ws, joinedPayload);
+        broadcastRoom(room, buildRoomState(room));
+        return;
+      }
+      case 'join_room': {
+        if (!payload.code) {
+          sendError(ws, 'Room code required.');
+          return;
+        }
+        if (connection.roomCode) {
+          sendError(ws, 'Already in a room.');
+          return;
+        }
+        const code = payload.code.toUpperCase();
+        const room = rooms.get(code);
+        if (!room) {
+          sendError(ws, 'Room not found.');
+          return;
+        }
+        if (room.game) {
+          sendError(ws, '本桌已开始，参与名单保持不变；请返回大厅重新建房。');
+          return;
+        }
+
+        const humanIds = room.joinOrder.filter(id => room.connections.has(id));
+        const maxHumans = room.seatCount - room.botCount;
+        if (humanIds.length >= maxHumans) {
+          sendError(ws, 'Room is full.');
+          return;
+        }
+
+        room.connections.set(connection.id, connection);
+        room.joinOrder.push(connection.id);
+        connection.roomCode = room.code;
+
+        const joinedPayload: RoomJoinedPayload = {
+          type: 'room_joined',
+          code: room.code,
+          playerId: connection.id,
+          hostId: room.hostId,
+          seatCount: room.seatCount,
+          botCount: room.botCount,
+          botProfile: room.botProfile
+        };
+        send(ws, joinedPayload);
+        broadcastRoom(room, buildRoomState(room));
+        if (room.game) {
+          broadcastGameState(room);
+        }
+        return;
+      }
+      case 'leave_room': {
+        leaveRoom(connection);
+        return;
+      }
+      case 'configure_room': {
+        if (!connection.roomCode) {
+          sendError(ws, 'Not in a room.');
+          return;
+        }
+        const room = rooms.get(connection.roomCode);
+        if (!room) return;
+        if (room.hostId !== connection.id) {
+          sendError(ws, 'Only host can configure room.');
+          return;
+        }
+        const seatCount = normalizeSeatCount(payload.seatCount);
+        let botCount = normalizeBotCount(seatCount, payload.botCount);
+        const humanCount = room.joinOrder.filter(id => room.connections.has(id)).length;
+        if (humanCount > seatCount - botCount) {
+          botCount = Math.max(0, seatCount - humanCount);
+        }
+        if (room.game && (seatCount !== room.seatCount || botCount !== room.botCount)) {
+          sendError(ws, '本桌已开始，座位与参与名单保持不变；请返回大厅重新建房。');
+          return;
+        }
+        const botProfile = normalizeProfileId(payload.botProfile || room.botProfile);
+        room.seatCount = seatCount;
+        room.botCount = botCount;
+        room.botProfile = botProfile;
+        broadcastRoom(room, buildRoomState(room));
+        return;
+      }
+      case 'start_game': {
+        if (!connection.roomCode) {
+          sendError(ws, 'Not in a room.');
+          return;
+        }
+        const room = rooms.get(connection.roomCode);
+        if (!room) return;
+        if (room.hostId !== connection.id) {
+          sendError(ws, 'Only host can start the game.');
+          return;
+        }
+        try {
+          handleStartGame(room);
+        } catch (error: any) {
+          sendError(ws, error?.message || 'Failed to start game.');
+        }
+        return;
+      }
+      case 'player_action': {
+        if (!connection.roomCode) {
+          sendError(ws, 'Not in a room.');
+          return;
+        }
+        const room = rooms.get(connection.roomCode);
+        if (!room) return;
+        if (!payload.action) {
+          sendError(ws, 'Missing action.');
+          return;
+        }
+        try {
+          handlePlayerAction(room, connection.id, payload.action, payload.amount || 0);
+        } catch (error: any) {
+          sendError(ws, error?.message || 'Action failed.');
+        }
+        return;
+      }
+      default:
+        sendError(ws, 'Unknown message type.');
+    }
+  });
+
+  ws.on('close', () => {
+    connections.delete(connectionId);
+    leaveRoom(connection);
+  });
+});
+
+return {
+  server,
+  close: async () => {
+    for (const room of rooms.values()) clearPendingStageTransition(room);
+    for (const connection of connections.values()) connection.ws.terminate();
+    await new Promise<void>((resolve, reject) => wss.close(error => error ? reject(error) : resolve()));
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+};
+};

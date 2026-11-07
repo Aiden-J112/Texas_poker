@@ -86,4 +86,25 @@ describe('showdownUtils', () => {
     expect(getPrimaryShowdownWinnerId([], payouts)).toBe(7);
     expect(isShowdownSplitPot([])).toBe(false);
   });
+
+  test('fold winner excludes a departed player who only receives an uncalled return', () => {
+    const pots = [
+      { amount: 15, eligiblePlayerIds: [0], winnerIds: [0] },
+      { amount: 4, eligiblePlayerIds: [0], winnerIds: [0] },
+      { amount: 3, isUncalled: true, eligiblePlayerIds: [2], winnerIds: [2] }
+    ];
+    const payouts = [{ playerId: 0, amount: 19 }, { playerId: 2, amount: 3 }];
+    expect(getShowdownDisplayWinnerIds(pots, payouts)).toEqual([0]);
+    expect(getPrimaryShowdownWinnerId(pots, payouts)).toBe(0);
+    expect(isShowdownSplitPot(pots)).toBe(false);
+    expect(Array.from(getWinnerIdSetForHandResults(pots, [0, 2]))).toEqual([0]);
+  });
+
+  test('a pure uncalled return never creates a displayed or hand-result winner', () => {
+    const pots = [{ isUncalled: true, eligiblePlayerIds: [2], winnerIds: [2] }];
+    expect(getShowdownDisplayWinnerIds(pots, [{ playerId: 2, amount: 3 }])).toEqual([]);
+    expect(getPrimaryShowdownWinnerId(pots, [{ playerId: 2, amount: 3 }])).toBe(null);
+    expect(isShowdownSplitPot(pots)).toBe(false);
+    expect(Array.from(getWinnerIdSetForHandResults(pots, [2]))).toEqual([]);
+  });
 });

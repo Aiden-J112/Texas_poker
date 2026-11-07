@@ -2,6 +2,7 @@ import { AIDecisionService, AIAction, AIActionDecision } from '../ai/engine/AIDe
 import { AIConfig } from '../ai/config/aiConfig';
 import { AIProfileId, normalizeProfileId } from '../ai/config/aiProfiles';
 import { GameStateManager } from '../services/GameStateManager';
+import type { LocalGameOptions } from '../types/localGameOptions';
 import pokersolver from 'pokersolver';
 import { HandResult } from '../components/poker/utils';
 import {
@@ -13,6 +14,7 @@ const { Hand } = pokersolver;
 
 interface ShowdownPotResult {
   amount: number;
+  isUncalled?: boolean;
   eligiblePlayerIds: number[];
   winnerIds: number[];
 }
@@ -27,6 +29,8 @@ interface ShowdownSummary {
 }
 
 interface AdapterState {
+  canStartHand: boolean;
+  startHandBlockedReason: string | null;
   stage: string;
   players: Array<{
     id: number;
@@ -34,6 +38,7 @@ interface AdapterState {
     chips: number;
     cards: Array<{ suit: string; rank: string; id?: string }>;
     isActive: boolean;
+    isSittingOut: boolean;
     chipsInPot: number;
     isDealer: boolean;
     isAI: boolean;
@@ -47,7 +52,7 @@ interface AdapterState {
   currentPlayerId: number | null;
   amountToCall: number;
   blinds: { small: number; big: number };
-  potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[] }>;
+  potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }>;
   showdownSummary: ShowdownSummary | null;
   canHumanAct: boolean;
   humanValidActions: string[];
@@ -77,7 +82,7 @@ export class SimpleGameAdapter {
   private resolvedShowdownHandCounter = -1;
   private currentSetup: PlayerSetup = { seatCount: 3, botCount: 2, botProfileId: 'simple' };
 
-  constructor() {
+  constructor(private readonly options: LocalGameOptions = {}) {
     this.gameStateManager = new GameStateManager({
       minBet: 10,
       blinds: { small: 5, big: 10 },
@@ -95,16 +100,17 @@ export class SimpleGameAdapter {
 
   startGame() {
     try {
-      this.clearPendingStageTransition();
       const snapshot = this.gameStateManager.getSnapshot();
+      if (snapshot.state !== 'waiting' && snapshot.state !== 'showdown') return false;
       if (snapshot.state === 'showdown') {
         this.resolveShowdownIfNeeded(snapshot);
       }
-      this.showdownSummary = null;
-      this.handCounter += 1;
-      this.resolvedShowdownHandCounter = -1;
       const result = this.gameStateManager.startGame();
       if (result) {
+        this.clearPendingStageTransition();
+        this.showdownSummary = null;
+        this.handCounter += 1;
+        this.resolvedShowdownHandCounter = -1;
         const nextSnapshot = this.gameStateManager.getSnapshot();
         this.botDecisionService.beginHand(nextSnapshot);
         this.suggestionDecisionService.beginHand(nextSnapshot);
@@ -149,6 +155,9 @@ export class SimpleGameAdapter {
   }
 
   isHumanTurn(): boolean {
+    if (this.pendingStageTransition !== null || this.gameStateManager.isBettingRoundComplete()) {
+      return false;
+    }
     const snapshot = this.gameStateManager.getSnapshot();
     if (snapshot.state === 'waiting' || snapshot.state === 'showdown') {
       return false;
@@ -198,6 +207,7 @@ export class SimpleGameAdapter {
         : this.showdownSummary?.reason ?? (showdownWinnerId !== null ? 'fold' : 'cards');
 
     return {
+      ...this.gameStateManager.getHandStartAvailability(),
       stage: this.mapStage(snapshot.state),
       players: snapshot.players.map(player => ({
         id: player.id,
@@ -205,6 +215,7 @@ export class SimpleGameAdapter {
         chips: player.chips,
         cards: player.cards,
         isActive: player.inGame && player.isActive,
+        isSittingOut: player.chips <= 0 && (!player.inGame || snapshot.state === 'waiting' || snapshot.state === 'showdown'),
         chipsInPot: player.chipsInPot,
         isDealer: player.isDealer || false,
         isAI: player.isAI ?? player.id !== this.humanPlayerId,
@@ -319,7 +330,7 @@ export class SimpleGameAdapter {
       this.gameStateManager.nextState();
       this.notifyUpdate();
       this.autoPlayFromCurrentTurn();
-    }, 600);
+    }, this.options.stageTransitionDelayMs ?? 600);
   }
 
   private clearPendingStageTransition() {
@@ -341,8 +352,9 @@ export class SimpleGameAdapter {
       return true;
     }
 
-    const botDecision = this.botDecisionService.decideAction(snapshot, playerId, validActions);
-    const success = this.executeAction(playerId, botDecision.action, botDecision.amount);
+    const botDecision = this.options.decideBotAction?.(snapshot, playerId, validActions)
+      ?? this.botDecisionService.decideAction(snapshot, playerId, validActions);
+    const success = this.executeAction(playerId, botDecision.action, botDecision.amount ?? 0);
     if (success) {
       return true;
     }
@@ -463,7 +475,7 @@ export class SimpleGameAdapter {
     this.gameStateManager.addPlayer({
       id: 0,
       name: 'You',
-      chips: 1000,
+      chips: this.options.initialChips?.[0] ?? 1000,
       isDealer: false,
       isAI: false,
       position: 'Seat 1'
@@ -473,7 +485,7 @@ export class SimpleGameAdapter {
       this.gameStateManager.addPlayer({
         id: i,
         name: `Bot ${i}`,
-        chips: 1000,
+        chips: this.options.initialChips?.[i] ?? 1000,
         isDealer: false,
         isAI: true,
         position: `Seat ${i + 1}`
@@ -505,9 +517,10 @@ export class SimpleGameAdapter {
     if (activePlayers.length <= 1) {
       const winnerId = activePlayers[0]?.id ?? null;
       for (const pot of potBreakdown) {
-        if (winnerId !== null) {
-          potResults.push({ ...pot, winnerIds: [winnerId] });
-          payouts.set(winnerId, (payouts.get(winnerId) || 0) + pot.amount);
+        const recipientId = pot.isUncalled ? pot.eligiblePlayerIds[0] : winnerId;
+        if (recipientId !== null) {
+          potResults.push({ ...pot, winnerIds: [recipientId] });
+          payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
         } else {
           potResults.push({ ...pot, winnerIds: [] });
         }
@@ -539,6 +552,12 @@ export class SimpleGameAdapter {
     }
 
     for (const pot of potBreakdown) {
+      if (pot.isUncalled) {
+        const recipientId = pot.eligiblePlayerIds[0];
+        potResults.push({ ...pot, winnerIds: [recipientId] });
+        payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
+        continue;
+      }
       const eligibleIds = pot.eligiblePlayerIds.filter(id => solvedHands.has(id));
       if (eligibleIds.length === 0) {
         potResults.push({ ...pot, winnerIds: [] });

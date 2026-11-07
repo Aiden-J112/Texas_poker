@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+
+async function reachable(locator) {
+  await locator.scrollIntoViewIfNeeded();
+  const box = await locator.evaluate(element => {
+    const r = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return { x: r.x, y: r.y, width: r.width, height: r.height, vw: innerWidth, vh: innerHeight,
+      hit: hit === element || element.contains(hit) };
+  });
+  assert(box.x >= -1 && box.y >= -1 && box.x + box.width <= box.vw + 1 && box.y + box.height <= box.vh + 1, JSON.stringify(box));
+  assert(box.hit, JSON.stringify(box));
+}
+
+export async function checkReviewScenario({ scenario, urls, output, results, errors }) {
+  const browser = await chromium.launch({ headless: true, channel: process.env.BROWSER_CHANNEL || 'chrome' });
+  try {
+    for (const mode of ['solo', 'online']) {
+      const page = await browser.newPage({ viewport: { width: 375, height: 667 } });
+      const name = `${mode}-375x667-${scenario}`;
+      const states = [], sent = [];
+      page.on('pageerror', error => errors.push(String(error)));
+      page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+      page.on('websocket', socket => {
+        socket.on('framesent', ({ payload }) => sent.push(JSON.parse(String(payload))));
+        socket.on('framereceived', ({ payload }) => {
+          const message = JSON.parse(String(payload));
+          if (message.type === 'game_state') states.push(message.state);
+        });
+      });
+      const random = Math.random;
+      try {
+        await page.goto(urls[mode]);
+        if (mode === 'online') {
+          await page.getByText('状态：在线', { exact: true }).waitFor();
+          await page.getByPlaceholder('输入昵称').fill('You');
+          await page.getByRole('button', { name: '创建房间', exact: true }).click();
+        }
+        const seats = scenario === 'short-blind-call' ? 2 : 3;
+        await page.getByLabel('Seats', { exact: true }).selectOption(String(seats));
+        await page.getByLabel('Bots', { exact: true }).selectOption(String(seats - 1));
+        await page.getByLabel('Bot 策略', { exact: true }).selectOption('simple');
+        const startHand = async name => {
+          // Fix deck shuffling only. Animation ids need distinct random values
+          // while a hand runs, otherwise this fixture creates duplicate keys.
+          Math.random = () => 0.999999;
+          await page.evaluate(() => { Math.random = () => 0.999999; });
+          await page.getByRole('button', { name, exact: true }).click();
+          Math.random = random;
+          await page.evaluate(() => {
+            let seed = 20261107;
+            Math.random = () => ((seed = (1664525 * seed + 1013904223) >>> 0) / 4294967296);
+          });
+        };
+        await startHand('Start Game');
+        const settlement = page.getByRole('region', { name: '本手结算', exact: true });
+        const finishHand = async () => {
+          for (let step = 0; step < 150; step++) {
+            if (await settlement.count()) return;
+            const action = page.getByRole('button', { name: /^(Check|Call \d+( \(All-in\))?)$/, exact: true });
+            if (await action.count() && await action.isEnabled()) await action.click();
+            else await page.waitForTimeout(30);
+          }
+          throw new Error('Timed out completing browser hand');
+        };
+        if (scenario === 'short-blind-call') {
+          const call = page.getByRole('button', { name: 'Call 2', exact: true });
+          await call.waitFor(); await reachable(call);
+          assert.equal(await page.getByRole('button', { name: /^(Raise|Bet|All In)$/ }).count(), 0);
+          await page.screenshot({ path: `${output}/${name}-action.png` });
+          await call.click();
+          await page.getByRole('group', { name: /^You，筹码 93/ }).waitFor();
+          await settlement.waitFor();
+          assert.match(await settlement.innerText(), /Pot:\s*\$14/);
+          assert.equal(await settlement.getByText(/未跟注返还/).count(), 0);
+          if (mode === 'online') {
+            assert(sent.some(message => message.type === 'player_action' && message.action === 'call'));
+            assert(states.some(state => state.pot === 14 && state.players[0].chips === 93), 'real authority deducts exactly 2');
+            assert.deepEqual(states.at(-1).showdownSummary.pots.map(pot => pot.amount), [14]);
+          }
+          results.push({ name, displayedCall: 2, deducted: 2, contestedPot: 14, returned: 0 });
+        } else {
+          await finishHand();
+          await startHand('下一手');
+          await settlement.waitFor({ state: 'detached' });
+          const slider = page.getByRole('slider');
+          await slider.focus(); await slider.press('Home');
+          for (let step = 0; step < 8; step++) await slider.press('ArrowRight');
+          assert.equal(await slider.getAttribute('aria-valuenow'), '90');
+          await page.getByRole('button', { name: 'Raise', exact: true }).click();
+          await page.getByRole('button', { name: 'Call 40', exact: true }).click();
+          const bet = page.getByRole('button', { name: 'Bet', exact: true });
+          await bet.waitFor(); await bet.click();
+          await finishHand();
+          if (mode === 'online') {
+            const summary = states.at(-1).showdownSummary;
+            assert.equal(summary.allInPlayerIds.length, 1, 'one all-in player, other two continue betting');
+            assert.deepEqual(summary.pots.map(pot => pot.amount), [420, 20]);
+            assert.deepEqual(summary.pots.map(pot => pot.eligiblePlayerIds.length), [3, 2]);
+            assert.equal(summary.pots.some(pot => pot.isUncalled), false);
+          }
+          for (const label of [/^Main Pot: \$420 -> /, /^Side Pot 1: \$20 -> /]) {
+            const detail = settlement.getByText(label);
+            await detail.waitFor({ timeout: 3000 });
+            await reachable(detail);
+            assert.match(await detail.innerText(), /-> .+/, 'each pot exposes its recipient');
+          }
+          assert.equal(await settlement.getByText(/未跟注返还/).count(), 0, 'contested side pot is not an uncalled return');
+          results.push({ name, allInPlayers: 1, visiblePots: [420, 20], eligiblePlayers: [3, 2], returned: 0 });
+        }
+        await page.screenshot({ path: `${output}/${name}-settlement.png` });
+        console.log(`PASS ${name}: real controls, balances and accessible settlement details`);
+      } finally { Math.random = random; await page.close(); }
+    }
+    assert.deepEqual(errors, [], 'review browser scenarios have no console/runtime errors');
+  } finally { await browser.close(); }
+}

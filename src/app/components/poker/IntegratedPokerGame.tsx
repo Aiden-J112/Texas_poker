@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Player } from './Player';
 import { Controls } from './Controls';
 import { Card } from './Card';
@@ -6,7 +6,6 @@ import { Card as CardType, HandResult } from './utils';
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
-import { clsx } from 'clsx';
 import { AIProfileId } from '@/app/ai/config/aiProfiles';
 import { getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
 
@@ -46,6 +45,7 @@ interface PlayerState {
   chips: number;
   cards: CardType[];
   isActive: boolean;
+  isSittingOut: boolean;
   position: 'bottom' | 'top' | 'left' | 'right' | 'top-left' | 'top-right';
   chipsInPot?: number;
   isDealer?: boolean;
@@ -59,6 +59,8 @@ interface FlyingChip {
 }
 
 interface GameStateData {
+  canStartHand: boolean;
+  startHandBlockedReason: string | null;
   stage: GameStage;
   players: Array<{
     id: number;
@@ -66,6 +68,7 @@ interface GameStateData {
     chips: number;
     cards: CardType[];
     isActive: boolean;
+    isSittingOut: boolean;
     chipsInPot: number;
     isDealer: boolean;
     isAI: boolean;
@@ -80,13 +83,13 @@ interface GameStateData {
   currentPlayerId: number | null;
   amountToCall: number;
   blinds: { small: number; big: number };
-  potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[] }>;
+  potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }>;
   showdownSummary: {
     reason: 'fold' | 'cards';
     totalPot: number;
     allInPlayerIds: number[];
     payouts: Array<{ playerId: number; amount: number }>;
-    pots: Array<{ amount: number; eligiblePlayerIds: number[]; winnerIds: number[] }>;
+    pots: Array<{ amount: number; eligiblePlayerIds: number[]; winnerIds: number[]; isUncalled?: boolean }>;
     handResults: HandResult[];
   } | null;
   canHumanAct: boolean;
@@ -174,6 +177,8 @@ const buildHandPreview = (holeCards: CardType[], communityCards: CardType[]) => 
 };
 
 const initialGameState: GameStateData = {
+  canStartHand: false,
+  startHandBlockedReason: null,
   stage: 'idle',
   players: [],
   communityCards: [],
@@ -301,6 +306,7 @@ export const IntegratedPokerGame: React.FC = () => {
                 chips: 1000,
                 cards: [],
                 isActive: true,
+                isSittingOut: false,
                 chipsInPot: 0,
                 isDealer: false,
                 isAI: player.isAI,
@@ -381,6 +387,7 @@ export const IntegratedPokerGame: React.FC = () => {
       chips: 1000,
       cards: [],
       isActive: true,
+      isSittingOut: false,
       chipsInPot: 0,
       isDealer: false,
       isAI: player.isAI,
@@ -400,6 +407,7 @@ export const IntegratedPokerGame: React.FC = () => {
         chips: player.chips,
         cards: player.cards,
         isActive: player.isActive,
+        isSittingOut: player.isSittingOut,
         chipsInPot: player.chipsInPot || 0,
         isDealer: player.isDealer || false,
         seatIndex: relativeSeat,
@@ -433,8 +441,20 @@ export const IntegratedPokerGame: React.FC = () => {
 
   const startGame = useCallback(() => {
     if (!isHost) return;
+    if (gameState.stage !== 'idle' && !gameState.canStartHand) return;
     sendMessage({ type: 'start_game' });
-  }, [isHost, sendMessage]);
+  }, [gameState.stage, gameState.canStartHand, isHost, sendMessage]);
+
+  const returnToLobby = useCallback(() => {
+    sendMessage({ type: 'leave_room' });
+    setRoomCode(null);
+    setRoomPlayers([]);
+    setGameState(initialGameState);
+    setHostId(null);
+    setPlayerId(null);
+    setErrorMessage(null);
+    setCopyStatus(null);
+  }, [sendMessage]);
 
   const handleFold = useCallback(() => {
     if (!gameState.canHumanAct) return;
@@ -462,8 +482,8 @@ export const IntegratedPokerGame: React.FC = () => {
     ? gameState.showdownSummary?.totalPot ?? gameState.pot ?? 0
     : gameState.pot ?? 0;
   const shouldShowSplitDetails =
-    (gameState.showdownSummary?.allInPlayerIds?.length || 0) > 1 &&
-    (gameState.showdownSummary?.pots?.length || 0) > 1;
+    (gameState.showdownSummary?.pots?.length || 0) > 1 ||
+    gameState.showdownSummary?.pots.some(pot => pot.isUncalled);
   const seatPositions = getSeatPositions(seatCount);
   const playersBySeat = new Map(legacyPlayers.map(player => [player.seatIndex, player]));
   const humanPlayer = legacyPlayers.find(player => player.id === playerId);
@@ -565,19 +585,15 @@ export const IntegratedPokerGame: React.FC = () => {
       : '已断开';
 
   return (
-    <div className="w-full h-screen bg-slate-900 flex items-center justify-center overflow-hidden p-2 md:p-8">
-      <div className="relative w-full max-w-6xl aspect-[16/9] flex items-center justify-center">
-        <div className="absolute inset-4 md:inset-12 bg-[#35654d] rounded-[60px] md:rounded-[150px] border-[12px] md:border-[20px] border-[#4a3c31] shadow-[inset_0_0_50px_rgba(0,0,0,0.6),0_20px_50px_rgba(0,0,0,0.5)]">
-          <div
-            className="absolute inset-0 opacity-20 pointer-events-none rounded-[40px] md:rounded-[130px]"
-            style={{ backgroundImage: 'radial-gradient(white 1px, transparent 1px)', backgroundSize: '20px 20px' }}
-          />
-
-          <div className="absolute top-1/4 left-1/2 -translate-x-1/2 opacity-10 text-white font-serif text-4xl md:text-6xl font-bold select-none pointer-events-none whitespace-nowrap">
+    <div className="poker-game" data-stage={gameState.stage}>
+      <div className="poker-stage" aria-label="牌桌区域">
+      <div className="poker-table" data-seat-count={seatCount}>
+        <div className="poker-felt">
+          <div className="poker-table-logo absolute top-1/4 left-1/2 -translate-x-1/2 opacity-10 text-white font-serif text-4xl md:text-6xl font-bold select-none pointer-events-none whitespace-nowrap">
             TEXAS HOLD'EM
           </div>
 
-          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full flex flex-col items-center gap-6 md:gap-8 z-10">
+          <div className="poker-community flex flex-col items-center">
             <div className="bg-black/40 px-6 py-2 rounded-full border border-yellow-500/30 backdrop-blur-md z-20">
               <div className="text-yellow-400 font-bold text-lg md:text-xl flex items-center gap-2">
                 <span>Pot:</span>
@@ -585,7 +601,7 @@ export const IntegratedPokerGame: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex gap-2 md:gap-4 h-24 md:h-32 items-center justify-center">
+            <div className="poker-community-cards flex items-center justify-center">
               <AnimatePresence>
                 {(gameState.communityCards || []).map((card, i) => (
                   <motion.div
@@ -600,7 +616,7 @@ export const IntegratedPokerGame: React.FC = () => {
               </AnimatePresence>
 
               {Array.from({ length: 5 - (gameState.communityCards?.length || 0) }).map((_, i) => (
-                <div key={`placeholder-${i}`} className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-white/10 bg-black/10" />
+                <div key={`placeholder-${i}`} className="poker-card-placeholder w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-white/10 bg-black/10" />
               ))}
             </div>
           </div>
@@ -630,15 +646,8 @@ export const IntegratedPokerGame: React.FC = () => {
           return (
             <div
               key={`seat-${seatId}`}
-              className={clsx(
-                'absolute z-20 transition-all duration-500',
-                position === 'bottom' && 'bottom-0 left-1/2 -translate-x-1/2 translate-y-4 md:translate-y-0',
-                position === 'top' && 'top-0 left-1/2 -translate-x-1/2 -translate-y-4 md:translate-y-0',
-                position === 'left' && 'left-0 top-1/2 -translate-y-1/2 -translate-x-4 md:translate-x-0',
-                position === 'right' && 'right-0 top-1/2 -translate-y-1/2 translate-x-4 md:translate-x-0',
-                position === 'top-left' && 'top-0 left-0 translate-x-4 translate-y-4 md:translate-x-12 md:translate-y-0',
-                position === 'top-right' && 'top-0 right-0 -translate-x-4 translate-y-4 md:-translate-x-12 md:translate-y-0'
-              )}
+              data-position={position}
+              className="poker-seat"
             >
               {player ? (
                 <Player
@@ -647,6 +656,7 @@ export const IntegratedPokerGame: React.FC = () => {
                   cards={player.cards}
                   chipsInPot={player.chipsInPot || 0}
                   isActive={player.isActive}
+                  isSittingOut={player.isSittingOut}
                   isCurrentTurn={gameState.currentPlayerId === player.id && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
                   isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
                   handDescription={handResults.find(r => r.playerId === player.id)?.handName}
@@ -657,8 +667,8 @@ export const IntegratedPokerGame: React.FC = () => {
               ) : (
                 <div className="flex flex-col items-center gap-2 opacity-60">
                   <div className="flex -space-x-4 mb-2">
-                    <div className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 bg-black/10" />
-                    <div className="w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 bg-black/10 -ml-4" />
+                    <div className="poker-card-placeholder w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 bg-black/10" />
+                    <div className="poker-card-placeholder w-16 h-24 md:w-20 md:h-28 rounded-lg border-2 border-dashed border-white/20 bg-black/10 -ml-4" />
                   </div>
                   <div className="px-4 py-2 rounded-full border-2 border-dashed border-slate-600 bg-slate-900/60 text-xs text-slate-300 min-w-[140px] text-center">
                     Empty Seat
@@ -673,7 +683,8 @@ export const IntegratedPokerGame: React.FC = () => {
           <motion.div
             initial={{ scale: 0.9, opacity: 0, y: -20 }}
             animate={{ scale: 1, opacity: 1, y: 0 }}
-            className="absolute top-[28%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 bg-black/90 backdrop-blur-md text-white px-8 py-4 rounded-2xl border border-yellow-500/50 flex flex-col items-center gap-3 shadow-2xl min-w-[420px]"
+            role="region" aria-label="本手结算"
+            className="poker-settlement z-20 bg-black/90 backdrop-blur-md text-white rounded-2xl border border-yellow-500/50 flex flex-col items-center gap-3 shadow-2xl"
           >
             <div className="flex items-center gap-3">
               <Trophy className="w-8 h-8 text-yellow-400" />
@@ -708,26 +719,37 @@ export const IntegratedPokerGame: React.FC = () => {
               <div className="w-full max-w-[360px] space-y-1">
                 {gameState.showdownSummary?.pots.map((pot, index) => (
                   <div key={`pot-${index}`} className="text-[11px] text-blue-200 bg-blue-500/10 border border-blue-400/20 rounded-md px-3 py-1">
-                    {index === 0 ? 'Main Pot' : `Side Pot ${index}`}: ${pot.amount}{' -> '}{pot.winnerIds.map(id => legacyPlayers.find(p => p.id === id)?.name).filter(Boolean).join(' / ') || 'No winner'}
+                    {pot.isUncalled ? '未跟注返还' : index === 0 ? 'Main Pot' : `Side Pot ${index}`}: ${pot.amount}{' -> '}{pot.winnerIds.map(id => legacyPlayers.find(p => p.id === id)?.name).filter(Boolean).join(' / ') || 'No winner'}
                   </div>
                 ))}
               </div>
             )}
 
-            {isHost && (
-              <button
-                onClick={startGame}
-                className="ml-2 px-5 py-2 bg-yellow-500 text-black text-sm font-bold rounded-full hover:bg-yellow-400 transition-colors whitespace-nowrap"
-              >
-                Play Again
-              </button>
+            {!gameState.canStartHand && (
+              <p role="status" className="max-w-sm text-center text-sm text-amber-200">
+                {gameState.startHandBlockedReason} 返回大厅重新建房可重新开桌。
+              </p>
             )}
+            <div className="flex flex-wrap justify-center gap-2">
+              {isHost && (
+                <button
+                  onClick={startGame}
+                  disabled={!gameState.canStartHand}
+                  className="ml-2 px-5 py-2 bg-yellow-500 text-black text-sm font-bold rounded-full hover:bg-yellow-400 transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  下一手
+                </button>
+              )}
+              <button onClick={returnToLobby} className="px-5 py-2 bg-slate-700 text-white text-sm font-bold rounded-full hover:bg-slate-600 transition-colors">
+                返回大厅
+              </button>
+            </div>
           </motion.div>
         )}
 
         {!roomCode && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/50 backdrop-blur-sm rounded-[60px]">
-            <div className="w-full max-w-xl mx-4 bg-black/70 border border-white/10 rounded-2xl p-6 md:p-8 shadow-2xl">
+          <div className="poker-lobby">
+            <div className="poker-lobby-panel bg-black/70 border border-white/10 rounded-2xl shadow-2xl">
               <div className="text-center text-white text-xl md:text-2xl font-bold mb-6">联机对战</div>
 
               <div className="grid grid-cols-1 gap-4">
@@ -778,8 +800,8 @@ export const IntegratedPokerGame: React.FC = () => {
         )}
 
         {roomCode && gameState.stage === 'idle' && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-sm rounded-[60px]">
-            <div className="w-full max-w-xl mx-4 bg-black/70 border border-white/10 rounded-2xl p-6 md:p-8 shadow-2xl">
+          <div className="poker-lobby">
+            <div className="poker-lobby-panel bg-black/70 border border-white/10 rounded-2xl shadow-2xl">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-3">
                   <div className="text-white text-xl font-bold">房间 {roomCode}</div>
@@ -800,8 +822,9 @@ export const IntegratedPokerGame: React.FC = () => {
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="flex flex-col gap-2">
-                  <label className="text-xs uppercase tracking-widest text-slate-300">Seats</label>
+                  <label htmlFor="seat-count" className="text-xs uppercase tracking-widest text-slate-300">Seats</label>
                   <select
+                    id="seat-count"
                     value={seatCount}
                     onChange={event => handleSeatCountChange(Number(event.target.value))}
                     disabled={!isHost}
@@ -816,8 +839,9 @@ export const IntegratedPokerGame: React.FC = () => {
                 </div>
 
                 <div className="flex flex-col gap-2">
-                  <label className="text-xs uppercase tracking-widest text-slate-300">Bots</label>
+                  <label htmlFor="bot-count" className="text-xs uppercase tracking-widest text-slate-300">Bots</label>
                   <select
+                    id="bot-count"
                     value={botCount}
                     onChange={event => handleBotCountChange(Number(event.target.value))}
                     disabled={!isHost}
@@ -832,8 +856,9 @@ export const IntegratedPokerGame: React.FC = () => {
                 </div>
 
                 <div className="flex flex-col gap-2">
-                  <label className="text-xs uppercase tracking-widest text-slate-300">Bot 策略</label>
+                  <label htmlFor="bot-profile" className="text-xs uppercase tracking-widest text-slate-300">Bot 策略</label>
                   <select
+                    id="bot-profile"
                     value={botProfileId}
                     onChange={event => handleBotProfileChange(event.target.value)}
                     disabled={!isHost}
@@ -848,6 +873,7 @@ export const IntegratedPokerGame: React.FC = () => {
               <div className="mt-4 text-sm text-slate-200">
                 当前玩家：{displayPlayers.map(player => player.name).join(' / ') || '等待加入'}
               </div>
+              <p className="mt-2 text-xs text-slate-300">开始后本桌名单保持不变，不自动补码；变更座位或参与者请返回大厅重新建房。</p>
 
               <div className="mt-6 flex flex-col items-center gap-2">
                 {isHost ? (
@@ -879,8 +905,15 @@ export const IntegratedPokerGame: React.FC = () => {
         )}
       </div>
 
+      </div>
+      <div className="poker-sidebar">
       {gameState.stage !== 'idle' && roomCode && (
-        <div className="fixed bottom-4 md:bottom-8 left-1/2 -translate-x-[55%] z-40 flex items-end gap-3">
+        <div role="status" aria-label="当前行动者" className="poker-turn-status">
+          当前行动者：{gameState.stage === 'showdown' ? '本手已结束' : legacyPlayers.find(player => player.id === gameState.currentPlayerId)?.name || '等待行动'}
+        </div>
+      )}
+      {gameState.stage !== 'idle' && roomCode && (
+        <div className="poker-action-zone" aria-label="玩家操作区">
           {gameState.stage !== 'showdown' && (
             <Controls
               onFold={handleFold}
@@ -895,18 +928,25 @@ export const IntegratedPokerGame: React.FC = () => {
               playerChips={humanPlayer?.chips || 0}
               potSize={gameState.pot || 0}
               disabled={!gameState.canHumanAct}
+              validActions={gameState.humanValidActions}
             />
           )}
 
           {humanPlayer && (
-            <div className="bg-black/90 backdrop-blur-md text-white px-4 py-3 rounded-xl border border-yellow-500/40 shadow-2xl max-w-[260px]">
+            <div role="region" aria-label="手牌说明" className="poker-hand-preview bg-black/90 backdrop-blur-md text-white px-4 py-3 rounded-xl border border-yellow-500/40 shadow-2xl max-w-[260px]">
+              <div className="poker-hand-cards" aria-label="我的手牌">
+                {humanPlayer.cards.map(card => <Card key={card.id} card={card} />)}
+              </div>
+              <div>
               <div className="text-xs text-slate-400 tracking-widest uppercase">My Hand</div>
               <div className="text-base font-bold text-yellow-400 leading-none mt-1">{handPreview.title}</div>
               <div className="text-xs text-slate-200 mt-1">{handPreview.description}</div>
+              </div>
             </div>
           )}
         </div>
       )}
+      </div>
     </div>
   );
 };

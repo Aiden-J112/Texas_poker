@@ -26,6 +26,8 @@ export class GameStateManager {
   private round: number = 0;
   private config: GameConfig;
   private handContributions: Map<number, number> = new Map();
+  // 回应义务由 hasActed/投入表达；加注权以每位玩家最近行动时的完整幅度单独判断。
+  private actionBaselines = new Map<number, { bet: number; minRaiseSize: number }>();
   private readonly suits = ['hearts', 'diamonds', 'clubs', 'spades'] as const;
   private readonly ranks = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'] as const;
 
@@ -34,7 +36,7 @@ export class GameStateManager {
       minBet: config?.minBet || 10,
       blinds: config?.blinds || { small: 5, big: 10 },
       maxPlayers: config?.maxPlayers || 6,
-      startingChips: config?.startingChips || 1000
+      startingChips: config?.startingChips ?? 1000
     };
 
     this.reset();
@@ -56,6 +58,7 @@ export class GameStateManager {
     this.blinds = this.config.blinds;
     this.round = 0;
     this.handContributions.clear();
+    this.actionBaselines.clear();
   }
 
   /**
@@ -79,21 +82,14 @@ export class GameStateManager {
    * 轮转庄家到下一位玩家
    */
   public rotateDealer(): void {
-    if (this.players.length < 2) return;
-    
-    // 找到当前庄家
     const currentDealerIndex = this.players.findIndex(p => p.isDealer);
-    let nextDealerIndex: number;
-    
-    if (currentDealerIndex === -1) {
-      // 如果没有庄家，设置第一个玩家为庄家
-      nextDealerIndex = 0;
-    } else {
-      // 轮转到下一位玩家
-      nextDealerIndex = (currentDealerIndex + 1) % this.players.length;
+    for (let offset = 1; offset <= this.players.length; offset++) {
+      const index = (currentDealerIndex + offset) % this.players.length;
+      if (this.players[index].chips > 0) {
+        this.setDealer(this.players[index].id);
+        return;
+      }
     }
-    
-    this.setDealer(this.players[nextDealerIndex].id);
   }
 
   /**
@@ -125,7 +121,7 @@ export class GameStateManager {
       isActive: false,
       hasActed: false,
       isAI: player.isAI ?? false,
-      chips: player.chips || this.config.startingChips
+      chips: player.chips ?? this.config.startingChips
     };
 
     this.players.push(newPlayer);
@@ -148,10 +144,7 @@ export class GameStateManager {
    * @returns 是否开始成功
    */
   public startGame(): boolean {
-    // 检查玩家数量
-    if (this.players.length < 2) {
-      return false;
-    }
+    if (!this.getHandStartAvailability().canStartHand) return false;
 
     // 重置游戏状态
     this.state = 'betting';
@@ -162,12 +155,13 @@ export class GameStateManager {
     this.communityCards = [];
     this.deck = this.createShuffledDeck();
     this.handContributions.clear();
+    this.actionBaselines.clear();
     
     // 重置玩家状态
     for (const player of this.players) {
-      player.inGame = true;
+      player.inGame = player.chips > 0;
       player.chipsInPot = 0;
-      player.isActive = true;
+      player.isActive = player.inGame;
       player.hasActed = false;
       player.cards = [];
       // 保留庄家标记，在游戏开始时不重置
@@ -205,6 +199,18 @@ export class GameStateManager {
     return true;
   }
 
+  public getHandStartAvailability(): { canStartHand: boolean; startHandBlockedReason: string | null } {
+    let reason: string | null = null;
+    if (this.state !== 'waiting' && this.state !== 'showdown') {
+      reason = '当前手牌尚未结束，请等待结算。';
+    } else if (this.pot > 0) {
+      reason = '上一手尚未完成结算。';
+    } else if (this.players.filter(player => player.chips > 0).length < 2) {
+      reason = '至少两名有筹码玩家才能继续发牌；零筹码玩家留座观看，不自动补码。';
+    }
+    return { canStartHand: reason === null, startHandBlockedReason: reason };
+  }
+
   private createShuffledDeck(): Array<{ suit: string; rank: string; id: string }> {
     const deck: Array<{ suit: string; rank: string; id: string }> = [];
     for (const suit of this.suits) {
@@ -225,7 +231,7 @@ export class GameStateManager {
 
   private dealHoleCards(): void {
     for (const player of this.players) {
-      if (this.deck.length >= 2) {
+      if (player.inGame && this.deck.length >= 2) {
         player.cards = [this.deck.pop()!, this.deck.pop()!];
       } else {
         player.cards = [];
@@ -247,17 +253,22 @@ export class GameStateManager {
 
   private getSmallBlindIndex(dealerIndex: number): number {
     // heads-up: 庄家同时是小盲
-    if (this.players.length === 2) {
+    if (this.players.filter(player => player.inGame).length === 2) {
       return dealerIndex;
     }
-    return (dealerIndex + 1) % this.players.length;
+    return this.findNextInGamePlayerIndex(dealerIndex);
   }
 
   private getBigBlindIndex(dealerIndex: number): number {
-    if (this.players.length === 2) {
-      return (dealerIndex + 1) % this.players.length;
+    return this.findNextInGamePlayerIndex(this.getSmallBlindIndex(dealerIndex));
+  }
+
+  private findNextInGamePlayerIndex(fromIndex: number): number {
+    for (let offset = 1; offset <= this.players.length; offset++) {
+      const index = (fromIndex + offset) % this.players.length;
+      if (this.players[index].inGame) return index;
     }
-    return (dealerIndex + 2) % this.players.length;
+    return -1;
   }
 
   /**
@@ -310,6 +321,7 @@ export class GameStateManager {
   public resetBettingRound(): void {
     this.currentBet = 0;
     this.lastRaiseSize = this.blinds.big;
+    this.actionBaselines.clear();
     for (const player of this.players) {
       player.chipsInPot = 0;
       player.hasActed = false;
@@ -374,7 +386,10 @@ export class GameStateManager {
    * @param amount 下注金额
    * @returns 操作结果
    */
-  public placeBet(playerId: number, amount: number, reopenAction?: boolean): BettingActionResult {
+  public placeBet(playerId: number, amount: number, _reopenAction?: boolean): BettingActionResult {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return { success: false, message: 'Bet amount must be a positive finite number' };
+    }
     const player = this.players.find(p => p.id === playerId);
     if (!player || !player.inGame || !player.isActive || this.state === 'waiting' || this.state === 'showdown') {
       return { success: false, message: 'Invalid player or player not in game' };
@@ -386,6 +401,12 @@ export class GameStateManager {
     const actualAmount = Math.min(amount, player.chips);
     if (actualAmount <= 0) {
       return { success: false, message: 'Player has no chips to bet' };
+    }
+    if (player.chipsInPot + actualAmount > previousBet + 0.001 && !this.hasRaiseRights(playerId)) {
+      return { success: false, message: 'Betting has not reopened for this player' };
+    }
+    if (player.chipsInPot + actualAmount > this.currentBet + 0.001 && !this.hasOpponentAbleToRespond(playerId)) {
+      return { success: false, message: 'No opponent can respond to a raise' };
     }
     
     // 更新玩家状态
@@ -401,8 +422,7 @@ export class GameStateManager {
     }
 
     const betIncreased = this.currentBet - previousBet > epsilon;
-    const shouldReopen = reopenAction ?? betIncreased;
-    if (betIncreased && shouldReopen) {
+    if (betIncreased) {
       for (const other of this.players) {
         if (other.id !== playerId && other.inGame && other.isActive) {
           other.hasActed = false;
@@ -411,6 +431,7 @@ export class GameStateManager {
     }
 
     player.hasActed = true;
+    this.recordActionBaseline(playerId);
 
     return { 
       success: true, 
@@ -461,11 +482,13 @@ export class GameStateManager {
 
     // 检查是否可以过牌（当前没有未跟上的下注）
     const epsilon = 0.001;
-    if (Math.abs(player.chipsInPot - this.currentBet) > epsilon) {
+    if (player.chipsInPot + epsilon < this.getCurrentBet()) {
       return { success: false, message: 'Cannot check when there is an outstanding bet' };
     }
 
     player.hasActed = true;
+
+    this.recordActionBaseline(playerId);
 
     return { 
       success: true, 
@@ -485,7 +508,7 @@ export class GameStateManager {
       return { success: false, message: 'Player not found' };
     }
 
-    const amountToCall = this.currentBet - player.chipsInPot;
+    const amountToCall = this.getCurrentBet() - player.chipsInPot;
     
     // 如果没有需要跟注的金额，则执行过牌
     if (amountToCall <= 0) {
@@ -502,14 +525,24 @@ export class GameStateManager {
    * @returns 操作结果
    */
   public raise(playerId: number, amount: number): BettingActionResult {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return { success: false, message: 'Raise amount must be a positive finite number' };
+    }
     const player = this.players.find(p => p.id === playerId);
     if (!player || !player.inGame || !player.isActive || this.state === 'waiting' || this.state === 'showdown') {
       return { success: false, message: 'Player not found' };
     }
 
+    if (!this.hasOpponentAbleToRespond(playerId)) {
+      return { success: false, message: 'No opponent can respond to a raise' };
+    }
+
     const amountToCall = Math.max(0, this.currentBet - player.chipsInPot);
     if (player.chips <= amountToCall) {
       return { success: false, message: 'Insufficient chips to raise' };
+    }
+    if (!this.hasRaiseRights(playerId)) {
+      return { success: false, message: 'Betting has not reopened for this player' };
     }
 
     const previousBet = this.currentBet;
@@ -535,6 +568,7 @@ export class GameStateManager {
     const result = this.placeBet(playerId, addAmount, true);
     if (result.success && actualTotal - previousBet > epsilon) {
       this.lastRaiseSize = actualTotal - previousBet;
+      this.recordActionBaseline(playerId);
     }
     return result;
   }
@@ -552,8 +586,15 @@ export class GameStateManager {
     }
 
     const playersAbleToAct = activePlayers.filter(player => player.chips > 0);
-    if (playersAbleToAct.length <= 1) {
+    if (playersAbleToAct.length === 0) {
       return true;
+    }
+
+    if (playersAbleToAct.length === 1) {
+      // An all-in opponent cannot act again, but the remaining player still
+      // owns a call/fold decision until their outstanding amount is covered.
+      const remaining = playersAbleToAct[0];
+      return remaining.chipsInPot + 0.001 >= this.getCurrentBet();
     }
 
     // 检查所有可行动玩家是否都已行动且下注金额相等
@@ -615,7 +656,7 @@ export class GameStateManager {
       players: this.players.map(p => ({ ...p })),
       communityCards: this.communityCards.map(c => ({ ...c })),
       pot: this.pot,
-      currentBet: this.currentBet,
+      currentBet: this.getCurrentBet(),
       lastRaiseSize: this.lastRaiseSize,
       currentPlayerIndex: this.currentPlayerIndex,
       blinds: { ...this.blinds },
@@ -633,20 +674,19 @@ export class GameStateManager {
     if (!player || !player.inGame || !player.isActive || this.state === 'waiting' || this.state === 'showdown') return [];
     if (player.chips <= 0) return [];
 
-    const actions: string[] = [];
-    const amountToCall = this.currentBet - player.chipsInPot;
+    const actions: string[] = ['fold'];
+    const amountToCall = Math.max(0, this.getCurrentBet() - player.chipsInPot);
 
     if (Math.abs(amountToCall) < 0.001) {
       // 没有待跟注金额
       actions.push('check');
-      if (player.chips > 0) {
+      if (player.chips > 0 && this.hasRaiseRights(playerId) && this.hasOpponentAbleToRespond(playerId)) {
         actions.push('raise');
       }
     } else {
       // 有待跟注金额
-      actions.push('fold');
       actions.push('call');
-      if (player.chips > amountToCall) {
+      if (player.chips > amountToCall && this.hasRaiseRights(playerId) && this.hasOpponentAbleToRespond(playerId)) {
         actions.push('raise');
       }
     }
@@ -664,7 +704,7 @@ export class GameStateManager {
     const activePlayers = this.getActiveInGamePlayers();
     return activePlayers.length === 1 ? activePlayers[0] : null;
   }
-  public getPotBreakdown(): Array<{ amount: number; eligiblePlayerIds: number[] }> {
+  public getPotBreakdown(): Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }> {
     const committedPlayers = this.players
       .map(player => ({ player, committed: this.handContributions.get(player.id) || 0 }))
       .filter(entry => entry.committed > 0);
@@ -674,7 +714,7 @@ export class GameStateManager {
     }
 
     const levels = Array.from(new Set(committedPlayers.map(entry => entry.committed))).sort((a, b) => a - b);
-    const pots: Array<{ amount: number; eligiblePlayerIds: number[] }> = [];
+    const pots: Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }> = [];
     let previousLevel = 0;
 
     for (const level of levels) {
@@ -683,7 +723,11 @@ export class GameStateManager {
       if (amount > 0) {
         pots.push({
           amount,
-          eligiblePlayerIds: participants.filter(player => player.inGame).map(player => player.id)
+          ...(participants.length === 1 ? { isUncalled: true } : {}),
+          // A single contributor owns an uncalled return even after folding
+          // or leaving; contested layers still require a live hand.
+          eligiblePlayerIds: (participants.length === 1 ? participants : participants.filter(player => player.inGame))
+            .map(player => player.id)
         });
       }
       previousLevel = level;
@@ -697,7 +741,20 @@ export class GameStateManager {
     }
   }
   public getPot(): number { return this.pot; }
-  public getCurrentBet(): number { return this.currentBet; }
+  public getCurrentBet(): number {
+    const activePlayers = this.getActiveInGamePlayers();
+    const fundedPlayers = activePlayers.filter(player => player.chips > 0);
+    // Keep the nominal BB/raise baseline while opponents can still respond.
+    // Once folds or all-ins leave one funded player, only actual opposing
+    // commitments can be called. Snapshots, AI, legal actions and call() all
+    // consume this same live target rather than inventing an uncalled layer.
+    if (activePlayers.length > 1 && fundedPlayers.length === 1) {
+      return Math.max(0, ...activePlayers
+        .filter(player => player.id !== fundedPlayers[0].id)
+        .map(player => player.chipsInPot));
+    }
+    return this.currentBet;
+  }
   public getCurrentPlayerIndex(): number { return this.currentPlayerIndex; }
   public getCommunityCards(): Array<{ suit: string; rank: string; id?: string }> { return [...this.communityCards]; }
   public getBlinds(): BlindStructure { return { ...this.blinds }; }
@@ -705,6 +762,19 @@ export class GameStateManager {
 
   private canPlayerActInCurrentRound(player: PlayerState): boolean {
     return player.inGame && player.isActive && player.chips > 0;
+  }
+
+  private hasRaiseRights(playerId: number): boolean {
+    const baseline = this.actionBaselines.get(playerId);
+    return !baseline || this.currentBet - baseline.bet + 0.001 >= baseline.minRaiseSize;
+  }
+
+  private recordActionBaseline(playerId: number): void {
+    this.actionBaselines.set(playerId, { bet: this.currentBet, minRaiseSize: this.lastRaiseSize });
+  }
+
+  private hasOpponentAbleToRespond(playerId: number): boolean {
+    return this.players.some(player => player.id !== playerId && this.canPlayerActInCurrentRound(player));
   }
 
   private addContribution(playerId: number, amount: number): void {
