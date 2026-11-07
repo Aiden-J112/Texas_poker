@@ -14,20 +14,17 @@ try {
   let cursors = clients.map(client => client.messages.length);
   let states: any[] = [];
   const publicState = (state: any) => {
-    const { amountToCall: _amount, canHumanAct: _canAct, humanValidActions: _actions, ...shared } = state;
-    return { ...shared, players: state.players.map(({ cards: _cards, ...player }: any) => player) };
+    const { amountToCall: _amount, canHumanAct: _canAct, humanValidActions: _actions, canShowHand: _canShow, showdownSummary, ...shared } = state;
+    const { handResults: _hands, ...settlement } = showdownSummary ?? {};
+    return { ...shared, settlement, players: state.players.map(({ cards: _cards, ...player }: any) => player) };
   };
   async function sync() {
     const messages = await Promise.all(clients.map((client, index) => client.waitFor(message => message.type === 'game_state', cursors[index])));
     cursors = messages.map((message, index) => clients[index].messages.indexOf(message) + 1);
     states = messages.map(message => message.state);
-    for (const [index, state] of states.entries()) {
+    for (const state of states) {
       assert.deepEqual(publicState(state), publicState(states[0]), 'all three clients receive identical actor, board, pots, balances and settlement');
       assert.equal(state.pot + state.players.reduce((sum: number, player: any) => sum + player.chips, 0), 2150);
-      for (const player of state.players) if (player.id !== ids[index]) {
-        const revealed = state.stage === 'showdown' && state.showdownSummary?.reason === 'cards' && player.isActive;
-        assert.equal(player.cards.length, revealed ? 2 : 0, 'only cards showdown tables live opponents');
-      }
     }
   }
   async function ready() {
@@ -63,6 +60,31 @@ try {
   const first = await finish();
   assert.equal(first.showdownSummary.reason, 'cards');
   assert.deepEqual(first.players.map((player: any) => player.chips), [1020, 140, 990]);
+  assert.deepEqual(states.map(state => state.canShowHand), [false, true, true]);
+  for (const [index, client] of clients.entries()) {
+    for (const { state } of client.messages.filter(message => message.type === 'game_state')) {
+      const isSettled = state.stage === 'showdown';
+      for (const [seat, player] of state.players.entries()) {
+        const canSee = seat === index || (isSettled && seat === 0);
+        assert.equal(player.cards.length, canSee ? 2 : 0, 'ordinary showdown reveals only the winner to opponents');
+        if (isSettled) {
+          assert.equal(state.showdownSummary.handResults.some((hand: any) => hand.playerId === player.id), canSee,
+            'a hidden hand must not leak its evaluated result');
+        }
+      }
+    }
+  }
+  const revealedCards = states[1].players[1].cards;
+  clients[1].send({ type: 'show_hand', code: host.code, handNumber: first.handNumber });
+  await sync();
+  assert.deepEqual(states.map(state => state.canShowHand), [false, false, true]);
+  for (const [index, state] of states.entries()) {
+    assert.deepEqual(publicState(state), publicState(first), 'showing a losing hand preserves the settlement');
+    assert.deepEqual(state.players[1].cards, revealedCards, 'each client receives the same revealed hand');
+    assert.deepEqual(state.showdownSummary.handResults.map((hand: any) => hand.playerId),
+      index === 2 ? ids : ids.slice(0, 2), 'the remaining hidden hand stays private');
+  }
+  const secondHandStart = [...cursors];
   await start();
   await act('call'); // short button B
   await act('call'); // small blind C
@@ -87,6 +109,16 @@ try {
   const second = await finish();
   assert.deepEqual(second.showdownSummary.pots.map((pot: any) => pot.amount), [420, 20]);
   assert.deepEqual(second.players.map((player: any) => player.chips), [1310, 0, 840]);
+  assert.deepEqual(states.map(state => state.canShowHand), [false, false, false]);
+  for (const [index, client] of clients.entries()) {
+    const secondHandStates = client.messages.slice(secondHandStart[index])
+      .filter(message => message.type === 'game_state').map(message => message.state);
+    const firstReveal = secondHandStates.find(state => state.players.some((player: any) =>
+      player.id !== ids[index] && player.cards.length > 0));
+    assert.equal(firstReveal?.stage, 'river', 'side pot betting must finish before live hands are tabled');
+    assert.equal(firstReveal.canHumanAct, false);
+    assert.deepEqual(secondHandStates.at(-1).players.map((player: any) => player.cards.length), [2, 2, 2]);
+  }
 
   await start();
   assert.equal(states[0].players[1].isSittingOut, true);
@@ -99,12 +131,18 @@ try {
   const final = await finish();
   assert.deepEqual(final.players.map((player: any) => player.chips), [2150, 0, 0]);
   assert.equal(final.canStartHand, false);
+  assert.equal(states[1].canShowHand, false, 'a seated spectator did not receive any cards to show');
+  const spectatorCursor = clients[1].messages.length;
+  clients[1].send({ type: 'show_hand', code: host.code, handNumber: final.handNumber });
+  await clients[1].waitFor(message => message.type === 'error', spectatorCursor);
+  assert.deepEqual(clients[1].latestState(), states[1]);
   for (let repeat = 0; repeat < 2; repeat++) {
     const after = clients[0].messages.length;
     clients[0].send({ type: 'start_game' });
     await clients[0].waitFor(message => message.type === 'error', after);
     assert.deepEqual(clients[0].latestState(), states[0]);
   }
-  for (const client of clients) assert.equal(client.messages.filter(message => message.type === 'game_state' && message.state.stage === 'showdown').length, 3);
+  for (const client of clients) assert.equal(client.messages.filter(message => message.type === 'game_state' && message.state.stage === 'showdown').length, 4,
+    'three settlements and one voluntary reveal');
   console.log('PASS three real WS clients on one table: normal hand -> short all-in/side pot -> bust spectator -> final stop; all broadcasts agree, cards private, repeats inert, 2150 conserved');
 } finally { await poker.close(); }

@@ -113,6 +113,51 @@ try {
 }
 console.log('PASS: real WebSocket multiway all-in preserves later betting and pot eligibility');
 
+const sidePot = await startWsGame({ initialChips: [100, 50, 100, 100], stageTransitionDelayMs: 10 });
+try {
+  const clients = await Promise.all([0, 1, 2, 3].map(() => GameClient.connect(sidePot.url)));
+  clients[0].send({ type: 'create_room', seatCount: 4, botCount: 0 });
+  const room = await clients[0].waitFor(message => message.type === 'room_joined');
+  const ids = [room.playerId];
+  for (const client of clients.slice(1)) {
+    client.send({ type: 'join_room', code: room.code });
+    ids.push((await client.waitFor(message => message.type === 'room_joined')).playerId);
+  }
+  clients[0].send({ type: 'start_game' });
+  const acts = [[3, 'fold'], [0, 'raise'], [1, 'call'], [2, 'call']] as const;
+  for (const [seat, action] of acts) {
+    const client = clients[seat];
+    await client.waitFor(message => message.type === 'game_state' && message.state.canHumanAct);
+    client.send({ type: 'player_action', action, amount: action === 'raise' ? 90 : undefined });
+  }
+  const settled = await Promise.all(clients.map(client => client.waitFor(message =>
+    message.type === 'game_state' && message.state.stage === 'showdown')));
+  const liveCards = settled[3].state.players.slice(0, 3).map((player: any) => player.cards);
+  for (const [seat, client] of clients.entries()) {
+    const states = client.messages.filter(message => message.type === 'game_state').map(message => message.state);
+    const firstReveal = states.findIndex(state => state.players.some((player: any) =>
+      player.id !== ids[seat] && player.cards.length > 0));
+    assert.notEqual(firstReveal, -1);
+    const revealed = states[firstReveal];
+    assert.equal(revealed.stage, 'pre-flop', 'table all live hands before the automatic runout');
+    assert.equal(revealed.communityCards.length, 0);
+    assert.equal(revealed.canHumanAct, false);
+    assert.equal(revealed.pot, 250, 'the last call must complete before any opponent is revealed');
+    for (const state of states.slice(firstReveal)) {
+      assert.deepEqual(state.players.slice(0, 3).map((player: any) => player.cards), liveCards);
+    }
+    assert.ok(liveCards.every((cards: any[]) => cards.length === 2));
+    for (const state of states) {
+      assert.equal(state.players[3].cards.length, seat === 3 ? 2 : 0, 'the folded hand stays private');
+    }
+    assert.deepEqual(settled[seat].state.showdownSummary.pots.map((pot: any) => pot.amount), [150, 100]);
+    assert.deepEqual(settled[seat].state.showdownSummary.handResults.map((hand: any) => hand.playerId), ids.slice(0, 3));
+  }
+} finally {
+  await sidePot.close();
+}
+console.log('PASS: real WebSocket all-in reveals every live main/side pot hand before the runout');
+
 const blindAllIns = await startWsGame({ initialChips: [5, 5], stageTransitionDelayMs: 5 });
 try {
   const client = await GameClient.connect(blindAllIns.url);

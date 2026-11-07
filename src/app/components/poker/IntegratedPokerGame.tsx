@@ -30,6 +30,7 @@ type ClientMessage =
   | { type: 'leave_room' }
   | { type: 'configure_room'; seatCount: number; botCount: number; botProfile?: AIProfileId }
   | { type: 'start_game' }
+  | { type: 'show_hand'; code: string; handNumber: number }
   | { type: 'player_action'; action: 'fold' | 'check' | 'call' | 'raise'; amount?: number };
 
 interface RoomPlayer {
@@ -59,6 +60,8 @@ interface FlyingChip {
 }
 
 interface GameStateData {
+  handNumber: number;
+  canShowHand: boolean;
   canStartHand: boolean;
   startHandBlockedReason: string | null;
   stage: GameStage;
@@ -177,6 +180,8 @@ const buildHandPreview = (holeCards: CardType[], communityCards: CardType[]) => 
 };
 
 const initialGameState: GameStateData = {
+  handNumber: 0,
+  canShowHand: false,
   canStartHand: false,
   startHandBlockedReason: null,
   stage: 'idle',
@@ -661,6 +666,7 @@ export const IntegratedPokerGame: React.FC = () => {
                   isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
                   handDescription={handResults.find(r => r.playerId === player.id)?.handName}
                   isMe={player.id === playerId}
+                  showCards={player.cards.length > 0}
                   isDealer={player.isDealer || false}
                   gameStage={gameState.stage}
                 />
@@ -731,6 +737,14 @@ export const IntegratedPokerGame: React.FC = () => {
               </p>
             )}
             <div className="flex flex-wrap justify-center gap-2">
+              {gameState.canShowHand && roomCode && connectionStatus === 'connected' && (
+                <button
+                  onClick={() => sendMessage({ type: 'show_hand', code: roomCode, handNumber: gameState.handNumber })}
+                  className="px-5 py-2 bg-slate-700 text-white text-sm font-bold rounded-full hover:bg-slate-600 transition-colors"
+                >
+                  Show Hand
+                </button>
+              )}
               {isHost && (
                 <button
                   onClick={startGame}

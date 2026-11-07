@@ -2509,6 +2509,7 @@ var createPokerServer = (options = {}) => {
   const rooms = /* @__PURE__ */ new Map();
   const connections = /* @__PURE__ */ new Map();
   let nextConnectionId = 1;
+  let nextHandNumber = 1;
   const DEFAULT_SEAT_COUNT = 3;
   const DEFAULT_BOT_COUNT = 1;
   const DEFAULT_BOT_PROFILE = "simple";
@@ -2639,7 +2640,7 @@ var createPokerServer = (options = {}) => {
     if (snapshot.state !== "showdown" || !room.game) {
       return;
     }
-    if (room.resolvedShowdownHandCounter === room.handCounter && room.showdownSummary) {
+    if (room.resolvedShowdownHandNumber === room.handNumber && room.showdownSummary) {
       return;
     }
     const potBreakdown = room.game.getPotBreakdown();
@@ -2702,6 +2703,7 @@ var createPokerServer = (options = {}) => {
     }
     const fallbackWinnerIds = Array.from(payouts.entries()).filter(([, amount]) => amount > 0).map(([playerId]) => playerId);
     const winnerIdSet = getWinnerIdSetForHandResults(potResults, fallbackWinnerIds);
+    for (const id of winnerIdSet) room.publicHandPlayerIds.add(id);
     handResults = activePlayers.map((player) => {
       const solved = solvedHands.get(player.id);
       return {
@@ -2718,7 +2720,7 @@ var createPokerServer = (options = {}) => {
   const commitShowdown = (room, reason, totalPot, allInPlayerIds, payoutsMap, pots, handResults) => {
     const payouts = Array.from(payoutsMap.entries()).map(([playerId, amount]) => ({ playerId, amount })).filter((payout) => payout.amount > 0);
     room.game?.settlePayouts(payouts);
-    room.resolvedShowdownHandCounter = room.handCounter;
+    room.resolvedShowdownHandNumber = room.handNumber;
     return {
       reason,
       totalPot,
@@ -2728,15 +2730,13 @@ var createPokerServer = (options = {}) => {
       handResults
     };
   };
+  const canTableOwnHand = (room, player) => room.showdownSummary !== null && !!player && !player.isAI && player.cards.length === 2;
   const buildGameStateForPlayer = (room, viewerId) => {
     if (!room.game) {
       return null;
     }
-    let snapshot = room.game.getSnapshot();
-    if (snapshot.state === "showdown") {
-      resolveShowdownIfNeeded(room, snapshot);
-      snapshot = room.game.getSnapshot();
-    }
+    const snapshot = room.game.getSnapshot();
+    const canSeeHand = (id) => id === viewerId || room.publicHandPlayerIds.has(id);
     const viewer = snapshot.players.find((player) => player.id === viewerId);
     const amountToCall = Math.max(0, (snapshot.currentBet || 0) - (viewer?.chipsInPot || 0));
     const activePlayers = snapshot.players.filter((player) => player.inGame && player.isActive);
@@ -2761,13 +2761,11 @@ var createPokerServer = (options = {}) => {
     })() : [];
     const players = snapshot.players.map((player) => {
       const seatIndex = room.seatIndexByPlayerId.get(player.id) ?? 0;
-      const canReveal = snapshot.state === "showdown" && room.showdownSummary?.reason === "cards" && player.inGame && player.isActive;
-      const canSeeCards = player.id === viewerId || canReveal;
       return {
         id: player.id,
         name: player.name,
         chips: player.chips,
-        cards: canSeeCards ? player.cards : [],
+        cards: canSeeHand(player.id) ? player.cards : [],
         isActive: player.inGame && player.isActive,
         isSittingOut: player.chips <= 0 && (!player.inGame || snapshot.state === "waiting" || snapshot.state === "showdown"),
         chipsInPot: player.chipsInPot,
@@ -2778,8 +2776,15 @@ var createPokerServer = (options = {}) => {
       };
     });
     const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
+    const summary = room.showdownSummary;
+    const showdownSummary = summary?.reason === "cards" ? {
+      ...summary,
+      handResults: summary.handResults.filter((hand) => canSeeHand(hand.playerId))
+    } : summary;
     return {
       ...getHandStartAvailability(room),
+      handNumber: room.handNumber,
+      canShowHand: canTableOwnHand(room, viewer) && !room.publicHandPlayerIds.has(viewerId),
       stage: mapStage(snapshot.state),
       players,
       communityCards: snapshot.communityCards,
@@ -2791,13 +2796,20 @@ var createPokerServer = (options = {}) => {
       amountToCall,
       blinds: snapshot.blinds,
       potBreakdown: room.game.getPotBreakdown(),
-      showdownSummary: room.showdownSummary,
+      showdownSummary,
       canHumanAct,
       humanValidActions,
       botProfile: room.botProfile,
       showdownWinnerId,
       showdownReason
     };
+  };
+  const revealAllInHandsIfBettingFinished = (room, game) => {
+    const livePlayers = game.getActiveInGamePlayers();
+    if (livePlayers.length < 2 || !livePlayers.some((player) => player.chips === 0)) return;
+    if (game.getState() !== "river" && livePlayers.filter((player) => player.chips > 0).length > 1) return;
+    if (!game.isBettingRoundComplete()) return;
+    for (const player of livePlayers) room.publicHandPlayerIds.add(player.id);
   };
   const broadcastGameState = (room) => {
     for (const connection of room.connections.values()) {
@@ -2813,6 +2825,17 @@ var createPokerServer = (options = {}) => {
       };
       send(connection.ws, payload);
     }
+  };
+  const publishHandProgress = (room) => {
+    const game = room.game;
+    if (!game) return;
+    const stage = game.getState();
+    if (stage === "showdown") {
+      resolveShowdownIfNeeded(room, game.getSnapshot());
+    } else if (stage !== "waiting") {
+      revealAllInHandsIfBettingFinished(room, game);
+    }
+    broadcastGameState(room);
   };
   const clearPendingStageTransition = (room) => {
     if (room.pendingStageTransition) {
@@ -2880,7 +2903,7 @@ var createPokerServer = (options = {}) => {
   const scheduleNextState = (room) => {
     if (!room.game) return;
     if (finalizeHandIfSinglePlayerRemaining(room)) {
-      broadcastGameState(room);
+      publishHandProgress(room);
       return;
     }
     const state = room.game.getState();
@@ -2894,11 +2917,11 @@ var createPokerServer = (options = {}) => {
       room.pendingStageTransition = null;
       if (!room.game) return;
       if (finalizeHandIfSinglePlayerRemaining(room)) {
-        broadcastGameState(room);
+        publishHandProgress(room);
         return;
       }
       room.game.nextState();
-      broadcastGameState(room);
+      publishHandProgress(room);
       autoPlayFromCurrentTurn(room);
     }, options.stageTransitionDelayMs ?? 600);
   };
@@ -2909,7 +2932,7 @@ var createPokerServer = (options = {}) => {
       return;
     }
     if (finalizeHandIfSinglePlayerRemaining(room)) {
-      broadcastGameState(room);
+      publishHandProgress(room);
       return;
     }
     let autoActionCount = 0;
@@ -2917,7 +2940,7 @@ var createPokerServer = (options = {}) => {
     while (autoActionCount < maxAutoActionsPerTurn) {
       if (!room.game) return;
       if (finalizeHandIfSinglePlayerRemaining(room)) {
-        broadcastGameState(room);
+        publishHandProgress(room);
         return;
       }
       if (room.game.isBettingRoundComplete()) {
@@ -2934,7 +2957,7 @@ var createPokerServer = (options = {}) => {
       if (!runBotAction(room, currentPlayer.id)) {
         return;
       }
-      broadcastGameState(room);
+      publishHandProgress(room);
       if (room.game.isBettingRoundComplete()) {
         scheduleNextState(room);
         return;
@@ -2970,9 +2993,10 @@ var createPokerServer = (options = {}) => {
       const availability = room.game.getHandStartAvailability();
       if (!availability.canStartHand) throw new Error(availability.startHandBlockedReason);
     }
-    room.handCounter += 1;
-    room.resolvedShowdownHandCounter = -1;
+    room.handNumber = nextHandNumber++;
+    room.resolvedShowdownHandNumber = -1;
     room.showdownSummary = null;
+    room.publicHandPlayerIds.clear();
     if (canReuseExistingGame && room.game) {
       for (const id of humanIds) {
         const connection = room.connections.get(id);
@@ -2992,7 +3016,7 @@ var createPokerServer = (options = {}) => {
       const dealer2 = room.game.getPlayers().find((player) => player.isDealer);
       room.lastDealerId = dealer2?.id ?? null;
       broadcastRoom(room, buildRoomState(room));
-      broadcastGameState(room);
+      publishHandProgress(room);
       autoPlayFromCurrentTurn(room);
       return;
     }
@@ -3043,7 +3067,7 @@ var createPokerServer = (options = {}) => {
     const dealer = room.game.getPlayers().find((player) => player.isDealer);
     room.lastDealerId = dealer?.id ?? null;
     broadcastRoom(room, buildRoomState(room));
-    broadcastGameState(room);
+    publishHandProgress(room);
     autoPlayFromCurrentTurn(room);
   };
   const handlePlayerAction = (room, playerId, action, amount) => {
@@ -3066,9 +3090,9 @@ var createPokerServer = (options = {}) => {
       throw new Error("Action failed.");
     }
     clearPendingStageTransition(room);
-    broadcastGameState(room);
+    publishHandProgress(room);
     if (finalizeHandIfSinglePlayerRemaining(room)) {
-      broadcastGameState(room);
+      publishHandProgress(room);
       return;
     }
     if (room.game.isBettingRoundComplete()) {
@@ -3106,7 +3130,7 @@ var createPokerServer = (options = {}) => {
     }
     broadcastRoom(room, buildRoomState(room));
     if (room.game) {
-      broadcastGameState(room);
+      publishHandProgress(room);
     }
   };
   wss.on("connection", (ws) => {
@@ -3164,9 +3188,10 @@ var createPokerServer = (options = {}) => {
             game: null,
             aiDecisionService: null,
             pendingStageTransition: null,
-            handCounter: 0,
-            resolvedShowdownHandCounter: -1,
+            handNumber: 0,
+            resolvedShowdownHandNumber: -1,
             showdownSummary: null,
+            publicHandPlayerIds: /* @__PURE__ */ new Set(),
             seatIndexByPlayerId: /* @__PURE__ */ new Map(),
             botPlayerIds: [],
             lastDealerId: null,
@@ -3296,6 +3321,23 @@ var createPokerServer = (options = {}) => {
             handlePlayerAction(room, connection.id, payload.action, payload.amount || 0);
           } catch (error) {
             sendError(ws, error?.message || "Action failed.");
+          }
+          return;
+        }
+        case "show_hand": {
+          const room = connection.roomCode ? rooms.get(connection.roomCode) : void 0;
+          if (!room || payload.code !== room.code || payload.handNumber !== room.handNumber || payload.playerId !== void 0 && payload.playerId !== connection.id) {
+            sendError(ws, "Show Hand request does not match your current hand.");
+            return;
+          }
+          const player = room.game?.getPlayers().find((player2) => player2.id === connection.id);
+          if (!canTableOwnHand(room, player)) {
+            sendError(ws, "You can only show your own hand after settlement.");
+            return;
+          }
+          if (!room.publicHandPlayerIds.has(connection.id)) {
+            room.publicHandPlayerIds.add(connection.id);
+            broadcastGameState(room);
           }
           return;
         }

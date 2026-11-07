@@ -100,7 +100,7 @@ async function onlineSetup(page, seats, opponentAction = 'fold') {
   }
   const start = page.getByRole('button', { name: 'Start Game', exact: true });
   await reachable(start, true); autoFold = true; await start.click();
-  return { states, sent, roomCode, hostId, stopOpponents: () => { autoFold = false; }, cleanup: async () => { for (const ws of sockets) ws.close(); } };
+  return { states, sent, roomCode, hostId, sockets, stopOpponents: () => { autoFold = false; }, cleanup: async () => { for (const ws of sockets) ws.close(); } };
 }
 async function inspectAction(page, mode, name) {
   const fold = page.getByRole('button', { name: 'Fold', exact: true });
@@ -130,19 +130,40 @@ async function inspectAction(page, mode, name) {
   await reachable(fold, true);
   await page.screenshot({ path: `${output}/${name}-action.png` });
 }
-async function inspectSettlement(page, name, game) {
+async function inspectSettlement(page, name, game, verifyShowHand) {
   const result = page.getByRole('region', { name: '本手结算' });
   await result.waitFor({ timeout: 20000 });
   assert.equal(await result.getByText(/^Main Pot:/).count(), 1, 'fold-win main pot is not mislabeled as an uncalled return');
   for (const item of await result.locator(':scope > div').all()) await reachable(item);
   const again = page.getByRole('button', { name: '下一手', exact: true });
   await reachable(again, true);
+  const opponent = verifyShowHand ? page.getByRole('group', { name: /^长名称玩家1/ }) : null;
+  if (opponent) {
+    const backs = opponent.getByRole('img', { name: '牌背', exact: true });
+    assert.equal(await backs.count(), 2, 'the fold winner starts face down');
+    const request = { type: 'show_hand', code: game.roomCode, handNumber: game.states.at(-1).handNumber };
+    const show = result.getByRole('button', { name: 'Show Hand', exact: true });
+    await reachable(show, true);
+    const peer = game.sockets[0];
+    const revealed = nextMessage(peer, message => message.type === 'game_state' &&
+      message.state.players.find(player => player.id === game.hostId)?.cards.length === 2);
+    await show.click();
+    await revealed;
+    await show.waitFor({ state: 'detached' });
+    assert.deepEqual(game.sent.find(message => message.type === 'show_hand'), request);
+    peer.send(JSON.stringify(request));
+    await backs.first().waitFor({ state: 'detached' });
+    assert.equal(await opponent.getByRole('img', { name: /[♥♦♣♠]$/ }).count(), 2);
+  }
   await page.screenshot({ path: `${output}/${name}-settlement.png` });
   game.stopOpponents?.();
   await again.click();
   await page.getByRole('button', { name: 'Fold', exact: true }).waitFor();
   await result.waitFor({ state: 'detached' });
   assert.equal(await result.count(), 0, 'next hand clears settlement');
+  if (opponent) {
+    assert.equal(await opponent.getByRole('img', { name: '牌背' }).count(), 2);
+  }
 }
 try {
   const core = [{ width: 375, height: 667 }, { width: 667, height: 375 }];
@@ -172,7 +193,7 @@ try {
         }
         await page.getByRole('button', { name: 'Fold', exact: true }).click();
         if (mode === 'online') assert(game.sent.some(message => message.type === 'player_action' && message.action === 'fold'), 'button sends actual action');
-        await inspectSettlement(page, name, game);
+        await inspectSettlement(page, name, game, mode === 'online' && seats === 2 && viewport === core[0]);
         results.push({ name, action: 'pass', settlement: 'pass', nextHand: 'pass' });
         console.log(`PASS ${name}: lobby / action / settlement / next hand`);
       } finally { await game?.cleanup(); await page.close(); }
@@ -197,6 +218,9 @@ try {
       assert.equal(request?.amount, 990, 'All In sends raiseSize, not total contribution');
       const settlement = game.states.findLast(state => state.showdownSummary)?.showdownSummary;
       assert(settlement.pots.length >= 5, 'real all-in produces multiple side pots');
+      assert.equal(await page.getByRole('group', { name: /，筹码/ }).getByRole('img', { name: /[♥♦♣♠]$/ }).count(), 12,
+        'all six live hands are face up, including the losers');
+      assert.equal(await result.getByRole('button', { name: 'Show Hand', exact: true }).count(), 0);
       assert.equal(settlement.totalPot, 3200, 'summary accounts for every contribution including return');
       assert.deepEqual(settlement.pots.map(pot => pot.amount), [900, 500, 600, 600, 400, 200]);
       assert.equal(settlement.pots.at(-1).eligiblePlayerIds.length, 1, 'unmatched 200 belongs only to its original player');

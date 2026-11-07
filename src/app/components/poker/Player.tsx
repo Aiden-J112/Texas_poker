@@ -15,6 +15,7 @@ interface PlayerProps {
   isActive?: boolean;
   isSittingOut?: boolean;
   isWinner?: boolean;
+  showCards?: boolean;
   handDescription?: string;
   isDealer?: boolean; // 新增：庄家标记
   gameStage?: string; // 新增：游戏阶段
@@ -30,6 +31,7 @@ export const Player: React.FC<PlayerProps> = ({
   isActive = true,
   isSittingOut = false,
   isWinner,
+  showCards,
   handDescription,
   isDealer = false,
   gameStage
@@ -49,7 +51,7 @@ export const Player: React.FC<PlayerProps> = ({
             animate={{ y: 0, opacity: 1 }}
             transition={{ delay: index * 0.1 }}
           >
-            <Card card={card} hidden={!isMe && !isWinner} />
+            <Card card={card} hidden={!isMe && !(showCards ?? isWinner)} />
           </motion.div>
         ))}
         {missingCardCount > 0 && shouldShowBacks && (
