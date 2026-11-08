@@ -148,6 +148,7 @@ interface ConnectionInfo {
   id: number;
   name: string;
   ws: WebSocket;
+  awaitingPong: boolean;
   roomCode?: string;
   membershipId?: number;
 }
@@ -174,11 +175,15 @@ interface Room {
   nextBotId: number;
 }
 
+interface PokerServerOptions extends LocalGameOptions {
+  heartbeatIntervalMs?: number;
+}
+
 const { Hand } = pokersolver;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export const createPokerServer = (options: LocalGameOptions = {}) => {
+export const createPokerServer = (options: PokerServerOptions = {}) => {
 const app = express();
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
@@ -193,6 +198,23 @@ const DEFAULT_SEAT_COUNT = 3;
 const DEFAULT_BOT_COUNT = 1;
 const DEFAULT_BOT_PROFILE: AIProfileId = 'simple';
 const MAX_SEAT_COUNT = 6;
+const HEARTBEAT_INTERVAL_MS = 15_000;
+
+// A lost network may leave the transport open without emitting a close event.
+const heartbeat = setInterval(() => {
+  for (const connection of connections.values()) {
+    const { ws } = connection;
+    if (ws.readyState !== WebSocket.OPEN) continue;
+    if (connection.awaitingPong) {
+      ws.terminate();
+      continue;
+    }
+    connection.awaitingPong = true;
+    ws.ping();
+  }
+}, options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS);
+heartbeat.unref();
+wss.once('close', () => clearInterval(heartbeat));
 
 const distDir = path.resolve(__dirname, '../dist');
 app.use(express.static(distDir));
@@ -947,7 +969,7 @@ const closeRoom = (room: Room, reason: string) => {
   rooms.delete(room.code);
 };
 
-const leaveRoom = (connection: ConnectionInfo, intentional = false) => {
+const leaveRoom = (connection: ConnectionInfo) => {
   if (!connection.roomCode) return;
   const room = rooms.get(connection.roomCode);
   if (!room) return;
@@ -964,15 +986,9 @@ const leaveRoom = (connection: ConnectionInfo, intentional = false) => {
 
   const game = room.game;
   const player = game?.getPlayers().find(player => player.id === connection.id);
-  if (game && intentional) room.departedPlayerIds.add(connection.id);
+  if (game) room.departedPlayerIds.add(connection.id);
   broadcastRoom(room, buildRoomState(room));
   if (!game) return;
-
-  if (!intentional) {
-    if (player?.inGame && player.isActive) game.fold(connection.id);
-    publishHandProgress(room);
-    return;
-  }
 
   const wasCurrentPlayer = game.getCurrentPlayer()?.id === connection.id;
   if (player && player.chips > 0 && !isHandBettingComplete(game) && executeAction(room, connection.id, 'fold', 0)) {
@@ -990,9 +1006,14 @@ wss.on('connection', ws => {
   const connection: ConnectionInfo = {
     id: connectionId,
     name: `Player ${connectionId}`,
-    ws
+    ws,
+    awaitingPong: false
   };
   connections.set(connectionId, connection);
+
+  ws.on('pong', () => {
+    connection.awaitingPong = false;
+  });
 
   ws.on('message', message => {
     let payload: ClientMessage;
@@ -1128,7 +1149,7 @@ wss.on('connection', ws => {
           return;
         }
         if (connection.membershipId === undefined || payload.membershipId !== connection.membershipId) return;
-        leaveRoom(connection, true);
+        leaveRoom(connection);
         send(ws, { type: 'room_left' });
         return;
       }

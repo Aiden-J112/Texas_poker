@@ -1,6 +1,5 @@
-import { WebSocket } from 'ws';
+import { WebSocket, type ClientOptions } from 'ws';
 import { createPokerServer } from '../../server/createPokerServer';
-import type { LocalGameOptions } from '../../src/app/types/localGameOptions';
 
 export class GameClient {
   readonly messages: any[] = [];
@@ -9,8 +8,8 @@ export class GameClient {
     ws.on('message', data => this.messages.push(JSON.parse(data.toString())));
   }
 
-  static async connect(url: string) {
-    const client = new GameClient(new WebSocket(url));
+  static async connect(url: string, options?: ClientOptions) {
+    const client = new GameClient(new WebSocket(url, options));
     await new Promise<void>((resolve, reject) => {
       client.ws.once('open', resolve);
       client.ws.once('error', reject);
@@ -37,7 +36,7 @@ export class GameClient {
   }
 }
 
-export async function startWsGame(options: LocalGameOptions = {}) {
+export async function startWsGame(options: Parameters<typeof createPokerServer>[0] = {}) {
   const poker = createPokerServer(options);
   await new Promise<void>(resolve => poker.server.listen(0, '127.0.0.1', resolve));
   const address = poker.server.address();

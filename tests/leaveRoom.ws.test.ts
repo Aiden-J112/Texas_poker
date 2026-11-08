@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GameClient, startWsGame } from './helpers/wsGame';
 
-async function createTable(stacks: number[], { random = 0.999999, botCount = 0, start = true, delay = 10 } = {}) {
-  const poker = await startWsGame({ initialChips: stacks, stageTransitionDelayMs: delay });
+async function createTable(stacks: number[], { random = 0.999999, botCount = 0, start = true, delay = 10, silentSeat = -1 } = {}) {
+  const poker = await startWsGame({
+    initialChips: stacks, stageTransitionDelayMs: delay,
+    heartbeatIntervalMs: silentSeat < 0 ? undefined : 500
+  });
   try {
-    const clients = await Promise.all(Array.from({ length: stacks.length - botCount }, () => GameClient.connect(poker.url)));
+    const clients = await Promise.all(Array.from({ length: stacks.length - botCount }, (_, seat) =>
+      GameClient.connect(poker.url, { autoPong: seat !== silentSeat })));
     const [host] = clients;
     host.send({ type: 'create_room', seatCount: stacks.length, botCount });
     const created = await host.waitFor(message => message.type === 'room_joined');
@@ -211,14 +215,15 @@ await test('matched chips remain in play when both contributors to the highest l
   } finally { await table.close(); }
 });
 
-for (const exit of ['guest-leaves', 'guest-disconnects', 'host-leaves']) {
+for (const exit of ['guest-leaves', 'guest-disconnects', 'host-leaves', 'host-disconnects']) {
   await test(`heads-up ${exit} preserves the corresponding room and hand rules`, async () => {
     const table = await createTable([100, 100]);
     try {
       const [host, guest] = table.clients;
       const [a, b] = table.seats;
-      if (exit === 'host-leaves') {
-        await leave(host, a.membershipId);
+      if (exit.startsWith('host-')) {
+        if (exit === 'host-leaves') await leave(host, a.membershipId);
+        else host.ws.terminate();
         const closed = await guest.waitFor(message => message.type === 'room_closed');
         assert.match(closed.message, /host left/);
         guest.send({ type: 'join_room', code: a.code });
@@ -230,7 +235,7 @@ for (const exit of ['guest-leaves', 'guest-disconnects', 'host-leaves']) {
 
       const result = await showdown(host);
       assert.equal(result.canStartHand, false);
-      const reason = exit === 'guest-leaves' ? /至少两名有筹码/ : /参与名单已变化/;
+      const reason = /至少两名有筹码/;
       assert.match(result.startHandBlockedReason, reason);
       assert.deepEqual(result.players.map((player: any) => player.chips), [105, 95]);
       const after = host.messages.length;
@@ -254,5 +259,51 @@ await test('a funded host and existing bot continue without filling the departed
     const next = (await host.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', after)).state;
     assert.deepEqual(next.players.map((player: any) => [player.seatIndex, player.isAI]), [[0, false], [2, true]]);
     assert.equal(next.players.find((player: any) => player.isDealer).seatIndex, 2);
+  } finally { await table.close(); }
+});
+
+await test('three players can finish the hand and start heads-up after a guest disconnects', async () => {
+  const table = await createTable([100, 100, 100]);
+  try {
+    const [host, smallBlind, bigBlind] = table.clients;
+    const [a, b] = table.seats;
+    await act(host, 'call');
+    await smallBlind.waitFor(message => message.type === 'game_state' && message.state.canHumanAct);
+    const after = smallBlind.messages.length;
+    bigBlind.ws.terminate();
+    const decision = (await smallBlind.waitFor(message => message.type === 'game_state' && !message.state.players[2].isActive, after)).state;
+    assert.equal(decision.currentPlayerId, b.playerId);
+    assert.equal(decision.canHumanAct, true);
+    await act(smallBlind, 'fold');
+
+    const result = await showdown(host);
+    assert.equal(result.pot, 0);
+    assert.deepEqual(result.players.map((player: any) => player.chips), [115, 95, 90]);
+    assert.equal(result.canStartHand, true, result.startHandBlockedReason);
+    const nextAfter = host.messages.length;
+    host.send({ type: 'start_game' });
+    const next = (await host.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', nextAfter)).state;
+    assert.deepEqual(next.players.map((player: any) => [player.id, player.seatIndex, player.chips, player.chipsInPot]), [
+      [a.playerId, 0, 105, 10], [b.playerId, 1, 90, 5]
+    ]);
+  } finally { await table.close(); }
+});
+
+await test('an unresponsive current guest is dropped by the heartbeat and the action moves on', async () => {
+  const table = await createTable([100, 100, 100], { silentSeat: 1 });
+  try {
+    const [host, smallBlind, bigBlind] = table.clients;
+    const [, b, c] = table.seats;
+    await act(host, 'call');
+    await smallBlind.waitFor(message => message.type === 'game_state' && message.state.canHumanAct);
+    const decision = (await bigBlind.waitFor(message => message.type === 'game_state' && message.state.canHumanAct)).state;
+    assert.equal(decision.currentPlayerId, c.playerId);
+    const departed = decision.players.find((player: any) => player.id === b.playerId);
+    assert.equal(departed.isDeparted, true);
+    assert.equal(departed.isActive, false);
+    await act(bigBlind, 'fold');
+    const result = await showdown(host);
+    assert.equal(result.canStartHand, true, result.startHandBlockedReason);
+    assert.equal(result.pot, 0);
   } finally { await table.close(); }
 });

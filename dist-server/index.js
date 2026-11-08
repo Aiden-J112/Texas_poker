@@ -2518,6 +2518,21 @@ var createPokerServer = (options = {}) => {
   const DEFAULT_BOT_COUNT = 1;
   const DEFAULT_BOT_PROFILE = "simple";
   const MAX_SEAT_COUNT = 6;
+  const HEARTBEAT_INTERVAL_MS = 15e3;
+  const heartbeat = setInterval(() => {
+    for (const connection of connections.values()) {
+      const { ws } = connection;
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (connection.awaitingPong) {
+        ws.terminate();
+        continue;
+      }
+      connection.awaitingPong = true;
+      ws.ping();
+    }
+  }, options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS);
+  heartbeat.unref();
+  wss.once("close", () => clearInterval(heartbeat));
   const distDir = path.resolve(__dirname, "../dist");
   app.use(express.static(distDir));
   app.get("*", (req, res) => {
@@ -3120,7 +3135,7 @@ var createPokerServer = (options = {}) => {
     }
     rooms.delete(room.code);
   };
-  const leaveRoom = (connection, intentional = false) => {
+  const leaveRoom = (connection) => {
     if (!connection.roomCode) return;
     const room = rooms.get(connection.roomCode);
     if (!room) return;
@@ -3134,14 +3149,9 @@ var createPokerServer = (options = {}) => {
     }
     const game = room.game;
     const player = game?.getPlayers().find((player2) => player2.id === connection.id);
-    if (game && intentional) room.departedPlayerIds.add(connection.id);
+    if (game) room.departedPlayerIds.add(connection.id);
     broadcastRoom(room, buildRoomState(room));
     if (!game) return;
-    if (!intentional) {
-      if (player?.inGame && player.isActive) game.fold(connection.id);
-      publishHandProgress(room);
-      return;
-    }
     const wasCurrentPlayer = game.getCurrentPlayer()?.id === connection.id;
     if (player && player.chips > 0 && !isHandBettingComplete(game) && executeAction(room, connection.id, "fold", 0)) {
       clearPendingStageTransition(room);
@@ -3157,9 +3167,13 @@ var createPokerServer = (options = {}) => {
     const connection = {
       id: connectionId,
       name: `Player ${connectionId}`,
-      ws
+      ws,
+      awaitingPong: false
     };
     connections.set(connectionId, connection);
+    ws.on("pong", () => {
+      connection.awaitingPong = false;
+    });
     ws.on("message", (message) => {
       let payload;
       try {
@@ -3286,7 +3300,7 @@ var createPokerServer = (options = {}) => {
             return;
           }
           if (connection.membershipId === void 0 || payload.membershipId !== connection.membershipId) return;
-          leaveRoom(connection, true);
+          leaveRoom(connection);
           send(ws, { type: "room_left" });
           return;
         }

@@ -308,6 +308,46 @@ try {
       results.push({ name: 'online-2-375x667-leave-during-hand', lobby: true, settlement: true, canStartHand: false });
     } finally { host.close(); await page.close(); }
   }
+  {
+    const viewport = { width: 375, height: 667 };
+    const [host, smallBlind, bigBlind] = await Promise.all(Array.from({ length: 3 }, () => newPage(viewport)));
+    try {
+      for (const page of [host, smallBlind, bigBlind]) {
+        await page.goto(onlineUrl);
+        await page.getByText('状态：在线', { exact: true }).waitFor();
+      }
+      await host.getByRole('button', { name: '创建房间', exact: true }).click();
+      await host.getByLabel('Seats', { exact: true }).selectOption('3');
+      await host.getByLabel('Bots', { exact: true }).selectOption('0');
+      const roomLabel = await host.getByText(/^房间 [A-Z0-9]{5}$/).innerText();
+      const code = roomLabel.slice(-5);
+      for (const [page, name] of [[smallBlind, '留下的玩家'], [bigBlind, '断开的玩家']]) {
+        await page.getByPlaceholder('输入昵称').fill(name);
+        await page.getByPlaceholder('例如 ABC12').fill(code);
+        await page.getByRole('button', { name: '加入房间', exact: true }).click();
+        await page.getByText('等待房主开始游戏...', { exact: true }).waitFor();
+      }
+      await host.getByRole('button', { name: 'Start Game', exact: true }).click();
+      await host.getByRole('button', { name: /^Call 10$/ }).click();
+      await bigBlind.close();
+      const departed = host.getByRole('group', { name: /^断开的玩家，筹码/ });
+      await departed.getByText('已离桌', { exact: true }).waitFor();
+      await smallBlind.getByRole('button', { name: 'Fold', exact: true }).click();
+      const settlement = host.getByRole('region', { name: '本手结算' });
+      await settlement.waitFor();
+      assert.equal(await settlement.getByText(/参与名单已变化/).count(), 0);
+      const next = host.getByRole('button', { name: '下一手', exact: true });
+      assert.equal(await next.isEnabled(), true);
+      await next.click();
+      await settlement.waitFor({ state: 'detached' });
+      await departed.waitFor({ state: 'detached' });
+      await smallBlind.getByLabel('我的手牌', { exact: true }).getByRole('img').first().waitFor();
+      results.push({ name: 'online-3-375x667-disconnect-continues', settlement: true, nextHand: true });
+      console.log('PASS online-3-375x667-disconnect-continues: closing a guest tab leaves two players able to deal again');
+    } finally {
+      await Promise.all([host, smallBlind, bigBlind].filter(page => !page.isClosed()).map(page => page.close()));
+    }
+  }
   assert.deepEqual(errors, [], 'no browser console/runtime errors');
 } finally {
   await fs.writeFile(`${output}/results.json`, JSON.stringify({ results, errors }, null, 2));
