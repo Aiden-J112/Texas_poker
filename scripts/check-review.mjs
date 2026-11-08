@@ -55,18 +55,20 @@ export async function checkReviewScenario({ scenario, urls, output, results, err
         };
         await startHand('Start Game');
         const settlement = page.getByRole('region', { name: '本手结算', exact: true });
+        const formedPots = page.getByRole('list', { name: '已形成底池' });
         const finishHand = async () => {
-          for (let step = 0; step < 150; step++) {
-            if (await settlement.count()) return;
-            const action = page.getByRole('button', { name: /^(Check|Call \d+( \(All-in\))?)$/, exact: true });
-            if (await action.count() && await action.isEnabled()) await action.click();
-            else await page.waitForTimeout(30);
+          const action = page.getByRole('button', { name: /^(Check|Call \d+( \(All-in\))?)$/, exact: true, disabled: false });
+          for (let step = 0; step < 12; step++) {
+            await action.or(settlement).first().waitFor({ timeout: 5000 });
+            if (await settlement.isVisible()) return;
+            await action.click({ timeout: 5000 });
           }
           throw new Error('Timed out completing browser hand');
         };
         if (scenario === 'short-blind-call') {
           const call = page.getByRole('button', { name: 'Call 2', exact: true });
           await call.waitFor(); await reachable(call);
+          assert.equal(await formedPots.count(), 0, 'short-blind all-in has no side pot');
           assert.equal(await page.getByRole('button', { name: /^(Raise|Bet|All In)$/ }).count(), 0);
           await page.screenshot({ path: `${output}/${name}-action.png` });
           await call.click();
@@ -89,25 +91,41 @@ export async function checkReviewScenario({ scenario, urls, output, results, err
           for (let step = 0; step < 8; step++) await slider.press('ArrowRight');
           assert.equal(await slider.getAttribute('aria-valuenow'), '90');
           await page.getByRole('button', { name: 'Raise', exact: true }).click();
-          await page.getByRole('button', { name: 'Call 40', exact: true }).click();
+          const call = page.getByRole('button', { name: 'Call 50', exact: true });
+          await call.waitFor();
+          assert.equal(await formedPots.count(), 0, 'a funded player still owing 50 does not create a side pot');
+          await call.click();
           const bet = page.getByRole('button', { name: 'Bet', exact: true });
-          await bet.waitFor(); await bet.click();
+          await bet.waitFor();
+          assert.equal(await formedPots.count(), 0, 'a fully matched main pot is still shown as a total');
+          await slider.focus(); await slider.press('Home');
+          for (let step = 0; step < 9; step++) await slider.press('ArrowRight');
+          assert.equal(await slider.getAttribute('aria-valuenow'), '100');
+          await bet.click();
+          await formedPots.getByText('Main Pot: $450', { exact: true }).waitFor({ timeout: 3000 });
+          assert.match(await page.getByText('Pot:', { exact: true }).locator('..').innerText(), /^Pot:\s*\$650$/);
+          await reachable(formedPots.getByText('Side Pot 1: $200', { exact: true }));
+          assert.equal(await settlement.count(), 0, 'side pot is visible before settlement');
+          await page.screenshot({ path: `${output}/${name}-live-pots.png` });
           await finishHand();
+          assert.equal(await formedPots.count(), 0, 'the live list gives way to the settlement');
+          const payouts = await settlement.getByText(/^\+\$\d+$/).allTextContents();
+          assert.equal(payouts.reduce((sum, payout) => sum + Number(payout.slice(2)), 0), 650);
           if (mode === 'online') {
             const summary = states.at(-1).showdownSummary;
             assert.equal(summary.allInPlayerIds.length, 1, 'one all-in player, other two continue betting');
-            assert.deepEqual(summary.pots.map(pot => pot.amount), [420, 20]);
+            assert.deepEqual(summary.pots.map(pot => pot.amount), [450, 200]);
             assert.deepEqual(summary.pots.map(pot => pot.eligiblePlayerIds.length), [3, 2]);
             assert.equal(summary.pots.some(pot => pot.isUncalled), false);
           }
-          for (const label of [/^Main Pot: \$420 -> /, /^Side Pot 1: \$20 -> /]) {
+          for (const label of [/^Main Pot: \$450 -> /, /^Side Pot 1: \$200 -> /]) {
             const detail = settlement.getByText(label);
             await detail.waitFor({ timeout: 3000 });
             await reachable(detail);
             assert.match(await detail.innerText(), /-> .+/, 'each pot exposes its recipient');
           }
           assert.equal(await settlement.getByText(/未跟注返还/).count(), 0, 'contested side pot is not an uncalled return');
-          results.push({ name, allInPlayers: 1, visiblePots: [420, 20], eligiblePlayers: [3, 2], returned: 0 });
+          results.push({ name, allInPlayers: 1, livePots: [450, 200], settledPots: [450, 200], eligiblePlayers: [3, 2], paid: 650, returned: 0 });
         }
         await page.screenshot({ path: `${output}/${name}-settlement.png` });
         console.log(`PASS ${name}: real controls, balances and accessible settlement details`);

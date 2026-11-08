@@ -2,12 +2,13 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { Player } from './Player';
 import { Controls } from './Controls';
 import { Card } from './Card';
+import { TablePot } from './TablePot';
 import { Card as CardType, HandResult } from './utils';
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
 import { AIProfileId } from '@/app/ai/config/aiProfiles';
-import { getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
+import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
 
 const { Hand } = pokersolver;
 
@@ -486,9 +487,8 @@ export const IntegratedPokerGame: React.FC = () => {
   const displayPot = gameState.stage === 'showdown'
     ? gameState.showdownSummary?.totalPot ?? gameState.pot ?? 0
     : gameState.pot ?? 0;
-  const shouldShowSplitDetails =
-    (gameState.showdownSummary?.pots?.length || 0) > 1 ||
-    gameState.showdownSummary?.pots.some(pot => pot.isUncalled);
+  const showdownDisplayPots = getShowdownDisplayPots(gameState.showdownSummary?.pots);
+  const shouldShowSplitDetails = showdownDisplayPots.length > 1 || showdownDisplayPots.some(pot => pot.isUncalled);
   const seatPositions = getSeatPositions(seatCount);
   const playersBySeat = new Map(legacyPlayers.map(player => [player.seatIndex, player]));
   const humanPlayer = legacyPlayers.find(player => player.id === playerId);
@@ -599,12 +599,11 @@ export const IntegratedPokerGame: React.FC = () => {
           </div>
 
           <div className="poker-community flex flex-col items-center">
-            <div className="bg-black/40 px-6 py-2 rounded-full border border-yellow-500/30 backdrop-blur-md z-20">
-              <div className="text-yellow-400 font-bold text-lg md:text-xl flex items-center gap-2">
-                <span>Pot:</span>
-                <span>${displayPot}</span>
-              </div>
-            </div>
+            <TablePot
+              total={displayPot}
+              layers={gameState.stage === 'showdown' ? undefined : gameState.potBreakdown}
+              players={gameState.players}
+            />
 
             <div className="poker-community-cards flex items-center justify-center">
               <AnimatePresence>
@@ -723,7 +722,7 @@ export const IntegratedPokerGame: React.FC = () => {
 
             {shouldShowSplitDetails && (
               <div className="w-full max-w-[360px] space-y-1">
-                {gameState.showdownSummary?.pots.map((pot, index) => (
+                {showdownDisplayPots.map((pot, index) => (
                   <div key={`pot-${index}`} className="text-[11px] text-blue-200 bg-blue-500/10 border border-blue-400/20 rounded-md px-3 py-1">
                     {pot.isUncalled ? '未跟注返还' : index === 0 ? 'Main Pot' : `Side Pot ${index}`}: ${pot.amount}{' -> '}{pot.winnerIds.map(id => legacyPlayers.find(p => p.id === id)?.name).filter(Boolean).join(' / ') || 'No winner'}
                   </div>

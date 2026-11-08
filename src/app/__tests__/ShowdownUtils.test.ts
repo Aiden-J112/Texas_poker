@@ -1,5 +1,6 @@
 import {
   getPrimaryShowdownWinnerId,
+  getShowdownDisplayPots,
   getShowdownDisplayWinnerIds,
   getWinnerIdSetForHandResults,
   isShowdownSplitPot
@@ -37,6 +38,20 @@ const expect = (actual: any) => ({
 });
 
 describe('showdownUtils', () => {
+  test('settlement groups layers from a folded contribution while keeping the return separate', () => {
+    const main = { amount: 600, eligiblePlayerIds: [0, 2, 3], winnerIds: [0] };
+    const firstLayer = { amount: 150, eligiblePlayerIds: [2, 3], winnerIds: [2] };
+    const secondLayer = { amount: 100, eligiblePlayerIds: [2, 3], winnerIds: [2] };
+    const returned = { amount: 50, eligiblePlayerIds: [2], winnerIds: [2], isUncalled: true };
+
+    expect(getShowdownDisplayPots([main, firstLayer, secondLayer, returned])).toEqual([
+      main,
+      { ...firstLayer, amount: 250 },
+      returned
+    ]);
+    expect(firstLayer.amount).toBe(150);
+  });
+
   test('single contested winner should not be marked as split when another uncontested pot exists', () => {
     const pots = [
       { amount: 55, eligiblePlayerIds: [0, 2], winnerIds: [2] },
