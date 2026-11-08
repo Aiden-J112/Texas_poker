@@ -8,9 +8,12 @@ async function createTable(stacks: number[], start = true, randomValue = 0.99999
     clients[0].send({ type: 'create_room', seatCount: stacks.length, botCount: 0 });
     const host = await clients[0].waitFor(message => message.type === 'room_joined');
     const ids = [host.playerId];
+    const memberships = [host.membershipId];
     for (const client of clients.slice(1)) {
       client.send({ type: 'join_room', code: host.code });
-      ids.push((await client.waitFor(message => message.type === 'room_joined')).playerId);
+      const joined = await client.waitFor(message => message.type === 'room_joined');
+      ids.push(joined.playerId);
+      memberships.push(joined.membershipId);
     }
     if (start) {
       const random = Math.random;
@@ -20,7 +23,7 @@ async function createTable(stacks: number[], start = true, randomValue = 0.99999
         await clients[0].waitFor(message => message.type === 'game_state');
       } finally { Math.random = random; }
     }
-    return { ...poker, clients, ids, host };
+    return { ...poker, clients, ids, host, memberships };
   } catch (error) { await poker.close(); throw error; }
 }
 
@@ -68,20 +71,34 @@ async function finishByChecking(table: Awaited<ReturnType<typeof createTable>>) 
     newcomer.send({ type: 'join_room', code: table.host.code });
     const joinError = await newcomer.waitFor(message => message.type === 'error');
     assert.match(joinError.message, /参与名单保持不变/);
-    // A departure also makes the old roster unsuitable for another hand.
+    const secondAfter = a.messages.length;
+    a.send({ type: 'start_game' });
+    const second = (await a.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', secondAfter)).state;
+    assert.equal(second.players.find((player: any) => player.isDealer).id, table.ids[1]);
+    await act(b, 'fold');
+    await act(table.clients[2], 'fold');
+    const settled = a.latestState();
     const leaveAfter = a.messages.length;
-    b.send({ type: 'leave_room' });
+    b.send({ type: 'leave_room', membershipId: table.memberships[1] });
     const before = (await a.waitFor(message => message.type === 'game_state', leaveAfter)).state;
-    assert.equal(before.canStartHand, false);
-    assert.match(before.startHandBlockedReason, /返回大厅/);
-    assert.deepEqual(before.showdownSummary, result.showdownSummary);
-    assert.deepEqual(before.players, result.players);
+    assert.equal(before.canStartHand, true);
+    assert.deepEqual(before.showdownSummary, settled.showdownSummary);
+    assert.deepEqual(before.players, settled.players.map((player: any) => ({
+      ...player, isDeparted: player.id === table.ids[1]
+    })));
+    const joinAfter = newcomer.messages.length;
+    newcomer.send({ type: 'join_room', code: table.host.code });
+    assert.match((await newcomer.waitFor(message => message.type === 'error', joinAfter)).message, /参与名单保持不变/);
     const startAfter = a.messages.length;
     a.send({ type: 'start_game' });
-    const error = await a.waitFor(message => message.type === 'error', startAfter);
-    assert.match(error.message, /返回大厅/);
-    assert.deepEqual(a.latestState(), before);
-    console.log('PASS real WS roster changes require a new table; bot profile changes preserve chips and settlement');
+    const next = (await a.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', startAfter)).state;
+    assert.deepEqual(next.players.map((player: any) => [player.id, player.seatIndex, player.chips, player.chipsInPot]), [
+      [table.ids[0], 0, 95, 10],
+      [table.ids[2], 2, 95, 5]
+    ]);
+    assert.equal(next.currentPlayerId, table.ids[2], 'button and small blind advance from the departed button seat');
+    assert.equal(next.players.find((player: any) => player.isDealer).id, table.ids[2]);
+    console.log('PASS real WS settled departure keeps the remaining stacks, physical seats and button rotation');
   } finally { await table.close(); }
 }
 

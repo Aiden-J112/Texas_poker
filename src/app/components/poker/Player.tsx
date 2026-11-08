@@ -14,6 +14,7 @@ interface PlayerProps {
   isMe?: boolean;
   isActive?: boolean;
   isSittingOut?: boolean;
+  isDeparted?: boolean;
   isWinner?: boolean;
   showCards?: boolean;
   handDescription?: string;
@@ -30,13 +31,14 @@ export const Player: React.FC<PlayerProps> = ({
   isMe = false,
   isActive = true,
   isSittingOut = false,
+  isDeparted = false,
   isWinner,
   showCards,
   handDescription,
   isDealer = false,
   gameStage
 }) => {
-  const shouldShowBacks = !isSittingOut && !isMe && gameStage && gameStage !== 'idle';
+  const shouldShowBacks = !isSittingOut && (!isDeparted || isActive) && !isMe && gameStage && gameStage !== 'idle';
   const missingCardCount = Math.max(0, 2 - cards.length);
 
   return (
@@ -68,6 +70,7 @@ export const Player: React.FC<PlayerProps> = ({
       </div>
 
       {isSittingOut && <div className="text-xs text-amber-200" role="status">筹码已用完 · 留座观看</div>}
+      {isDeparted && <div className="text-xs text-slate-300" role="status">已离桌</div>}
 
       {/* Avatar & Info */}
       <div className={clsx(

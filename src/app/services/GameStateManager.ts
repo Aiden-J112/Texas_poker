@@ -81,11 +81,11 @@ export class GameStateManager {
   /**
    * 轮转庄家到下一位玩家
    */
-  public rotateDealer(): void {
+  public rotateDealer(departedPlayerIds?: ReadonlySet<number>): void {
     const currentDealerIndex = this.players.findIndex(p => p.isDealer);
     for (let offset = 1; offset <= this.players.length; offset++) {
       const index = (currentDealerIndex + offset) % this.players.length;
-      if (this.players[index].chips > 0) {
+      if (this.players[index].chips > 0 && !departedPlayerIds?.has(this.players[index].id)) {
         this.setDealer(this.players[index].id);
         return;
       }
@@ -143,8 +143,14 @@ export class GameStateManager {
    * 开始游戏
    * @returns 是否开始成功
    */
-  public startGame(): boolean {
-    if (!this.getHandStartAvailability().canStartHand) return false;
+  public startGame(departedPlayerIds?: ReadonlySet<number>): boolean {
+    if (!this.getHandStartAvailability(departedPlayerIds).canStartHand) return false;
+
+    // Rotate from the previous button's physical seat before removing departed players.
+    this.rotateDealer(departedPlayerIds);
+    if (departedPlayerIds?.size) {
+      this.players = this.players.filter(player => !departedPlayerIds.has(player.id));
+    }
 
     // 重置游戏状态
     this.state = 'betting';
@@ -168,8 +174,6 @@ export class GameStateManager {
       this.handContributions.set(player.id, 0);
     }
 
-    // 轮转庄家
-    this.rotateDealer();
     this.dealHoleCards();
 
     // 处理盲注
@@ -199,13 +203,13 @@ export class GameStateManager {
     return true;
   }
 
-  public getHandStartAvailability(): { canStartHand: boolean; startHandBlockedReason: string | null } {
+  public getHandStartAvailability(departedPlayerIds?: ReadonlySet<number>): { canStartHand: boolean; startHandBlockedReason: string | null } {
     let reason: string | null = null;
     if (this.state !== 'waiting' && this.state !== 'showdown') {
       reason = '当前手牌尚未结束，请等待结算。';
     } else if (this.pot > 0) {
       reason = '上一手尚未完成结算。';
-    } else if (this.players.filter(player => player.chips > 0).length < 2) {
+    } else if (this.players.filter(player => player.chips > 0 && !departedPlayerIds?.has(player.id)).length < 2) {
       reason = '至少两名有筹码玩家才能继续发牌；零筹码玩家留座观看，不自动补码。';
     }
     return { canStartHand: reason === null, startHandBlockedReason: reason };

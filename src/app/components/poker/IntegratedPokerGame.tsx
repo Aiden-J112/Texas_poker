@@ -17,18 +17,19 @@ type GameStage = 'idle' | 'pre-flop' | 'flop' | 'turn' | 'river' | 'showdown';
 type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 
 type ServerMessage =
-  | { type: 'room_joined'; code: string; playerId: number; hostId: number; seatCount: number; botCount: number; botProfile: AIProfileId }
+  | { type: 'room_joined'; code: string; playerId: number; membershipId: number; hostId: number; seatCount: number; botCount: number; botProfile: AIProfileId }
   | { type: 'room_state'; code: string; hostId: number; seatCount: number; botCount: number; botProfile: AIProfileId; players: RoomPlayer[] }
   | { type: 'game_state'; code: string; seatCount: number; botCount: number; botProfile: AIProfileId; state: GameStateData }
   | { type: 'error'; message: string }
   | { type: 'room_closed'; message: string }
+  | { type: 'room_left' }
   | { type: 'kick'; message: string };
 
 type ClientMessage =
   | { type: 'set_name'; name: string }
   | { type: 'create_room'; seatCount?: number; botCount?: number; botProfile?: AIProfileId }
   | { type: 'join_room'; code: string }
-  | { type: 'leave_room' }
+  | { type: 'leave_room'; membershipId: number }
   | { type: 'configure_room'; seatCount: number; botCount: number; botProfile?: AIProfileId }
   | { type: 'start_game' }
   | { type: 'show_hand'; code: string; handNumber: number }
@@ -73,6 +74,7 @@ interface GameStateData {
     cards: CardType[];
     isActive: boolean;
     isSittingOut: boolean;
+    isDeparted: boolean;
     chipsInPot: number;
     isDealer: boolean;
     isAI: boolean;
@@ -224,6 +226,7 @@ export const IntegratedPokerGame: React.FC = () => {
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
   const [playerId, setPlayerId] = useState<number | null>(null);
   const [roomCode, setRoomCode] = useState<string | null>(null);
+  const [membershipId, setMembershipId] = useState<number | null>(null);
   const [hostId, setHostId] = useState<number | null>(null);
   const [roomPlayers, setRoomPlayers] = useState<RoomPlayer[]>([]);
   const [gameState, setGameState] = useState<GameStateData>(initialGameState);
@@ -240,6 +243,17 @@ export const IntegratedPokerGame: React.FC = () => {
   const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
 
   const isHost = playerId !== null && hostId === playerId;
+
+  const resetRoom = useCallback((message: string | null = null) => {
+    setRoomCode(null);
+    setRoomPlayers([]);
+    setGameState(initialGameState);
+    setHostId(null);
+    setPlayerId(null);
+    setMembershipId(null);
+    setErrorMessage(message);
+    setCopyStatus(null);
+  }, []);
 
   const sendMessage = useCallback((message: ClientMessage) => {
     const socket = socketRef.current;
@@ -286,6 +300,7 @@ export const IntegratedPokerGame: React.FC = () => {
         case 'room_joined':
           setRoomCode(message.code);
           setPlayerId(message.playerId);
+          setMembershipId(message.membershipId);
           setHostId(message.hostId);
           setSeatCount(message.seatCount);
           setBotCount(message.botCount);
@@ -313,6 +328,7 @@ export const IntegratedPokerGame: React.FC = () => {
                 cards: [],
                 isActive: true,
                 isSittingOut: false,
+                isDeparted: false,
                 chipsInPot: 0,
                 isDealer: false,
                 isAI: player.isAI,
@@ -331,23 +347,12 @@ export const IntegratedPokerGame: React.FC = () => {
         case 'error':
           setErrorMessage(message.message);
           return;
-        case 'room_closed':
-          setRoomCode(null);
-          setRoomPlayers([]);
-          setGameState(initialGameState);
-          setHostId(null);
-          setPlayerId(null);
-          setErrorMessage(message.message);
-          setCopyStatus(null);
+        case 'room_left':
+          resetRoom();
           return;
+        case 'room_closed':
         case 'kick':
-          setRoomCode(null);
-          setRoomPlayers([]);
-          setGameState(initialGameState);
-          setHostId(null);
-          setPlayerId(null);
-          setErrorMessage(message.message);
-          setCopyStatus(null);
+          resetRoom(message.message);
           return;
         default:
           return;
@@ -361,7 +366,7 @@ export const IntegratedPokerGame: React.FC = () => {
       }
       ws.close();
     };
-  }, []);
+  }, [resetRoom]);
 
   useEffect(() => {
     if (gameState.stage === 'showdown') {
@@ -394,6 +399,7 @@ export const IntegratedPokerGame: React.FC = () => {
       cards: [],
       isActive: true,
       isSittingOut: false,
+      isDeparted: false,
       chipsInPot: 0,
       isDealer: false,
       isAI: player.isAI,
@@ -414,6 +420,7 @@ export const IntegratedPokerGame: React.FC = () => {
         cards: player.cards,
         isActive: player.isActive,
         isSittingOut: player.isSittingOut,
+        isDeparted: player.isDeparted,
         chipsInPot: player.chipsInPot || 0,
         isDealer: player.isDealer || false,
         seatIndex: relativeSeat,
@@ -452,15 +459,12 @@ export const IntegratedPokerGame: React.FC = () => {
   }, [gameState.stage, gameState.canStartHand, isHost, sendMessage]);
 
   const returnToLobby = useCallback(() => {
-    sendMessage({ type: 'leave_room' });
-    setRoomCode(null);
-    setRoomPlayers([]);
-    setGameState(initialGameState);
-    setHostId(null);
-    setPlayerId(null);
-    setErrorMessage(null);
-    setCopyStatus(null);
-  }, [sendMessage]);
+    if (membershipId !== null && socketRef.current?.readyState === WebSocket.OPEN) {
+      sendMessage({ type: 'leave_room', membershipId });
+    } else {
+      resetRoom();
+    }
+  }, [membershipId, resetRoom, sendMessage]);
 
   const handleFold = useCallback(() => {
     if (!gameState.canHumanAct) return;
@@ -661,6 +665,7 @@ export const IntegratedPokerGame: React.FC = () => {
                   chipsInPot={player.chipsInPot || 0}
                   isActive={player.isActive}
                   isSittingOut={player.isSittingOut}
+                  isDeparted={player.isDeparted}
                   isCurrentTurn={gameState.currentPlayerId === player.id && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
                   isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
                   handDescription={handResults.find(r => r.playerId === player.id)?.handName}
@@ -886,7 +891,7 @@ export const IntegratedPokerGame: React.FC = () => {
               <div className="mt-4 text-sm text-slate-200">
                 当前玩家：{displayPlayers.map(player => player.name).join(' / ') || '等待加入'}
               </div>
-              <p className="mt-2 text-xs text-slate-300">开始后本桌名单保持不变，不自动补码；变更座位或参与者请返回大厅重新建房。</p>
+              <p className="mt-2 text-xs text-slate-300">开始后锁定座位和电脑玩家数量。非房主可以离桌，空位不补人，不自动补码。</p>
 
               <div className="mt-6 flex flex-col items-center gap-2">
                 {isHost ? (
@@ -901,7 +906,12 @@ export const IntegratedPokerGame: React.FC = () => {
                     Start Game
                   </motion.button>
                 ) : (
-                  <div className="text-sm text-slate-300">等待房主开始游戏...</div>
+                  <>
+                    <div className="text-sm text-slate-300">等待房主开始游戏...</div>
+                    <button onClick={returnToLobby} className="px-5 py-2 bg-slate-700 text-white text-sm font-bold rounded-full hover:bg-slate-600 transition-colors">
+                      返回大厅
+                    </button>
+                  </>
                 )}
                 {!canStartGame && isHost && (
                   <div className="text-xs text-red-300">
@@ -921,8 +931,15 @@ export const IntegratedPokerGame: React.FC = () => {
       </div>
       <div className="poker-sidebar">
       {gameState.stage !== 'idle' && roomCode && (
-        <div role="status" aria-label="当前行动者" className="poker-turn-status">
-          当前行动者：{gameState.stage === 'showdown' ? '本手已结束' : legacyPlayers.find(player => player.id === gameState.currentPlayerId)?.name || '等待行动'}
+        <div className="poker-turn-status flex items-center justify-between gap-2">
+          <div role="status" aria-label="当前行动者">
+            当前行动者：{gameState.stage === 'showdown' ? '本手已结束' : legacyPlayers.find(player => player.id === gameState.currentPlayerId)?.name || '等待行动'}
+          </div>
+          {!isHost && gameState.stage !== 'showdown' && (
+            <button onClick={returnToLobby} className="shrink-0 px-4 py-2 bg-slate-700 text-white text-sm font-bold rounded-full hover:bg-slate-600 transition-colors">
+              返回大厅
+            </button>
+          )}
         </div>
       )}
       {gameState.stage !== 'idle' && roomCode && (

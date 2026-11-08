@@ -263,6 +263,7 @@ try {
       host.send(JSON.stringify({ type: 'player_action', action: 'raise', amount: 190 }));
       const call = page.getByRole('button', { name: 'Call 140 (All-in)', exact: true });
       await call.waitFor(); await reachable(call, true);
+      await reachable(page.getByRole('button', { name: '返回大厅', exact: true }), true);
       assert.equal(await page.getByRole('button', { name: /^(Raise|Bet|All In)$/ }).count(), 0, 'short call has no raise controls');
       await page.screenshot({ path: `${output}/online-2-${viewport.width}x${viewport.height}-short-call.png` });
       await call.click();
@@ -275,6 +276,36 @@ try {
       await reachable(page.getByRole('region', { name: '本手结算' }).getByText(/未跟注返还: \$50/));
       await reachable(page.getByRole('region', { name: '手牌说明', exact: true }));
       results.push({ name: `online-2-${viewport.width}x${viewport.height}-short-call`, actualCall: 140, contestedPot: 300, returned: 50 });
+    } finally { host.close(); await page.close(); }
+  }
+  {
+    const page = await newPage({ width: 375, height: 667 });
+    const host = new WebSocket(wsUrl);
+    try {
+      await new Promise(resolve => host.once('open', resolve));
+      const created = nextMessage(host, message => message.type === 'room_joined');
+      host.send(JSON.stringify({ type: 'create_room', seatCount: 2, botCount: 0 }));
+      const room = await created;
+      await page.goto(onlineUrl);
+      await page.getByText('状态：在线', { exact: true }).waitFor();
+      await page.getByPlaceholder('例如 ABC12').fill(room.code);
+      await page.getByRole('button', { name: '加入房间', exact: true }).click();
+      await page.getByText('等待房主开始游戏...', { exact: true }).waitFor();
+      const started = nextMessage(host, message => message.type === 'game_state' && message.state.canHumanAct);
+      host.send(JSON.stringify({ type: 'start_game' }));
+      await started;
+      host.send(JSON.stringify({ type: 'player_action', action: 'call' }));
+      await page.getByRole('button', { name: 'Fold', exact: true }).and(page.locator(':enabled')).waitFor();
+      const leave = page.getByRole('button', { name: '返回大厅', exact: true });
+      await reachable(leave, true);
+      const settled = nextMessage(host, message => message.type === 'game_state' && message.state.stage === 'showdown');
+      await leave.click();
+      await page.getByRole('button', { name: '创建房间', exact: true }).waitFor();
+      const { state } = await settled;
+      assert.equal(state.showdownWinnerId, room.playerId);
+      assert.equal(state.canStartHand, false);
+      assert.equal(state.pot, 0);
+      results.push({ name: 'online-2-375x667-leave-during-hand', lobby: true, settlement: true, canStartHand: false });
     } finally { host.close(); await page.close(); }
   }
   assert.deepEqual(errors, [], 'no browser console/runtime errors');
