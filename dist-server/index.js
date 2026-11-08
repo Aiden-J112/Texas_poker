@@ -2519,6 +2519,7 @@ var createPokerServer = (options = {}) => {
   const DEFAULT_BOT_PROFILE = "simple";
   const MAX_SEAT_COUNT = 6;
   const HEARTBEAT_INTERVAL_MS = 15e3;
+  const NEXT_HAND_DELAY_MS = 1e4;
   const heartbeat = setInterval(() => {
     for (const connection of connections.values()) {
       const { ws } = connection;
@@ -2808,6 +2809,7 @@ var createPokerServer = (options = {}) => {
     return {
       ...getHandStartAvailability(room),
       handNumber: room.handNumber,
+      nextHandDeadline: room.pendingNextHand?.deadline ?? null,
       canShowHand: canTableOwnHand(room, viewer) && !room.publicHandPlayerIds.has(viewerId),
       stage: mapStage(snapshot.state),
       players,
@@ -2836,6 +2838,7 @@ var createPokerServer = (options = {}) => {
     for (const player of livePlayers) room.publicHandPlayerIds.add(player.id);
   };
   const broadcastGameState = (room) => {
+    const serverTime = Date.now();
     for (const connection of room.connections.values()) {
       const state = buildGameStateForPlayer(room, connection.id);
       if (!state) continue;
@@ -2845,10 +2848,36 @@ var createPokerServer = (options = {}) => {
         seatCount: room.seatCount,
         botCount: room.botCount,
         botProfile: room.botProfile,
+        serverTime,
         state
       };
       send(connection.ws, payload);
     }
+  };
+  const clearNextHandCountdown = (room) => {
+    if (room.pendingNextHand) {
+      clearTimeout(room.pendingNextHand.timer);
+      room.pendingNextHand = null;
+    }
+  };
+  const syncNextHandCountdown = (room) => {
+    if (!getHandStartAvailability(room).canStartHand) {
+      clearNextHandCountdown(room);
+      return;
+    }
+    if (room.pendingNextHand) return;
+    const handNumber = room.handNumber;
+    const deadline = Date.now() + NEXT_HAND_DELAY_MS;
+    const timer = setTimeout(() => {
+      if (room.pendingNextHand?.timer !== timer || room.handNumber !== handNumber) return;
+      room.pendingNextHand = null;
+      if (!getHandStartAvailability(room).canStartHand) {
+        broadcastGameState(room);
+        return;
+      }
+      handleStartGame(room);
+    }, NEXT_HAND_DELAY_MS);
+    room.pendingNextHand = { deadline, timer };
   };
   const publishHandProgress = (room) => {
     const game = room.game;
@@ -2856,6 +2885,7 @@ var createPokerServer = (options = {}) => {
     const stage = game.getState();
     if (stage === "showdown") {
       resolveShowdownIfNeeded(room, game.getSnapshot());
+      syncNextHandCountdown(room);
     } else if (stage !== "waiting") {
       revealAllInHandsIfBettingFinished(room, game);
     }
@@ -3013,6 +3043,7 @@ var createPokerServer = (options = {}) => {
       const availability = getHandStartAvailability(room);
       if (!availability.canStartHand) throw new Error(availability.startHandBlockedReason);
     }
+    clearNextHandCountdown(room);
     room.handNumber = nextHandNumber++;
     room.resolvedShowdownHandNumber = -1;
     room.showdownSummary = null;
@@ -3127,6 +3158,7 @@ var createPokerServer = (options = {}) => {
   };
   const closeRoom = (room, reason) => {
     clearPendingStageTransition(room);
+    clearNextHandCountdown(room);
     const payload = { type: "room_closed", message: reason };
     broadcastRoom(room, payload);
     for (const connection of room.connections.values()) {
@@ -3221,6 +3253,7 @@ var createPokerServer = (options = {}) => {
             game: null,
             aiDecisionService: null,
             pendingStageTransition: null,
+            pendingNextHand: null,
             handNumber: 0,
             resolvedShowdownHandNumber: -1,
             showdownSummary: null,
@@ -3343,6 +3376,11 @@ var createPokerServer = (options = {}) => {
             sendError(ws, "Only host can start the game.");
             return;
           }
+          if (payload.handNumber !== void 0 && payload.handNumber !== room.handNumber) return;
+          if (room.game?.getState() === "showdown" && payload.handNumber === void 0) {
+            sendError(ws, "\u8BF7\u5237\u65B0\u8054\u673A\u9875\u9762\u540E\u518D\u63D0\u524D\u53D1\u724C\u3002");
+            return;
+          }
           try {
             handleStartGame(room);
           } catch (error) {
@@ -3397,7 +3435,10 @@ var createPokerServer = (options = {}) => {
   return {
     server: server2,
     close: async () => {
-      for (const room of rooms.values()) clearPendingStageTransition(room);
+      for (const room of rooms.values()) {
+        clearPendingStageTransition(room);
+        clearNextHandCountdown(room);
+      }
       for (const connection of connections.values()) connection.ws.terminate();
       await new Promise((resolve, reject) => wss.close((error) => error ? reject(error) : resolve()));
       await new Promise((resolve, reject) => server2.close((error) => error ? reject(error) : resolve()));

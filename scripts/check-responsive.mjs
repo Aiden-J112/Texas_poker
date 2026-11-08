@@ -130,6 +130,23 @@ async function inspectAction(page, mode, name) {
   await reachable(fold, true);
   await page.screenshot({ path: `${output}/${name}-action.png` });
 }
+async function inspectCountdownRing(timer) {
+  await timer.locator('svg').waitFor();
+  const { gaps, tracesClockwise } = await timer.evaluate(element => {
+    const pill = element.previousElementSibling.getBoundingClientRect();
+    const path = element.querySelector('svg path');
+    const ring = path.getBoundingClientRect();
+    const start = path.getPointAtLength(0);
+    const next = path.getPointAtLength(1);
+    return {
+      gaps: [pill.left - ring.left, pill.top - ring.top, ring.right - pill.right, ring.bottom - pill.bottom],
+      tracesClockwise: next.x > start.x && next.y === start.y
+    };
+  });
+  assert(Math.min(...gaps) > 1 && Math.max(...gaps) - Math.min(...gaps) < 0.5,
+    `Countdown ring must be centered with equal clearance around the pill: ${gaps}`);
+  assert(tracesClockwise, 'the arc traces clockwise, so its shrinking endpoint retreats counterclockwise');
+}
 async function inspectSettlement(page, name, game, verifyShowHand) {
   const result = page.getByRole('region', { name: '本手结算' });
   await result.waitFor({ timeout: 20000 });
@@ -137,6 +154,7 @@ async function inspectSettlement(page, name, game, verifyShowHand) {
   for (const item of await result.locator(':scope > div').all()) await reachable(item);
   const again = page.getByRole('button', { name: '下一手', exact: true });
   await reachable(again, true);
+  if (game.states.length > 0) await inspectCountdownRing(result.getByRole('timer'));
   const opponent = verifyShowHand ? page.getByRole('group', { name: /^长名称玩家1/ }) : null;
   if (opponent) {
     const backs = opponent.getByRole('img', { name: '牌背', exact: true });
@@ -311,8 +329,21 @@ try {
   {
     const viewport = { width: 375, height: 667 };
     const [host, smallBlind, bigBlind] = await Promise.all(Array.from({ length: 3 }, () => newPage(viewport)));
+    const latest = new Map();
+    const startRequests = [];
     try {
+      await smallBlind.emulateMedia({ reducedMotion: 'reduce' });
       for (const page of [host, smallBlind, bigBlind]) {
+        page.on('websocket', socket => {
+          socket.on('framereceived', ({ payload }) => {
+            const message = JSON.parse(String(payload));
+            if (message.type === 'game_state') latest.set(page, message.state);
+          });
+          socket.on('framesent', ({ payload }) => {
+            const message = JSON.parse(String(payload));
+            if (message.type === 'start_game') startRequests.push(message);
+          });
+        });
         await page.goto(onlineUrl);
         await page.getByText('状态：在线', { exact: true }).waitFor();
       }
@@ -336,14 +367,61 @@ try {
       const settlement = host.getByRole('region', { name: '本手结算' });
       await settlement.waitFor();
       assert.equal(await settlement.getByText(/参与名单已变化/).count(), 0);
+      const timers = [host, smallBlind].map(page => page.getByRole('timer'));
+      for (const timer of timers) {
+        await inspectCountdownRing(timer);
+        assert.match(await timer.innerText(), /^\d+ 秒后自动发牌$/);
+      }
+      await smallBlind.getByText('自动发牌', { exact: true }).waitFor();
+      assert.equal(await smallBlind.getByRole('button', { name: '下一手', exact: true }).count(), 0);
+      const guestArc = timers[1].locator('svg path').last();
+      assert.equal(await guestArc.evaluate(path => getComputedStyle(path).animationName), 'none');
+      const firstResult = latest.get(host);
+      assert.equal(latest.get(smallBlind).nextHandDeadline, firstResult.nextHandDeadline);
+
       const next = host.getByRole('button', { name: '下一手', exact: true });
+      const actions = await settlement.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().top));
+      assert.equal(actions.length, 3);
+      assert(Math.max(...actions) - Math.min(...actions) < 0.5, 'settlement actions fit on one row at 375px');
+      await host.waitForFunction(() => {
+        const arc = document.querySelector('.poker-next-hand-progress');
+        return arc && Number.parseFloat(getComputedStyle(arc).strokeDashoffset) >= 25;
+      }, undefined, { timeout: 5000 });
+      const guestOffset = Number(await guestArc.getAttribute('stroke-dashoffset'));
+      assert(guestOffset > 0 && guestOffset % 10 === 0, 'reduced motion updates the ring once per second');
+      await settlement.screenshot({ path: `${output}/online-next-hand-countdown.png` });
+      await smallBlind.getByRole('region', { name: '本手结算' })
+        .screenshot({ path: `${output}/online-next-hand-countdown-guest.png` });
+
       assert.equal(await next.isEnabled(), true);
       await next.click();
       await settlement.waitFor({ state: 'detached' });
       await departed.waitFor({ state: 'detached' });
       await smallBlind.getByLabel('我的手牌', { exact: true }).getByRole('img').first().waitFor();
+      assert.deepEqual(startRequests, [{ type: 'start_game' }, { type: 'start_game', handNumber: firstResult.handNumber }]);
       results.push({ name: 'online-3-375x667-disconnect-continues', settlement: true, nextHand: true });
       console.log('PASS online-3-375x667-disconnect-continues: closing a guest tab leaves two players able to deal again');
+
+      await smallBlind.getByRole('button', { name: 'Fold', exact: true }).click();
+      for (const timer of timers) await timer.waitFor();
+      const secondResult = latest.get(host);
+      assert.equal(secondResult.handNumber, firstResult.handNumber + 1);
+      assert.equal(latest.get(smallBlind).nextHandDeadline, secondResult.nextHandDeadline);
+      await Promise.all(timers.map(timer => timer.waitFor({ state: 'detached', timeout: 15000 })));
+      assert.equal(startRequests.length, 2, 'no browser sends a start request when the countdown expires');
+      for (const page of [host, smallBlind]) {
+        assert.equal(latest.get(page).handNumber, secondResult.handNumber + 1);
+        assert.equal(latest.get(page).pot, 15);
+      }
+
+      await host.getByRole('button', { name: 'Fold', exact: true }).click();
+      for (const timer of timers) await timer.waitFor();
+      await smallBlind.close();
+      await timers[0].waitFor({ state: 'detached' });
+      await settlement.getByRole('status').filter({ hasText: '至少两名有筹码玩家' }).waitFor();
+      assert.equal(await next.isDisabled(), true);
+      results.push({ name: 'online-2-375x667-next-hand-countdown', centeredRing: true, reducedMotion: true, sharedDeadline: true, earlyStart: true, autoStart: true, cancelled: true });
+      console.log('PASS online-2-375x667-next-hand-countdown: both clients show the shared timer, deal automatically, and stop when one leaves');
     } finally {
       await Promise.all([host, smallBlind, bigBlind].filter(page => !page.isClosed()).map(page => page.close()));
     }

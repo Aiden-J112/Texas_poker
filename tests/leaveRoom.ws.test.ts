@@ -73,7 +73,7 @@ await test('a non-host busts, leaves the settled hand and the two funded seats c
     assert.equal(settled.players[1].isSittingOut, false);
 
     const after = host.messages.length;
-    host.send({ type: 'start_game' });
+    host.send({ type: 'start_game', handNumber: settled.handNumber });
     const next = (await host.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', after)).state;
     assert.deepEqual(next.players.map((player: any) => [player.id, player.seatIndex, player.chips, player.chipsInPot]), [
       [a.playerId, 0, 110, 10], [c.playerId, 2, 85, 5]
@@ -140,7 +140,7 @@ await test('a departed All-in player wins the main pot and their former seat is 
     assert.equal(result.canStartHand, true);
 
     const startAfter = host.messages.length;
-    host.send({ type: 'start_game' });
+    host.send({ type: 'start_game', handNumber: result.handNumber });
     const next = (await host.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', startAfter)).state;
     assert.deepEqual(next.players.map((player: any) => [player.id, player.chips, player.chipsInPot]), [
       [a.playerId, 80, 10], [b.playerId, 85, 5]
@@ -239,7 +239,7 @@ for (const exit of ['guest-leaves', 'guest-disconnects', 'host-leaves', 'host-di
       assert.match(result.startHandBlockedReason, reason);
       assert.deepEqual(result.players.map((player: any) => player.chips), [105, 95]);
       const after = host.messages.length;
-      host.send({ type: 'start_game' });
+      host.send({ type: 'start_game', handNumber: result.handNumber });
       assert.match((await host.waitFor(message => message.type === 'error', after)).message, reason);
       assert.deepEqual(host.latestState(), result);
     } finally { await table.close(); }
@@ -255,7 +255,7 @@ await test('a funded host and existing bot continue without filling the departed
     const result = await showdown(host);
     assert.equal(result.canStartHand, true);
     const after = host.messages.length;
-    host.send({ type: 'start_game' });
+    host.send({ type: 'start_game', handNumber: result.handNumber });
     const next = (await host.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', after)).state;
     assert.deepEqual(next.players.map((player: any) => [player.seatIndex, player.isAI]), [[0, false], [2, true]]);
     assert.equal(next.players.find((player: any) => player.isDealer).seatIndex, 2);
@@ -281,7 +281,7 @@ await test('three players can finish the hand and start heads-up after a guest d
     assert.deepEqual(result.players.map((player: any) => player.chips), [115, 95, 90]);
     assert.equal(result.canStartHand, true, result.startHandBlockedReason);
     const nextAfter = host.messages.length;
-    host.send({ type: 'start_game' });
+    host.send({ type: 'start_game', handNumber: result.handNumber });
     const next = (await host.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', nextAfter)).state;
     assert.deepEqual(next.players.map((player: any) => [player.id, player.seatIndex, player.chips, player.chipsInPot]), [
       [a.playerId, 0, 105, 10], [b.playerId, 1, 90, 5]

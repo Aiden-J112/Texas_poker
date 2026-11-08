@@ -42,7 +42,11 @@ try {
   }
   async function start() {
     const random = Math.random;
-    try { Math.random = () => 0.999999; clients[0].send({ type: 'start_game' }); await sync(); }
+    try {
+      Math.random = () => 0.999999;
+      clients[0].send({ type: 'start_game', handNumber: states[0]?.handNumber });
+      await sync();
+    }
     finally { Math.random = random; }
     await ready();
   }
@@ -131,6 +135,7 @@ try {
   const final = await finish();
   assert.deepEqual(final.players.map((player: any) => player.chips), [2150, 0, 0]);
   assert.equal(final.canStartHand, false);
+  assert.equal(final.nextHandDeadline, null);
   assert.equal(states[1].canShowHand, false, 'a seated spectator did not receive any cards to show');
   const spectatorCursor = clients[1].messages.length;
   clients[1].send({ type: 'show_hand', code: host.code, handNumber: final.handNumber });
@@ -138,7 +143,7 @@ try {
   assert.deepEqual(clients[1].latestState(), states[1]);
   for (let repeat = 0; repeat < 2; repeat++) {
     const after = clients[0].messages.length;
-    clients[0].send({ type: 'start_game' });
+    clients[0].send({ type: 'start_game', handNumber: final.handNumber });
     await clients[0].waitFor(message => message.type === 'error', after);
     assert.deepEqual(clients[0].latestState(), states[0]);
   }

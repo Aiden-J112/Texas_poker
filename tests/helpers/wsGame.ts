@@ -1,6 +1,9 @@
 import { WebSocket, type ClientOptions } from 'ws';
 import { createPokerServer } from '../../server/createPokerServer';
 
+// WebSocket I/O still needs real time when a test advances the server's clock manually.
+const realSetTimeout = setTimeout;
+
 export class GameClient {
   readonly messages: any[] = [];
 
@@ -22,11 +25,11 @@ export class GameClient {
   }
 
   async waitFor(predicate: (message: any) => boolean, after = 0) {
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
+    const deadline = performance.now() + 3000;
+    while (performance.now() < deadline) {
       const found = this.messages.slice(after).find(predicate);
       if (found) return found;
-      await new Promise(resolve => setTimeout(resolve, 5));
+      await new Promise(resolve => realSetTimeout(resolve, 5));
     }
     throw new Error(`Timed out waiting for a WebSocket message; received ${JSON.stringify(this.messages.slice(after))}`);
   }

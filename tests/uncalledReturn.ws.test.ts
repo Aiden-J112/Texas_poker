@@ -58,7 +58,7 @@ for (const response of ['call', 'fold']) {
       clients[0].send({ type: 'player_action', action: 'call' });
       await clients[0].waitFor(message => message.type === 'error', after);
       assert.deepEqual(clients[0].latestState(), stable, 'a repeated action preserves payouts and result');
-      clients[0].send({ type: 'start_game' });
+      clients[0].send({ type: 'start_game', handNumber: stable.handNumber });
       const next = (await clients[0].waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', after)).state;
       assert.deepEqual(next.players.map((player: any) => player.id), ids.slice(0, 2));
       assert.equal(next.players[0].chips + next.players[1].chips + next.pot, 114, 'only the remaining stacks enter the next hand');

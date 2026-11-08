@@ -72,7 +72,7 @@ async function finishByChecking(table: Awaited<ReturnType<typeof createTable>>) 
     const joinError = await newcomer.waitFor(message => message.type === 'error');
     assert.match(joinError.message, /参与名单保持不变/);
     const secondAfter = a.messages.length;
-    a.send({ type: 'start_game' });
+    a.send({ type: 'start_game', handNumber: result.handNumber });
     const second = (await a.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', secondAfter)).state;
     assert.equal(second.players.find((player: any) => player.isDealer).id, table.ids[1]);
     await act(b, 'fold');
@@ -90,7 +90,7 @@ async function finishByChecking(table: Awaited<ReturnType<typeof createTable>>) 
     newcomer.send({ type: 'join_room', code: table.host.code });
     assert.match((await newcomer.waitFor(message => message.type === 'error', joinAfter)).message, /参与名单保持不变/);
     const startAfter = a.messages.length;
-    a.send({ type: 'start_game' });
+    a.send({ type: 'start_game', handNumber: before.handNumber });
     const next = (await a.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', startAfter)).state;
     assert.deepEqual(next.players.map((player: any) => [player.id, player.seatIndex, player.chips, player.chipsInPot]), [
       [table.ids[0], 0, 95, 10],
@@ -141,7 +141,7 @@ for (const [stacks, randomValue, balances] of [
       assert.equal(result.canStartHand, false);
       for (let attempt = 0; attempt < 2; attempt++) {
         const after = a.messages.length;
-        a.send({ type: 'start_game' });
+        a.send({ type: 'start_game', handNumber: result.handNumber });
         await a.waitFor(message => message.type === 'error' && /至少两名有筹码/.test(message.message), after);
         assert.deepEqual(a.latestState(), result);
       }
@@ -149,7 +149,7 @@ for (const [stacks, randomValue, balances] of [
       continue;
     }
     const after = a.messages.length;
-    a.send({ type: 'start_game' });
+    a.send({ type: 'start_game', handNumber: result.handNumber });
     const next = (await a.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', after)).state;
     assert.deepEqual(next.players.map((player: any) => player.id), table.ids);
     if (stacks[0] === 10) {
@@ -175,7 +175,7 @@ for (const [stacks, randomValue, balances] of [
       assert.equal(flop.currentPlayerId, table.ids[0], 'big blind acts first postflop');
       await act(a, 'fold');
       const nextAfter = a.messages.length;
-      a.send({ type: 'start_game' });
+      a.send({ type: 'start_game', handNumber: next.handNumber });
       const third = (await a.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', nextAfter)).state;
       assert.equal(third.players.find((player: any) => player.isDealer).id, table.ids[0]);
       assert.equal(third.currentPlayerId, table.ids[0]);

@@ -100,6 +100,7 @@ interface ShowdownSummary {
 
 interface AdapterState {
   handNumber: number;
+  nextHandDeadline: number | null;
   canShowHand: boolean;
   canStartHand: boolean;
   startHandBlockedReason: string | null;
@@ -141,6 +142,7 @@ interface GameStatePayload {
   seatCount: number;
   botCount: number;
   botProfile: AIProfileId;
+  serverTime: number;
   state: AdapterState;
 }
 
@@ -164,6 +166,7 @@ interface Room {
   game: GameStateManager | null;
   aiDecisionService: AIDecisionService | null;
   pendingStageTransition: NodeJS.Timeout | null;
+  pendingNextHand: { deadline: number; timer: NodeJS.Timeout } | null;
   handNumber: number;
   resolvedShowdownHandNumber: number;
   showdownSummary: ShowdownSummary | null;
@@ -199,6 +202,7 @@ const DEFAULT_BOT_COUNT = 1;
 const DEFAULT_BOT_PROFILE: AIProfileId = 'simple';
 const MAX_SEAT_COUNT = 6;
 const HEARTBEAT_INTERVAL_MS = 15_000;
+const NEXT_HAND_DELAY_MS = 10_000;
 
 // A lost network may leave the transport open without emitting a close event.
 const heartbeat = setInterval(() => {
@@ -569,6 +573,7 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
   return {
     ...getHandStartAvailability(room),
     handNumber: room.handNumber,
+    nextHandDeadline: room.pendingNextHand?.deadline ?? null,
     canShowHand: canTableOwnHand(room, viewer) && !room.publicHandPlayerIds.has(viewerId),
     stage: mapStage(snapshot.state),
     players,
@@ -604,6 +609,7 @@ const revealAllInHandsIfBettingFinished = (room: Room, game: GameStateManager) =
 };
 
 const broadcastGameState = (room: Room) => {
+  const serverTime = Date.now();
   for (const connection of room.connections.values()) {
     const state = buildGameStateForPlayer(room, connection.id);
     if (!state) continue;
@@ -613,10 +619,39 @@ const broadcastGameState = (room: Room) => {
       seatCount: room.seatCount,
       botCount: room.botCount,
       botProfile: room.botProfile,
+      serverTime,
       state
     };
     send(connection.ws, payload);
   }
+};
+
+const clearNextHandCountdown = (room: Room) => {
+  if (room.pendingNextHand) {
+    clearTimeout(room.pendingNextHand.timer);
+    room.pendingNextHand = null;
+  }
+};
+
+const syncNextHandCountdown = (room: Room) => {
+  if (!getHandStartAvailability(room).canStartHand) {
+    clearNextHandCountdown(room);
+    return;
+  }
+  if (room.pendingNextHand) return;
+
+  const handNumber = room.handNumber;
+  const deadline = Date.now() + NEXT_HAND_DELAY_MS;
+  const timer = setTimeout(() => {
+    if (room.pendingNextHand?.timer !== timer || room.handNumber !== handNumber) return;
+    room.pendingNextHand = null;
+    if (!getHandStartAvailability(room).canStartHand) {
+      broadcastGameState(room);
+      return;
+    }
+    handleStartGame(room);
+  }, NEXT_HAND_DELAY_MS);
+  room.pendingNextHand = { deadline, timer };
 };
 
 const publishHandProgress = (room: Room) => {
@@ -625,6 +660,7 @@ const publishHandProgress = (room: Room) => {
   const stage = game.getState();
   if (stage === 'showdown') {
     resolveShowdownIfNeeded(room, game.getSnapshot());
+    syncNextHandCountdown(room);
   } else if (stage !== 'waiting') {
     revealAllInHandsIfBettingFinished(room, game);
   }
@@ -826,6 +862,7 @@ const handleStartGame = (room: Room) => {
     if (!availability.canStartHand) throw new Error(availability.startHandBlockedReason!);
   }
 
+  clearNextHandCountdown(room);
   room.handNumber = nextHandNumber++;
   room.resolvedShowdownHandNumber = -1;
   room.showdownSummary = null;
@@ -960,6 +997,7 @@ const handlePlayerAction = (room: Room, playerId: number, action: AIAction, amou
 
 const closeRoom = (room: Room, reason: string) => {
   clearPendingStageTransition(room);
+  clearNextHandCountdown(room);
   const payload: RoomClosedPayload = { type: 'room_closed', message: reason };
   broadcastRoom(room, payload);
   for (const connection of room.connections.values()) {
@@ -1065,6 +1103,7 @@ wss.on('connection', ws => {
           game: null,
           aiDecisionService: null,
           pendingStageTransition: null,
+          pendingNextHand: null,
           handNumber: 0,
           resolvedShowdownHandNumber: -1,
           showdownSummary: null,
@@ -1192,6 +1231,11 @@ wss.on('connection', ws => {
           sendError(ws, 'Only host can start the game.');
           return;
         }
+        if (payload.handNumber !== undefined && payload.handNumber !== room.handNumber) return;
+        if (room.game?.getState() === 'showdown' && payload.handNumber === undefined) {
+          sendError(ws, '请刷新联机页面后再提前发牌。');
+          return;
+        }
         try {
           handleStartGame(room);
         } catch (error: any) {
@@ -1249,7 +1293,10 @@ wss.on('connection', ws => {
 return {
   server,
   close: async () => {
-    for (const room of rooms.values()) clearPendingStageTransition(room);
+    for (const room of rooms.values()) {
+      clearPendingStageTransition(room);
+      clearNextHandCountdown(room);
+    }
     for (const connection of connections.values()) connection.ws.terminate();
     await new Promise<void>((resolve, reject) => wss.close(error => error ? reject(error) : resolve()));
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

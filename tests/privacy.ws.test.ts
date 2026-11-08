@@ -72,7 +72,7 @@ try {
   await reveal(b, [0, 1]);
 
   const nextCursors = [a, b].map(peer => peer.messages.length);
-  a.send({ type: 'start_game' });
+  a.send({ type: 'start_game', handNumber: opening.handNumber });
   const next = await Promise.all([a, b].map(async (peer, index) =>
     (await peer.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', nextCursors[index])).state));
   assert.notEqual(next[0].handNumber, opening.handNumber);

@@ -152,6 +152,19 @@
 .poker-settlement svg { flex-shrink: 0; }
 .poker-settlement button { white-space: normal; }
 
+@media (prefers-reduced-motion: no-preference) {
+  .poker-next-hand-progress {
+    animation-name: poker-next-hand-deplete;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+  }
+}
+
+@keyframes poker-next-hand-deplete {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: 100; }
+}
+
 @media (min-width: 1000px) and (min-height: 600px) {
   .poker-game { padding: 16px; }
   .poker-table { grid-template-columns: minmax(140px, 1fr) minmax(430px, 2fr) minmax(140px, 1fr); grid-template-rows: auto 1fr auto; gap: 12px; }

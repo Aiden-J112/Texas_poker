@@ -19,7 +19,7 @@ type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 type ServerMessage =
   | { type: 'room_joined'; code: string; playerId: number; membershipId: number; hostId: number; seatCount: number; botCount: number; botProfile: AIProfileId }
   | { type: 'room_state'; code: string; hostId: number; seatCount: number; botCount: number; botProfile: AIProfileId; players: RoomPlayer[] }
-  | { type: 'game_state'; code: string; seatCount: number; botCount: number; botProfile: AIProfileId; state: GameStateData }
+  | { type: 'game_state'; code: string; seatCount: number; botCount: number; botProfile: AIProfileId; serverTime: number; state: Omit<GameStateData, 'serverTime'> }
   | { type: 'error'; message: string }
   | { type: 'room_closed'; message: string }
   | { type: 'room_left' }
@@ -31,7 +31,7 @@ type ClientMessage =
   | { type: 'join_room'; code: string }
   | { type: 'leave_room'; membershipId: number }
   | { type: 'configure_room'; seatCount: number; botCount: number; botProfile?: AIProfileId }
-  | { type: 'start_game' }
+  | { type: 'start_game'; handNumber?: number }
   | { type: 'show_hand'; code: string; handNumber: number }
   | { type: 'player_action'; action: 'fold' | 'check' | 'call' | 'raise'; amount?: number };
 
@@ -61,8 +61,15 @@ interface FlyingChip {
   fromY: number;
 }
 
+interface NextHandTiming {
+  deadline: number;
+  serverTime: number;
+}
+
 interface GameStateData {
   handNumber: number;
+  nextHandDeadline: number | null;
+  serverTime: number;
   canShowHand: boolean;
   canStartHand: boolean;
   startHandBlockedReason: string | null;
@@ -184,6 +191,8 @@ const buildHandPreview = (holeCards: CardType[], communityCards: CardType[]) => 
 
 const initialGameState: GameStateData = {
   handNumber: 0,
+  nextHandDeadline: null,
+  serverTime: 0,
   canShowHand: false,
   canStartHand: false,
   startHandBlockedReason: null,
@@ -205,6 +214,55 @@ const initialGameState: GameStateData = {
   showdownWinnerId: null,
   showdownReason: null
 };
+
+const NEXT_HAND_DURATION_MS = 10_000;
+// The 100 × 52 frame leaves four pixels around the 92 × 44 pill.
+// Start at top center and trace clockwise so the shrinking endpoint retreats counterclockwise.
+const NEXT_HAND_RING_PATH = 'M 50 2 H 74 A 24 24 0 0 1 74 50 H 26 A 24 24 0 0 1 26 2 Z';
+
+function NextHandCountdown({ deadline, serverTime }: NextHandTiming) {
+  // Anchor this hand once, so clock skew and later reveal/leave broadcasts do not restart it.
+  const [{ remainingMs, localDeadline }] = useState(() => {
+    const remainingMs = Math.min(NEXT_HAND_DURATION_MS, Math.max(0, deadline - serverTime));
+    return { remainingMs, localDeadline: performance.now() + remainingMs };
+  });
+  const [seconds, setSeconds] = useState(() => Math.ceil(remainingMs / 1000));
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((localDeadline - performance.now()) / 1000));
+      setSeconds(remaining);
+      if (remaining === 0) window.clearInterval(timer);
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [localDeadline]);
+
+  return (
+    <div role="timer" aria-label="自动发牌倒计时" className="pointer-events-none absolute inset-0">
+      <span className="sr-only">{seconds > 0 ? `${seconds} 秒后自动发牌` : '正在发牌…'}</span>
+      {seconds > 0 && (
+        <svg aria-hidden="true" viewBox="0 0 100 52" className="block size-full text-yellow-300">
+          <path d={NEXT_HAND_RING_PATH} fill="none" stroke="currentColor" strokeWidth={2.5} className="opacity-25" />
+          <path
+            d={NEXT_HAND_RING_PATH}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={2.5}
+            strokeLinecap="round"
+            pathLength={100}
+            strokeDasharray="100 100"
+            strokeDashoffset={100 - seconds * 10}
+            className="poker-next-hand-progress"
+            style={{
+              animationDuration: `${NEXT_HAND_DURATION_MS}ms`,
+              animationDelay: `${remainingMs - NEXT_HAND_DURATION_MS}ms`
+            }}
+          />
+        </svg>
+      )}
+    </div>
+  );
+}
 
 const getWebSocketUrl = () => {
   const overrideUrl = import.meta.env.VITE_WS_URL;
@@ -342,7 +400,7 @@ export const IntegratedPokerGame: React.FC = () => {
           setSeatCount(message.seatCount);
           setBotCount(message.botCount);
           setBotProfileId(message.botProfile || 'simple');
-          setGameState(message.state);
+          setGameState({ ...message.state, serverTime: message.serverTime });
           return;
         case 'error':
           setErrorMessage(message.message);
@@ -455,8 +513,11 @@ export const IntegratedPokerGame: React.FC = () => {
   const startGame = useCallback(() => {
     if (!isHost) return;
     if (gameState.stage !== 'idle' && !gameState.canStartHand) return;
-    sendMessage({ type: 'start_game' });
-  }, [gameState.stage, gameState.canStartHand, isHost, sendMessage]);
+    sendMessage({
+      type: 'start_game',
+      handNumber: gameState.stage === 'idle' ? undefined : gameState.handNumber
+    });
+  }, [gameState.stage, gameState.canStartHand, gameState.handNumber, isHost, sendMessage]);
 
   const returnToLobby = useCallback(() => {
     if (membershipId !== null && socketRef.current?.readyState === WebSocket.OPEN) {
@@ -493,6 +554,7 @@ export const IntegratedPokerGame: React.FC = () => {
     : gameState.pot ?? 0;
   const showdownDisplayPots = getShowdownDisplayPots(gameState.showdownSummary?.pots);
   const shouldShowSplitDetails = showdownDisplayPots.length > 1 || showdownDisplayPots.some(pot => pot.isUncalled);
+  const nextHandDeadline = connectionStatus === 'connected' ? gameState.nextHandDeadline : null;
   const seatPositions = getSeatPositions(seatCount);
   const playersBySeat = new Map(legacyPlayers.map(player => [player.seatIndex, player]));
   const humanPlayer = legacyPlayers.find(player => player.id === playerId);
@@ -740,25 +802,37 @@ export const IntegratedPokerGame: React.FC = () => {
                 {gameState.startHandBlockedReason} 返回大厅重新建房可重新开桌。
               </p>
             )}
-            <div className="flex flex-wrap justify-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-2">
               {gameState.canShowHand && roomCode && connectionStatus === 'connected' && (
                 <button
                   onClick={() => sendMessage({ type: 'show_hand', code: roomCode, handNumber: gameState.handNumber })}
-                  className="px-5 py-2 bg-slate-700 text-white text-sm font-bold rounded-full hover:bg-slate-600 transition-colors"
+                  className="px-3 sm:px-5 py-2 bg-slate-700 text-white text-sm font-bold rounded-full hover:bg-slate-600 transition-colors"
                 >
                   Show Hand
                 </button>
               )}
-              {isHost && (
-                <button
-                  onClick={startGame}
-                  disabled={!gameState.canStartHand}
-                  className="ml-2 px-5 py-2 bg-yellow-500 text-black text-sm font-bold rounded-full hover:bg-yellow-400 transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  下一手
-                </button>
+              {(isHost || nextHandDeadline != null) && (
+                <div className="relative grid h-[52px] w-[100px] shrink-0 p-[4px]">
+                  {isHost ? (
+                    <button
+                      type="button"
+                      onClick={startGame}
+                      disabled={!gameState.canStartHand}
+                      className="rounded-full bg-yellow-500 text-sm font-bold text-black transition-colors hover:bg-yellow-400 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      下一手
+                    </button>
+                  ) : (
+                    <span className="grid place-items-center rounded-full bg-slate-800 text-sm font-semibold text-yellow-200">
+                      自动发牌
+                    </span>
+                  )}
+                  {nextHandDeadline != null && (
+                    <NextHandCountdown key={gameState.handNumber} deadline={nextHandDeadline} serverTime={gameState.serverTime} />
+                  )}
+                </div>
               )}
-              <button onClick={returnToLobby} className="px-5 py-2 bg-slate-700 text-white text-sm font-bold rounded-full hover:bg-slate-600 transition-colors">
+              <button onClick={returnToLobby} className="px-3 sm:px-5 py-2 bg-slate-700 text-white text-sm font-bold rounded-full hover:bg-slate-600 transition-colors">
                 返回大厅
               </button>
             </div>
