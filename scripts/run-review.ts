@@ -14,10 +14,10 @@ await fs.mkdir(output, { recursive: true });
 try {
   for (const scenario of ['short-blind-call', 'single-all-in-side-pot']) {
     const options: LocalGameOptions = {
-      initialChips: scenario === 'short-blind-call' ? [100, 7] : [1000, 150, 1000],
+      initialChips: scenario === 'short-blind-call' ? [100, 7] : [1000, 160, 1000],
       stageTransitionDelayMs: 150,
       decideBotAction: (snapshot, _id, actions) => snapshot.state === 'betting' && snapshot.currentBet === 100
-        ? { action: 'raise', amount: 40 }
+        ? { action: 'raise', amount: 50 }
         : { action: actions.includes('check') ? 'check' : 'call' }
     };
     const poker = createPokerServer(options);

@@ -9,6 +9,28 @@ export interface PayoutLike {
   amount: number;
 }
 
+type ShowdownPot = PotOutcomeLike & { amount: number };
+
+const samePlayerIds = (left: number[], right: number[]) =>
+  left.length === right.length && left.every((id, index) => id === right[index]);
+
+export function getShowdownDisplayPots(pots: ShowdownPot[] = []): ShowdownPot[] {
+  const displayPots: ShowdownPot[] = [];
+  for (const pot of pots) {
+    const previous = displayPots[displayPots.length - 1];
+    // Folded contributions can create several layers of the same pot.
+    // Combine the display rows without changing the settled payouts.
+    if (previous && !previous.isUncalled && !pot.isUncalled &&
+      samePlayerIds(previous.eligiblePlayerIds, pot.eligiblePlayerIds) &&
+      samePlayerIds(previous.winnerIds, pot.winnerIds)) {
+      previous.amount += pot.amount;
+    } else {
+      displayPots.push({ ...pot });
+    }
+  }
+  return displayPots;
+}
+
 const uniqueNumbers = (values: number[]): number[] => Array.from(new Set(values));
 
 const getContestedPots = (pots: PotOutcomeLike[]): PotOutcomeLike[] => {
