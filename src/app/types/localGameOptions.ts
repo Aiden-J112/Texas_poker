@@ -1,9 +1,11 @@
 import type { GameStateSnapshot } from './gameTypes';
+import type { TalibusDecisionOptions } from '../ai/engine/AIDecisionService';
 
 /** Local startup dependencies; these options are never read from remote messages. */
 export interface LocalGameOptions {
   initialChips?: readonly number[];
   stageTransitionDelayMs?: number;
+  talibus?: Omit<TalibusDecisionOptions, 'signal'>;
   decideBotAction?: (
     snapshot: GameStateSnapshot,
     playerId: number,

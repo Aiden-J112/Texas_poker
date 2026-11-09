@@ -2,6 +2,7 @@ import { AIConfig, defaultConfig } from './aiConfig';
 import { AIStyleProfile } from '../strategy/styleProfile';
 
 export type AIProfileId = 'simple' | 'jax';
+export type BotProfileId = AIProfileId | 'talibus';
 
 export interface AIStrategyRules {
   usePreflopRangeFilter: boolean;
@@ -77,6 +78,9 @@ export const AI_PROFILES: Record<AIProfileId, AIProfile> = {
 
 export const normalizeProfileId = (value?: string): AIProfileId =>
   value === 'jax' ? 'jax' : 'simple';
+
+export const normalizeBotProfileId = (value?: string): BotProfileId =>
+  value === 'talibus' ? 'talibus' : normalizeProfileId(value);
 
 export const getAIProfile = (profileId: AIProfileId): AIProfile => {
   const profile = AI_PROFILES[profileId];

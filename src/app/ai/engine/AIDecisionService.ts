@@ -5,6 +5,7 @@ import { AIDecision, AIDecisionInsights, AIManager } from './AIManager';
 import { AIStateMapper } from './AIStateMapper';
 import { OpponentModel } from '../learning/opponentModel';
 import { AIStyleProfile } from '../strategy/styleProfile';
+import { encodeTalibusDecision, getTalibusDistribution, type TalibusInference } from '../talibus/policy';
 
 export type AIAction = 'fold' | 'check' | 'call' | 'raise';
 
@@ -37,6 +38,24 @@ export interface AIActionDecision {
   insights: AIActionInsights;
 }
 
+export type TalibusFallbackReason = 'unsupported-state' | 'model-unavailable' | 'timeout' | 'invalid-output' | 'engine-rejected';
+
+export interface TalibusDecisionOptions {
+  infer?: TalibusInference;
+  timeoutMs?: number;
+  random?: () => number;
+  signal?: AbortSignal;
+}
+
+export type TalibusDecision = {
+  action: AIAction;
+  amount: number;
+  durationMs: number;
+} & (
+  | { source: 'talibus'; distribution: Array<{ action: AIAction; amount: number; probability: number }> }
+  | { source: 'jax-fallback'; reason: TalibusFallbackReason }
+);
+
 export class AIDecisionService {
   private readonly mapper = new AIStateMapper();
   private readonly manager: AIManager;
@@ -68,6 +87,59 @@ export class AIDecisionService {
 
   public getProfileId(): AIProfileId {
     return this.profileId;
+  }
+
+  /** A Talibus table configures this service with Jax for fallback decisions. */
+  public async decideBotAction(
+    snapshot: GameStateSnapshot,
+    playerId: number,
+    validActions: string[],
+    options: TalibusDecisionOptions
+  ): Promise<TalibusDecision> {
+    options.signal?.throwIfAborted();
+    const startedAt = performance.now();
+    const elapsed = () => performance.now() - startedAt;
+    const fallback = (reason: TalibusFallbackReason): TalibusDecision => {
+      const { action, amount } = this.decideAction(snapshot, playerId, validActions);
+      return { action, amount, source: 'jax-fallback', reason, durationMs: elapsed() };
+    };
+    const encoded = encodeTalibusDecision(snapshot, playerId, validActions);
+    if (!encoded) return fallback('unsupported-state');
+    if (encoded.actions.size === 0) return fallback('invalid-output');
+    if (!options.infer) return fallback('model-unavailable');
+
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    options.signal?.addEventListener('abort', cancel, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let output: Float32Array;
+    try {
+      const deadline = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+        timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 3000);
+      });
+      output = await Promise.race([options.infer(encoded.input, controller.signal), deadline]);
+      options.signal?.throwIfAborted();
+    } catch {
+      options.signal?.throwIfAborted();
+      return fallback(controller.signal.aborted ? 'timeout' : 'model-unavailable');
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', cancel);
+    }
+
+    const distribution = getTalibusDistribution(output, encoded.actions);
+    if (!distribution) return fallback('invalid-output');
+
+    let roll = (options.random ?? Math.random)();
+    for (const candidate of distribution) {
+      roll -= candidate.probability;
+      if (roll < 0) {
+        return { action: candidate.action, amount: candidate.amount, source: 'talibus', distribution, durationMs: elapsed() };
+      }
+    }
+    const { action, amount } = distribution[distribution.length - 1];
+    return { action, amount, source: 'talibus', distribution, durationMs: elapsed() };
   }
 
   public decideAction(
