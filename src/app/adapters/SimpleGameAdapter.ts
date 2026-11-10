@@ -512,7 +512,9 @@ export class SimpleGameAdapter {
       this.suggestionDecisionService = new AIDecisionService(normalized.aiConfig, this.humanPlayerId);
     } else {
       const profileId = normalized.botProfileId === 'talibus' ? 'jax' : normalized.botProfileId || 'simple';
-      this.botDecisionService = AIDecisionService.fromProfile(profileId, this.humanPlayerId);
+      this.botDecisionService = AIDecisionService.fromProfile(profileId, this.humanPlayerId, {
+        onJaxRangeDecision: this.options.onJaxRangeDecision
+      });
       this.suggestionDecisionService = AIDecisionService.fromProfile(profileId, this.humanPlayerId);
     }
     this.botDecisionService.resetLearning();

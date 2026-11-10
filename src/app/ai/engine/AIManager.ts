@@ -1,4 +1,4 @@
-﻿// AI manager
+// AI manager
 // Integrates AI modules and serves as the decision entry.
 import { AIPlayerState, AIGameState } from './aiTypes';
 import { StrategyEngine } from './strategyEngine';
@@ -7,6 +7,7 @@ import { AIConfig, defaultConfig } from '../config/aiConfig';
 import { AIProfile, AIProfileId, getAIProfile } from '../config/aiProfiles';
 import { HandEvaluator } from '../evaluation/handEvaluator';
 import { EquityCalculator } from '../evaluation/equityCalculator';
+import type { JaxEquityEstimate, JaxRangeEquityInsights } from '../evaluation/jaxEquity';
 import { BoardAnalyzer } from '../board/boardAnalyzer';
 import { MonteCarloSimulator } from '../utils/monteCarlo';
 import { AIStyleProfile } from '../strategy/styleProfile';
@@ -19,6 +20,7 @@ export interface AIDecisionContextInsights {
   spr: number;
   boardTexture: BoardTexture;
   handCategory: HandCategory;
+  rangeEquity?: JaxRangeEquityInsights;
 }
 
 export interface AIDecisionStrategyInsights {
@@ -70,12 +72,16 @@ export class AIManager {
     this.monteCarloSimulator = new MonteCarloSimulator();
   }
 
-  chooseAction(player: AIPlayerState, gameState: AIGameState): AIDecision {
+  chooseAction(
+    player: AIPlayerState,
+    gameState: AIGameState,
+    equityEstimate?: JaxEquityEstimate & { validActions: string[] }
+  ): AIDecision {
     const boardAnalysis = this.boardAnalyzer.analyzeBoard(gameState.communityCards);
     const handRank = this.handEvaluator.evaluateHand(player.cards, gameState.communityCards);
-    const equityResult = this.equityCalculator.calculateEquity(player.cards, gameState.communityCards);
+    const equityResult = equityEstimate ?? this.equityCalculator.calculateEquity(player.cards, gameState.communityCards);
 
-    const strategyResult = this.strategyEngine.generateDecision(player, gameState);
+    const strategyResult = this.strategyEngine.generateDecision(player, gameState, equityEstimate);
     const callAmount = strategyResult.callAmount;
     const minRaiseSize = Math.max(1, gameState.lastRaiseSize || gameState.minBet);
     const maxRaise = Math.max(0, player.chips - callAmount);
@@ -94,13 +100,15 @@ export class AIManager {
       style: this.styleProfile
     });
 
-    return this.integrateDecisions(
+    const decision = this.integrateDecisions(
       samplerDecision,
       handRank,
       equityResult,
       boardAnalysis,
       strategyResult
     );
+    if (equityEstimate) decision.insights.context.rangeEquity = equityEstimate.diagnostics;
+    return decision;
   }
 
   private integrateDecisions(

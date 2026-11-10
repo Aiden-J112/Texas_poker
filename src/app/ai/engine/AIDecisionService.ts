@@ -3,11 +3,17 @@ import { AIConfig, defaultConfig } from '../config/aiConfig';
 import { AIProfileId, AIStrategyRules, getAIProfile, normalizeProfileId } from '../config/aiProfiles';
 import { AIDecision, AIDecisionInsights, AIManager } from './AIManager';
 import { AIStateMapper } from './AIStateMapper';
+import { estimateJaxEquity, type JaxRangeEquityInsights } from '../evaluation/jaxEquity';
 import { OpponentModel } from '../learning/opponentModel';
 import { AIStyleProfile } from '../strategy/styleProfile';
 import { encodeTalibusDecision, getTalibusDistribution, type TalibusInference } from '../talibus/policy';
 
 export type AIAction = 'fold' | 'check' | 'call' | 'raise';
+
+export interface AIDecisionServiceOptions {
+  jaxEquity?: 'legacy' | 'weighted';
+  onJaxRangeDecision?: (insights: JaxRangeEquityInsights) => void;
+}
 
 export interface AIStyleSnapshot {
   aggression: number;
@@ -64,15 +70,23 @@ export class AIDecisionService {
   private baseStyle: AIStyleProfile;
   private profileId: AIProfileId = 'simple';
 
-  constructor(config: AIConfig = defaultConfig, humanPlayerId: number = 0) {
+  constructor(
+    config: AIConfig = defaultConfig,
+    humanPlayerId: number = 0,
+    private readonly options: AIDecisionServiceOptions = {}
+  ) {
     this.manager = new AIManager(config);
     this.humanPlayerId = humanPlayerId;
     this.baseStyle = this.buildStyleProfile(config);
   }
 
-  public static fromProfile(profileId: AIProfileId, humanPlayerId: number = 0): AIDecisionService {
+  public static fromProfile(
+    profileId: AIProfileId,
+    humanPlayerId: number = 0,
+    options: AIDecisionServiceOptions = {}
+  ): AIDecisionService {
     const profile = getAIProfile(profileId);
-    const service = new AIDecisionService(profile.config, humanPlayerId);
+    const service = new AIDecisionService(profile.config, humanPlayerId, options);
     service.setProfile(profile.id);
     return service;
   }
@@ -162,7 +176,18 @@ export class AIDecisionService {
       return { action: 'check', amount: 0, confidence: 0, reasoning: 'Missing player state.', insights: mergedInsights };
     }
 
-    const raw = this.manager.chooseAction(aiPlayer, aiState);
+    const hero = snapshot.players.find(player => player.id === playerId);
+    const estimate = hero && this.profileId === 'jax' && this.options.jaxEquity !== 'legacy'
+      ? { ...estimateJaxEquity(snapshot, hero, validActions), validActions }
+      : undefined;
+    const raw = this.manager.chooseAction(aiPlayer, aiState, estimate);
+    if (estimate && this.options.onJaxRangeDecision) {
+      try {
+        this.options.onJaxRangeDecision({ ...estimate.diagnostics });
+      } catch {
+        console.warn('[Jax] Could not report a range estimate');
+      }
+    }
     const decisionInsights = this.composeInsights(adaptiveStyle, raw.insights ?? fallbackManagerInsights);
     // 策略建议可以偏向加注，但对外展示的动作和概率必须服从权威规则的权限。
     const distribution = decisionInsights.strategy.distribution;

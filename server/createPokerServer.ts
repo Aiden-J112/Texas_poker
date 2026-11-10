@@ -961,6 +961,8 @@ const handleStartGame = (room: Room) => {
   clearPendingBotTurn(room);
   room.handNumber = nextHandNumber++;
   room.activeBotProfile = room.botProfile;
+  const decisionProfile = room.activeBotProfile === 'talibus' ? 'jax' : room.activeBotProfile;
+  const decisionOptions = { onJaxRangeDecision: options.onJaxRangeDecision };
   room.resolvedShowdownHandNumber = -1;
   room.showdownSummary = null;
   room.publicHandPlayerIds.clear();
@@ -975,7 +977,7 @@ const handleStartGame = (room: Room) => {
       }
     }
 
-    room.aiDecisionService = AIDecisionService.fromProfile(room.activeBotProfile === 'talibus' ? 'jax' : room.activeBotProfile, -1);
+    room.aiDecisionService = AIDecisionService.fromProfile(decisionProfile, -1, decisionOptions);
     room.aiDecisionService.resetLearning();
 
     const started = room.game.startGame(room.departedPlayerIds);
@@ -1001,7 +1003,7 @@ const handleStartGame = (room: Room) => {
     maxPlayers: room.seatCount,
     startingChips: 1000
   });
-  room.aiDecisionService = AIDecisionService.fromProfile(room.activeBotProfile === 'talibus' ? 'jax' : room.activeBotProfile, -1);
+  room.aiDecisionService = AIDecisionService.fromProfile(decisionProfile, -1, decisionOptions);
   room.aiDecisionService.resetLearning();
   room.seatIndexByPlayerId.clear();
   room.botPlayerIds = [];

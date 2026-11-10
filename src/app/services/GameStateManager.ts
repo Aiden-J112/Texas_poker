@@ -1,3 +1,4 @@
+import { buildPotLayers, type PotLayer } from './potLayers';
 import { 
   GameStage, 
   PlayerState, 
@@ -749,37 +750,14 @@ export class GameStateManager {
     const activePlayers = this.getActiveInGamePlayers();
     return activePlayers.length === 1 ? activePlayers[0] : null;
   }
-  public getPotBreakdown(): Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }> {
-    const committedPlayers = this.players
-      .map(player => ({ player, committed: this.handContributions.get(player.id) || 0 }))
-      .filter(entry => entry.committed > 0);
-
-    if (committedPlayers.length === 0) {
-      return [];
-    }
-
-    const levels = Array.from(new Set(committedPlayers.map(entry => entry.committed))).sort((a, b) => a - b);
-    const pots: Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }> = [];
-    let previousLevel = 0;
-
-    for (const level of levels) {
-      const participants = committedPlayers.filter(entry => entry.committed >= level).map(entry => entry.player);
-      const amount = (level - previousLevel) * participants.length;
-      if (amount > 0) {
-        pots.push({
-          amount,
-          ...(participants.length === 1 ? { isUncalled: true } : {}),
-          // A single contributor owns an uncalled return even after folding
-          // or leaving; contested layers still require a live hand.
-          eligiblePlayerIds: (participants.length === 1 ? participants : participants.filter(player => player.inGame))
-            .map(player => player.id)
-        });
-      }
-      previousLevel = level;
-    }
-
-    return pots;
+  public getPotBreakdown(): PotLayer[] {
+    return buildPotLayers(this.players.map(player => ({
+      playerId: player.id,
+      committed: this.handContributions.get(player.id) || 0,
+      eligible: player.inGame
+    })));
   }
+
   public forceShowdown(): void {
     if (this.state !== 'waiting') {
       this.state = 'showdown';

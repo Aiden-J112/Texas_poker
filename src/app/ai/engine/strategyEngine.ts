@@ -35,16 +35,21 @@ export class StrategyEngine {
     this.style = profile.style;
   }
 
-  generateDecision(player: AIPlayerState, gameState: AIGameState): StrategyResult {
-    const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
+  generateDecision(
+    player: AIPlayerState,
+    gameState: AIGameState,
+    equityEstimate?: Pick<AbstractState, 'equity' | 'potOdds'> & { callAmount: number; validActions: string[] }
+  ): StrategyResult {
+    const callAmount = equityEstimate?.callAmount ?? Math.max(0, gameState.currentBet - player.chipsInPot);
     const bigBlind = Math.max(1, gameState.minBet);
-    const validActions = this.getValidActions(player, gameState);
+    const validActions = equityEstimate?.validActions ?? this.getValidActions(player, gameState);
 
     const abstractState = buildAbstractState(
       player,
       gameState,
       callAmount,
-      this.equityCalculator
+      this.equityCalculator,
+      equityEstimate
     );
 
     const handCategory = getHandCategory(
