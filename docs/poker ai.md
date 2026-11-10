@@ -1,6 +1,6 @@
 ﻿# 德州扑克 AI 架构概览（当前实现）
 
-> 更新日期：2026-11-09
+> 更新日期：2026-11-10
 > 用途：说明 AI 模块边界、策略档位、决策顺序与联机/单机接线，作为 AI 开发入口。
 
 ## 1. 入口与数据流
@@ -66,10 +66,8 @@
   - 策略输出：合法动作概率分布 + 策略规则开关
 
 ### 5.2 联机（server + IntegratedPokerGame）
-- 协议扩展：
-  - `create_room` / `configure_room` 支持 `botProfile`
-  - `room_state` / `game_state` 回传 `botProfile`
-- 房主可在联机房间切换 Bot 档位（简单/Jax），`start_game` 时按房间配置初始化 AI。
+- `create_room` / `configure_room` 的 `botProfile` 支持简单、Jax、Talibus。省略档位时，新房间默认简单，已有房间保留其配置。
+- `room_joined` / `room_state` 回传配置档位，`game_state` 回传本手启用的档位。新配置在下一手应用。详见 [Talibus 联机策略](#9-talibus-联机策略)。
 
 ## 6. 测试入口（本次新增）
 - `src/app/__tests__/OutsAnalyzer.test.ts`
@@ -85,7 +83,7 @@
 - 出路分析：`src/app/ai/strategy/outsAnalyzer.ts`
 - 档位配置：`src/app/ai/config/aiProfiles.ts`
 - 单机接线：`src/app/adapters/SimpleGameAdapter.ts`
-- 联机接线：`server/index.ts`
+- 联机接线：`server/createPokerServer.ts`；Node 推理：`server/talibusRuntime.ts`
 
 ## 8. Talibus 单机策略
 
@@ -103,4 +101,22 @@
 - 单机生产预览的一次样本中，首次模型动作耗时 761 毫秒，后续 28 次的 P50 为 5.9 毫秒、P95 为 26 毫秒。页面 JS 堆从 3.66 MB 变为 11.77 MB，单独的 Worker 和 WASM 内存未计入该值。Node 24.19.0 的不等筹码测试进程在加载前与五组对局后的 RSS 分别约为 106 MB 和 216 MB，包含整个测试进程。
 - 模型文件 16,854,867 字节，浏览器 WASM 11,210,254 字节，WASM 加载模块 20,856 字节，Worker 约 49 KB，总计约 28.13 MB（构建后原始文件大小）。
 - `node --import tsx tests/talibus/tables.test.ts` 用真实模型验证 2、3、4、5、6 座不等筹码牌桌各一手。各桌分别完成 4、5、6、7、11 次真实模型决策，均未回退，结算后总筹码守恒。三座样例含 7 筹码短盲。替身测试另覆盖缺少模型、超时、无有效动作、非预设尺度、短码 All-in 再加注限制、替换未公开对手底牌、过期结果。
-- 这些结果验证工程接入与规则兼容。真人牌力对比、联机 Talibus 和安卓真机运行成本在后续验收范围。
+- 这些结果验证单机接入与规则兼容。联机验证见下一节，真人牌力对比与安卓真机运行成本仍待验收。
+
+## 9. Talibus 联机策略
+
+运行 `npm run online:test` 或 `npm run online:publish`。房主创建房间后，在「Bot 策略」选择 Talibus。建议首次体验使用 6 座、1000 筹码、5／10 盲注。可邀请一位访客并配置 4 个电脑玩家，也可配置 5 个电脑玩家独自开桌。大厅和开手后的牌桌均显示档位。
+
+- 权威服务器使用第 8 节的模型、公开行动编码、动作映射和 Jax 回退。发送给策略的快照只保留当前电脑玩家的底牌；原有 WebSocket 手牌可见性继续由服务器控制。房间关闭、手牌推进或玩家离桌时，待处理结果取消或作废，离桌后按新局面重新决策。
+- 每个 Node 服务进程使用一个按需启动的 Worker，运行单线程 ONNX Runtime Web 1.22.0 WASM。Worker 只从本地读取模型并核对 SHA-256，先查构建的 `dist/talibus/`，缺失时查源码的 `public/talibus/`。模型推理与权威 WebSocket 循环分离。`createTalibusServerRuntime()` 提供 `infer` 和异步 `close()`，调用方结束后须等待 `close()`。
+- 全部房间共用一个运行中的推理和最多八个等待位置。一次决策的 3000 毫秒预算包括排队和冷启动。超时取消排队任务，或终止正在推理的 Worker 后再处理其他任务。局面不支持、模型加载失败或队列已满、超时及无有效输出时回退到 Jax。
+- 服务端每次实际提交动作后输出一条 `[Talibus]` JSON 日志。`source` 为 `talibus` 或 `jax-fallback`，`reason` 区分 `unsupported-state`、`model-unavailable`（含队列已满）、`timeout`、`invalid-output` 或 `engine-rejected`。日志含房间号、手牌编号、电脑玩家编号、实际动作、加注增量和耗时，不含底牌、张量或模型概率，也不进入客户端消息。
+- 公开状态可编码的 2–6 座可推理。第 8 节用真模型验证了五种不等筹码桌型；联机真模型的连续验证为六座 100 BB 起始桌。其它桌型及非预设下注的兼容性不代表已完成牌力对比。
+
+### 2026-11-10 工程验收
+
+- `node --import tsx tests/talibus.ws.test.ts` 使用两个真实 WebSocket 客户端和四个电脑玩家连续完成三手。27 次实际模型动作，回退 0 次（0%）。所有更新中两端筹码总额守恒，下注期间未公开的对手底牌按接收者过滤。
+- `node --import tsx tests/talibusTurn.ws.test.ts` 使用可控推理回复验证重复开手拒绝、离桌后同一行动者重新决策、关房后复用同一房间号及超时后的迟到结果丢弃、短码 All-in 加注限制、81／20 主边池结算、跨手保留筹码和零筹码留座。缺省简单档、显式简单／Jax 及配置在下一手生效也通过。另用本地 Worker 的十个并发请求核对运行中／排队取消、饱和拒绝和后续恢复。
+- Windows 上 Node 24.19.0 样本的首次模型动作耗时 224.5 毫秒，含 Worker 启动、校验、模型加载与推理。后续 26 次 P50 为 1.8 毫秒、P95 为 2.6 毫秒。Node 整个测试进程 RSS 约从 103 MB 增至 233 MB，含 WebSocket 服务、测试客户端和 Worker。模型 16,854,867 字节，Node WASM 11,210,254 字节，Node 加载模块 48,273 字节，构建后的 Worker 1,512 字节。
+- `npm run build` 与 `npm run server:build` 后启动 `node dist-server/index.js`，真实 WebSocket 六座开手提交实际模型动作，首次 220.4 毫秒；同一进程的本机 HTTP 提供构建后的模型。Chrome 使用联机生产前端，房主配置和访客接收 Talibus，双方开手后均显示该档位。真人联机及安卓真机仍待验收。
+- `npm run check` 通过 34 个测试文件、类型检查、前后端构建和 35 个 Chrome 回归场景。单独对 Node 服务入口执行严格类型检查也通过。

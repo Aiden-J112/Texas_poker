@@ -13,7 +13,7 @@
         "dev:solo": "vite --mode solo",
         "dev:online": "vite --mode online",
         "server:dev": "tsx server/index.ts",
-        "server:build": "tsup server/index.ts --format esm --out-dir dist-server",
+        "server:build": "tsup server/index.ts server/talibus.worker.js --format esm --out-dir dist-server",
         "clean:port3000": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/kill-ports.ps1 3000",
         "clean:ports": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/kill-ports.ps1 3000 5173",
         "online:test": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/online-test.ps1",
