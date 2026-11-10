@@ -5,9 +5,10 @@ import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GameStateManager } from '../src/app/services/GameStateManager';
 import { AIDecisionService, type AIAction, type TalibusFallbackReason } from '../src/app/ai/engine/AIDecisionService';
+import { applyTalibusAction, safeBotAction, tryBotDecision } from '../src/app/ai/engine/botAction';
 import { BotProfileId, normalizeBotProfileId } from '../src/app/ai/config/aiProfiles';
-import pokersolver from 'pokersolver';
 import type { GameStateSnapshot, PlayerState } from '../src/app/types/gameTypes';
+import { allocateShowdownPots, solveShowdownHand } from '../src/app/services/potPayouts';
 import type { LocalGameOptions } from '../src/app/types/localGameOptions';
 import { createTalibusServerRuntime } from './talibusRuntime';
 import {
@@ -188,14 +189,13 @@ export type TalibusDecisionEvent = {
   action: AIAction;
   amount: number;
   durationMs: number;
-} & ({ source: 'talibus' } | { source: 'jax-fallback'; reason: TalibusFallbackReason });
+} & ({ source: 'talibus' } | { source: 'jax-fallback' | 'safe-fallback'; reason: TalibusFallbackReason });
 
 interface PokerServerOptions extends LocalGameOptions {
   heartbeatIntervalMs?: number;
   onTalibusDecision?: (event: TalibusDecisionEvent) => void;
 }
 
-const { Hand } = pokersolver;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -358,37 +358,6 @@ const mapStage = (stage: GameStateSnapshot['state']): string => {
   return mapping[stage] || 'idle';
 };
 
-const toSolverCard = (card: { rank: string; suit: string }) => {
-  const suit = card.suit.charAt(0);
-  const rank = card.rank === '10' ? 'T' : card.rank;
-  return `${rank}${suit}`;
-};
-
-const splitPot = (
-  amount: number,
-  winnerIds: number[],
-  snapshot: GameStateSnapshot,
-  payouts: Map<number, number>
-) => {
-  if (amount <= 0 || winnerIds.length === 0) {
-    return;
-  }
-
-  const seatOrder = snapshot.players.map(player => player.id);
-  const orderedWinnerIds = [...winnerIds].sort((a, b) => seatOrder.indexOf(a) - seatOrder.indexOf(b));
-  const share = Math.floor(amount / orderedWinnerIds.length);
-  let remainder = amount - share * orderedWinnerIds.length;
-
-  for (const winnerId of orderedWinnerIds) {
-    let payout = share;
-    if (remainder > 0) {
-      payout += 1;
-      remainder -= 1;
-    }
-    payouts.set(winnerId, (payouts.get(winnerId) || 0) + payout);
-  }
-};
-
 const resolveShowdownIfNeeded = (room: Room, snapshot: GameStateSnapshot) => {
   if (snapshot.state !== 'showdown' || !room.game) {
     return;
@@ -402,11 +371,10 @@ const resolveShowdownIfNeeded = (room: Room, snapshot: GameStateSnapshot) => {
   const totalPot = potBreakdown.reduce((sum, pot) => sum + pot.amount, 0);
   const activePlayers = snapshot.players.filter(player => player.inGame && player.isActive);
   const allInPlayerIds = activePlayers.filter(player => player.chips === 0).map(player => player.id);
-  const payouts = new Map<number, number>();
-  const potResults: ShowdownPotResult[] = [];
-  let handResults: HandResult[] = [];
-
   if (activePlayers.length <= 1) {
+    const payouts = new Map<number, number>();
+    const potResults: ShowdownPotResult[] = [];
+    let handResults: HandResult[] = [];
     const winnerId = activePlayers[0]?.id ?? null;
     for (const pot of potBreakdown) {
       const recipientId = pot.isUncalled ? pot.eligiblePlayerIds[0] : winnerId;
@@ -433,50 +401,24 @@ const resolveShowdownIfNeeded = (room: Room, snapshot: GameStateSnapshot) => {
     return;
   }
 
-  const solvedHands = new Map<number, any>();
+  const solvedHands = new Map<number, ReturnType<typeof solveShowdownHand>>();
   for (const player of activePlayers) {
     try {
-      const cards = [...player.cards, ...snapshot.communityCards].map(toSolverCard);
-      // @ts-ignore
-      solvedHands.set(player.id, Hand.solve(cards));
+      solvedHands.set(player.id, solveShowdownHand(player, snapshot.communityCards));
     } catch (error) {
       console.error('Failed to solve hand for player:', player.id, error);
     }
   }
 
-  let lastEligibleIds = Array.from(solvedHands.keys());
-  for (const pot of potBreakdown) {
-    if (pot.isUncalled) {
-      const recipientId = pot.eligiblePlayerIds[0];
-      potResults.push({ ...pot, winnerIds: [recipientId] });
-      payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
-      continue;
-    }
-    const contributorsStillIn = pot.eligiblePlayerIds.filter(id => solvedHands.has(id));
-    // Multiple departures can leave a matched layer with no live contributor.
-    if (contributorsStillIn.length > 0) lastEligibleIds = contributorsStillIn;
-    const eligibleIds = lastEligibleIds;
-    if (eligibleIds.length === 0) {
-      potResults.push({ ...pot, winnerIds: [] });
-      continue;
-    }
-
-    const eligibleHands = eligibleIds.map(id => solvedHands.get(id));
-    // @ts-ignore
-    const winners = Hand.winners(eligibleHands);
-    const winnerIds = eligibleIds.filter(id => winners.includes(solvedHands.get(id)));
-
-    potResults.push({ ...pot, eligiblePlayerIds: eligibleIds, winnerIds });
-    splitPot(pot.amount, winnerIds, snapshot, payouts);
-  }
-
+  const seatOrder = snapshot.players.map(player => player.id);
+  const { pots: potResults, payouts } = allocateShowdownPots(potBreakdown, solvedHands, seatOrder);
   const fallbackWinnerIds = Array.from(payouts.entries())
     .filter(([, amount]) => amount > 0)
     .map(([playerId]) => playerId);
   const winnerIdSet = getWinnerIdSetForHandResults(potResults, fallbackWinnerIds);
   for (const id of winnerIdSet) room.publicHandPlayerIds.add(id);
 
-  handResults = activePlayers.map(player => {
+  const handResults = activePlayers.map(player => {
     const solved = solvedHands.get(player.id);
     return {
       playerId: player.id,
@@ -712,7 +654,8 @@ const finalizeHandIfSinglePlayerRemaining = (room: Room): boolean => {
 };
 
 const runBotAction = (room: Room, playerId: number): boolean => {
-  if (!room.game || !room.aiDecisionService) return false;
+  const service = room.aiDecisionService;
+  if (!room.game || !service) return false;
   const player = room.game.getPlayers().find(p => p.id === playerId);
   if (!player || !player.inGame || !player.isActive) {
     return true;
@@ -725,18 +668,10 @@ const runBotAction = (room: Room, playerId: number): boolean => {
   }
 
   const botDecision = options.decideBotAction?.(snapshot, playerId, validActions)
-    ?? room.aiDecisionService.decideAction(snapshot, playerId, validActions);
-  const success = executeAction(room, playerId, botDecision.action, botDecision.amount ?? 0);
-  if (success) {
-    return true;
-  }
+    ?? tryBotDecision(() => service.decideAction(snapshot, playerId, validActions));
+  if (botDecision && executeAction(room, playerId, botDecision.action, botDecision.amount ?? 0)) return true;
 
   return executeAction(room, playerId, safeBotAction(validActions), 0);
-};
-
-const safeBotAction = (validActions: string[]): AIAction => {
-  if (validActions.includes('check')) return 'check';
-  return validActions.includes('call') ? 'call' : 'fold';
 };
 
 const executeAction = (
@@ -813,6 +748,21 @@ const advanceAfterBotAction = (room: Room, game: GameStateManager) => {
   return true;
 };
 
+const scheduleJaxTurn = (room: Room, game: GameStateManager, playerId: number) => {
+  if (room.pendingBotTurn) return;
+  const turn = new AbortController();
+  room.pendingBotTurn = turn;
+  const { handNumber } = room;
+  // Return to the event loop so another room or a departing client can be serviced.
+  setImmediate(() => {
+    if (room.pendingBotTurn !== turn) return;
+    room.pendingBotTurn = null;
+    if (rooms.get(room.code) !== room || room.game !== game || room.handNumber !== handNumber ||
+        game.getCurrentPlayer()?.id !== playerId || game.isBettingRoundComplete()) return;
+    if (runBotAction(room, playerId) && advanceAfterBotAction(room, game)) autoPlayFromCurrentTurn(room);
+  });
+};
+
 const runTalibusTurn = async (room: Room, game: GameStateManager, playerId: number, validActions: string[]) => {
   const service = room.aiDecisionService;
   if (!service || room.pendingBotTurn) return;
@@ -838,37 +788,20 @@ const runTalibusTurn = async (room: Room, game: GameStateManager, playerId: numb
       game.getCurrentPlayer()?.id !== playerId || game.isBettingRoundComplete()) return;
   room.pendingBotTurn = null;
 
-  let applied: TalibusDecisionEvent;
-  const context = { roomCode: room.code, handNumber, playerId };
-  if (decision && executeAction(room, playerId, decision.action, decision.amount)) {
-    const { action, amount, durationMs } = decision;
-    applied = decision.source === 'talibus'
-      ? { ...context, action, amount, durationMs, source: 'talibus' }
-      : { ...context, action, amount, durationMs, source: 'jax-fallback', reason: decision.reason };
-  } else {
-    let fallback: { action: AIAction; amount: number } | undefined;
-    if (decision?.source === 'talibus') {
-      let jax;
-      try {
-        jax = service.decideAction(snapshot, playerId, validActions);
-      } catch {
-        // Preserve play if the fallback strategy itself cannot decide.
-      }
-      if (jax && executeAction(room, playerId, jax.action, jax.amount)) fallback = jax;
-    }
-    if (!fallback) {
-      fallback = { action: safeBotAction(validActions), amount: 0 };
-      if (!executeAction(room, playerId, fallback.action, fallback.amount)) return;
-    }
-    applied = {
-      ...context, action: fallback.action, amount: fallback.amount,
-      durationMs: performance.now() - startedAt, source: 'jax-fallback',
-      reason: decision ? 'engine-rejected' : 'model-unavailable'
-    };
-  }
+  const applied = applyTalibusAction(
+    decision, validActions,
+    (action, amount) => executeAction(room, playerId, action, amount),
+    () => service.decideAction(snapshot, playerId, validActions),
+    startedAt
+  );
+  if (!applied) return;
+  const { action, amount, durationMs } = applied;
+  const context = { roomCode: room.code, handNumber, playerId, action, amount, durationMs };
 
   try {
-    reportTalibusDecision(applied);
+    reportTalibusDecision(applied.source === 'talibus'
+      ? { ...context, source: applied.source }
+      : { ...context, source: applied.source, reason: applied.reason });
   } catch {
     console.warn('[Talibus] Could not report an applied decision');
   }
@@ -919,6 +852,11 @@ const autoPlayFromCurrentTurn = (room: Room) => {
         });
         return;
       }
+    }
+
+    if (room.activeBotProfile === 'jax' && !options.decideBotAction) {
+      scheduleJaxTurn(room, room.game, currentPlayer.id);
+      return;
     }
 
     if (!runBotAction(room, currentPlayer.id)) {

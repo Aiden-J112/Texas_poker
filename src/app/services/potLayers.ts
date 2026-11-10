@@ -38,3 +38,15 @@ export function buildPotLayers(contributions: readonly PotContribution[]): PotLa
   }
   return pots;
 }
+
+export function inheritMatchedPotEligibility(layers: readonly PotLayer[], livePlayerIds: Iterable<number>): PotLayer[] {
+  const live = new Set(livePlayerIds);
+  let lastEligible = [...live];
+  return layers.map(layer => {
+    // Uncalled chips always go back to their contributor, including after a departure.
+    if (layer.isUncalled) return layer;
+    const eligible = layer.eligiblePlayerIds.filter(id => live.has(id));
+    if (eligible.length > 0) lastEligible = eligible;
+    return { ...layer, eligiblePlayerIds: lastEligible };
+  });
+}

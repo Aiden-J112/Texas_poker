@@ -1,4 +1,5 @@
-import { AIDecisionService, AIAction, AIActionDecision, type TalibusDecision } from '../ai/engine/AIDecisionService';
+import { AIDecisionService, type AIActionDecision, type TalibusDecision } from '../ai/engine/AIDecisionService';
+import { applyTalibusAction, safeBotAction, tryBotDecision } from '../ai/engine/botAction';
 import { AIConfig } from '../ai/config/aiConfig';
 import { type BotProfileId, normalizeBotProfileId } from '../ai/config/aiProfiles';
 import { GameStateManager } from '../services/GameStateManager';
@@ -83,7 +84,7 @@ export class SimpleGameAdapter {
   private readonly humanPlayerId = 0;
   private readonly maxAutoActionsPerTurn = 24;
   private pendingStageTransition: ReturnType<typeof setTimeout> | null = null;
-  private pendingTalibusTurn: AbortController | null = null;
+  private pendingBotTurn: AbortController | null = null;
   private talibusStats: TalibusStats = { model: 0, fallback: 0, last: null };
   private onUpdate: ((data: AdapterState) => void) | null = null;
   private showdownSummary: ShowdownSummary | null = null;
@@ -110,7 +111,7 @@ export class SimpleGameAdapter {
   dispose(): void {
     this.onUpdate = null;
     this.clearPendingStageTransition();
-    this.cancelTalibusTurn();
+    this.cancelBotTurn();
   }
 
   startGame() {
@@ -310,6 +311,11 @@ export class SimpleGameAdapter {
         return;
       }
 
+      if (this.currentSetup.botProfileId === 'jax' && !this.options.decideBotAction) {
+        this.scheduleJaxAction(currentPlayer.id);
+        return;
+      }
+
       if (!this.runBotAction(currentPlayer.id)) {
         return;
       }
@@ -373,68 +379,69 @@ export class SimpleGameAdapter {
       return true;
     }
 
-    const botDecision = this.options.decideBotAction?.(snapshot, playerId, validActions)
-      ?? this.botDecisionService.decideAction(snapshot, playerId, validActions);
-    return this.commitBotAction(playerId, validActions, botDecision);
+    const decision = this.options.decideBotAction?.(snapshot, playerId, validActions)
+      ?? tryBotDecision(() => this.botDecisionService.decideAction(snapshot, playerId, validActions));
+    if (decision && this.executeAction(playerId, decision.action, decision.amount ?? 0)) return true;
+    return this.executeAction(playerId, safeBotAction(validActions), 0);
+  }
+
+  private scheduleJaxAction(playerId: number): void {
+    if (this.pendingBotTurn) return;
+    const turn = new AbortController();
+    this.pendingBotTurn = turn;
+    // Give rendering and input their own task between expensive estimates.
+    setTimeout(() => {
+      if (this.pendingBotTurn !== turn) return;
+      try {
+        if (this.gameStateManager.getCurrentPlayer()?.id !== playerId || this.gameStateManager.isBettingRoundComplete()) return;
+        if (!this.runBotAction(playerId)) return;
+        this.notifyUpdate();
+      } finally {
+        if (this.pendingBotTurn === turn) this.pendingBotTurn = null;
+      }
+      if (!turn.signal.aborted) this.progressAfterSuccessfulAction();
+    }, 0);
   }
 
   private async runTalibusAction(playerId: number): Promise<void> {
-    if (this.pendingTalibusTurn) return;
+    if (this.pendingBotTurn) return;
     const snapshot = this.gameStateManager.getSnapshot();
     const validActions = this.gameStateManager.getValidActions(playerId);
     if (!validActions.length) return;
 
     const turn = new AbortController();
-    this.pendingTalibusTurn = turn;
+    this.pendingBotTurn = turn;
     try {
-      let decision = await this.botDecisionService.decideBotAction(snapshot, playerId, validActions, {
+      const startedAt = performance.now();
+      const proposed = await this.botDecisionService.decideBotAction(snapshot, playerId, validActions, {
         ...this.options.talibus,
         signal: turn.signal
-      });
-      if (this.pendingTalibusTurn !== turn || this.gameStateManager.getCurrentPlayer()?.id !== playerId) return;
+      }).catch(() => null);
+      if (this.pendingBotTurn !== turn || this.gameStateManager.getCurrentPlayer()?.id !== playerId) return;
 
-      if (!this.executeAction(playerId, decision.action, decision.amount)) {
-        const jax = this.botDecisionService.decideAction(snapshot, playerId, validActions);
-        decision = {
-          action: jax.action,
-          amount: jax.amount,
-          source: 'jax-fallback',
-          reason: 'engine-rejected',
-          durationMs: decision.durationMs
-        };
-        if (!this.commitBotAction(playerId, validActions, decision)) return;
-      }
-      this.talibusStats[decision.source === 'talibus' ? 'model' : 'fallback']++;
-      this.talibusStats.last = decision;
+      const applied = applyTalibusAction(
+        proposed, validActions,
+        (action, amount) => this.executeAction(playerId, action, amount),
+        () => this.botDecisionService.decideAction(snapshot, playerId, validActions),
+        startedAt
+      );
+      if (!applied) return;
+      this.talibusStats[applied.source === 'talibus' ? 'model' : 'fallback']++;
+      this.talibusStats.last = applied;
       this.notifyUpdate();
-      if (this.pendingTalibusTurn !== turn) return;
-      this.pendingTalibusTurn = null;
+      if (this.pendingBotTurn !== turn) return;
+      this.pendingBotTurn = null;
       this.progressAfterSuccessfulAction();
     } catch (error) {
       if (!turn.signal.aborted) console.error('Talibus turn failed:', error);
     } finally {
-      if (this.pendingTalibusTurn === turn) this.pendingTalibusTurn = null;
+      if (this.pendingBotTurn === turn) this.pendingBotTurn = null;
     }
   }
 
-  private cancelTalibusTurn(): void {
-    this.pendingTalibusTurn?.abort();
-    this.pendingTalibusTurn = null;
-  }
-
-  private commitBotAction(playerId: number, validActions: string[], botDecision: { action: AIAction; amount?: number }): boolean {
-    const success = this.executeAction(playerId, botDecision.action, botDecision.amount ?? 0);
-    if (success) {
-      return true;
-    }
-
-    const fallback: AIAction = validActions.includes('check')
-      ? 'check'
-      : validActions.includes('call')
-        ? 'call'
-        : 'fold';
-
-    return this.executeAction(playerId, fallback, 0);
+  private cancelBotTurn(): void {
+    this.pendingBotTurn?.abort();
+    this.pendingBotTurn = null;
   }
 
   private executeAction(
@@ -521,7 +528,7 @@ export class SimpleGameAdapter {
     this.suggestionDecisionService.resetLearning();
 
     this.clearPendingStageTransition();
-    this.cancelTalibusTurn();
+    this.cancelBotTurn();
     this.talibusStats = { model: 0, fallback: 0, last: null };
     this.gameStateManager.reset();
     this.showdownSummary = null;

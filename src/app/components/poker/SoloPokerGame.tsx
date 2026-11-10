@@ -20,7 +20,8 @@ const TALIBUS_FALLBACK_LABELS: Record<TalibusFallbackReason, string> = {
   'model-unavailable': '模型不可用',
   timeout: '推理超时',
   'invalid-output': '模型输出无效',
-  'engine-rejected': '引擎拒绝动作'
+  'engine-rejected': '引擎拒绝动作',
+  'decision-error': '策略计算失败'
 };
 
 type GameStage = 'idle' | 'pre-flop' | 'flop' | 'turn' | 'river' | 'showdown';
@@ -432,7 +433,7 @@ export const SoloPokerGame: React.FC = () => {
     : [];
   const profileLabel = suggestionInsights?.profileId === 'jax' ? 'Jax' : '简单';
   const lastTalibusDecision = gameState.talibusStats?.last;
-  const fallbackReason = lastTalibusDecision?.source === 'jax-fallback' ? lastTalibusDecision.reason : undefined;
+  const fallbackReason = lastTalibusDecision && lastTalibusDecision.source !== 'talibus' ? lastTalibusDecision.reason : undefined;
 
   return (
     <div className="poker-game" data-stage={gameState.stage}>
@@ -687,10 +688,12 @@ export const SoloPokerGame: React.FC = () => {
               data-testid="talibus-stats"
               data-model-count={gameState.talibusStats.model}
               data-fallback-count={gameState.talibusStats.fallback}
+              data-decision-source={lastTalibusDecision?.source}
               data-decision-ms={lastTalibusDecision?.durationMs}
               data-fallback-reason={fallbackReason}
             >
-              Talibus 模型 {gameState.talibusStats.model} 次 · Jax 回退 {gameState.talibusStats.fallback} 次
+              Talibus 模型 {gameState.talibusStats.model} 次 · 回退 {gameState.talibusStats.fallback} 次
+              {lastTalibusDecision?.source === 'safe-fallback' && ' · 最近为安全动作'}
               {fallbackReason && `（${TALIBUS_FALLBACK_LABELS[fallbackReason]}）`}
             </span>
           )}

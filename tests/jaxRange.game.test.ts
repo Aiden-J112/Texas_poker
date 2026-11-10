@@ -28,6 +28,32 @@ function seeded(seed: number) {
 }
 
 const originalRandom = Math.random;
+{
+  const decisions: JaxRangeEquityInsights[] = [];
+  let firstYield: Promise<number> | undefined;
+  const scheduled = new SimpleGameAdapter({
+    onJaxRangeDecision: event => {
+      decisions.push(event);
+      firstYield ??= new Promise(resolve => setTimeout(() => resolve(decisions.length), 0));
+    }
+  });
+  try {
+    Math.random = seeded(20261110);
+    scheduled.configurePlayers({ seatCount: 6, botCount: 5, botProfileId: 'jax' });
+    assert.equal(scheduled.startGame(), true);
+    assert.equal(decisions.length, 0);
+    scheduled.resetGame();
+    assert.equal(scheduled.startGame(), true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(await firstYield, 1, 'only one enhanced decision runs before the next task');
+    scheduled.dispose();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(decisions.length, 1, 'disposal invalidates the queued continuation');
+  } finally {
+    scheduled.dispose();
+    Math.random = originalRandom;
+  }
+}
 const soloEvents: JaxRangeEquityInsights[] = [];
 const adapter = new SimpleGameAdapter({
   stageTransitionDelayMs: 2,
@@ -64,9 +90,13 @@ try {
 }
 
 const onlineEvents: JaxRangeEquityInsights[] = [];
+let firstOnlineYield: Promise<number> | undefined;
 const poker = await startWsGame({
   stageTransitionDelayMs: 5,
-  onJaxRangeDecision: event => onlineEvents.push(event)
+  onJaxRangeDecision: event => {
+    onlineEvents.push(event);
+    firstOnlineYield ??= new Promise(resolve => setImmediate(() => resolve(onlineEvents.length)));
+  }
 });
 try {
   const host = await GameClient.connect(poker.url);
@@ -120,6 +150,7 @@ try {
       sentTurn = turn;
     }
   }
+  assert.equal(await firstOnlineYield, 1, 'only one enhanced decision runs before the next server task');
   report('websocket', onlineEvents);
 } finally {
   Math.random = originalRandom;

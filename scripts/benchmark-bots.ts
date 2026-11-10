@@ -5,6 +5,7 @@ import { cpus, release } from 'node:os';
 import { basename } from 'node:path';
 import { createTalibusServerRuntime } from '../server/talibusRuntime';
 import { AIDecisionService, type AIAction } from '../src/app/ai/engine/AIDecisionService';
+import { TALIBUS_MODEL_PATH } from '../src/app/ai/talibus/modelContract.js';
 import type { TalibusInference } from '../src/app/ai/talibus/policy';
 import { GameStateManager } from '../src/app/services/GameStateManager';
 import type { Card, GameStateSnapshot } from '../src/app/types/gameTypes';
@@ -130,7 +131,7 @@ async function playHand(table: Table, scope: string, infer: TalibusInference) {
     const proposed: Move = talibus ?? jax();
     let applied: Move = proposed;
     let model = talibus?.source === 'talibus';
-    let fallback = talibus?.source === 'jax-fallback' ? talibus.reason : undefined;
+    let fallback = talibus && talibus.source !== 'talibus' ? talibus.reason : undefined;
 
     const tryApply = (move: Move) => {
       const toCall = Math.max(0, full.currentBet - player.chipsInPot);
@@ -248,13 +249,14 @@ function addTotals(total: Record<Policy, Totals>, hand: Record<Policy, Totals>) 
 }
 
 async function describeAssets() {
-  const model = new URL('../public/talibus/strategy_shared_best_ring.onnx', import.meta.url);
+  const model = new URL(`../public/${TALIBUS_MODEL_PATH}`, import.meta.url);
   const onnxModule = new URL(import.meta.resolve('onnxruntime-web/wasm'));
   const wasmLoader = new URL('./ort-wasm-simd-threaded.mjs', onnxModule);
   const wasm = new URL('./ort-wasm-simd-threaded.wasm', onnxModule);
   const worker = new URL('../server/talibus.worker.js', import.meta.url);
+  const modelContract = new URL('../src/app/ai/talibus/modelContract.js', import.meta.url);
   const { version } = JSON.parse(await readFile(new URL('../package.json', onnxModule), 'utf8')) as { version: string };
-  const assets = await Promise.all([model, onnxModule, wasmLoader, wasm, worker].map(async url => ({
+  const assets = await Promise.all([model, onnxModule, wasmLoader, wasm, worker, modelContract].map(async url => ({
     file: basename(url.pathname),
     bytes: (await stat(url)).size,
     sha256: createHash('sha256').update(await readFile(url)).digest('hex')

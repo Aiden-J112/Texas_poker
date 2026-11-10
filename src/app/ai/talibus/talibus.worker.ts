@@ -1,11 +1,12 @@
 import { env, InferenceSession, Tensor } from 'onnxruntime-web/wasm';
 import wasmUrl from '../../../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm?url';
 import glueUrl from '../../../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs?url';
-import { TALIBUS_ACTION_COUNT, TALIBUS_INPUT_SIZE } from './policy';
+import { createTalibusModelRunner, TALIBUS_MODEL_PATH, TALIBUS_MODEL_SHA256 } from './modelContract.js';
 import type { TalibusWorkerRequest, TalibusWorkerResponse } from './browserRuntime';
 
-const modelUrl = new URL(import.meta.env.BASE_URL + 'talibus/strategy_shared_best_ring.onnx', self.location.origin);
-const integrity = 'sha256-s0c/CMDdqWEbq6oU9kay7Fuw0osiX8EPWZpFtHKEKvI=';
+const modelUrl = new URL(import.meta.env.BASE_URL + TALIBUS_MODEL_PATH, self.location.origin);
+const hashBytes = TALIBUS_MODEL_SHA256.match(/../g)!.map(byte => parseInt(byte, 16));
+const integrity = `sha256-${btoa(String.fromCharCode(...hashBytes))}`;
 
 env.wasm.numThreads = 1;
 env.wasm.wasmPaths = {
@@ -19,19 +20,11 @@ async function loadModel() {
   return InferenceSession.create(await response.arrayBuffer(), { executionProviders: ['wasm'] });
 }
 
-let session: Promise<InferenceSession> | undefined;
+const runModel = createTalibusModelRunner(loadModel, Tensor);
 
 self.onmessage = async ({ data }: MessageEvent<TalibusWorkerRequest>) => {
   try {
-    session ??= loadModel();
-    const engine = await session;
-    const result = await engine.run({
-      input: new Tensor('float32', data.features, [1, TALIBUS_INPUT_SIZE]),
-      action_mask: new Tensor('float32', data.actionMask, [1, TALIBUS_ACTION_COUNT])
-    });
-    const output = result.output?.data;
-    if (!(output instanceof Float32Array)) throw new Error('Invalid Talibus output tensor');
-    const response: TalibusWorkerResponse = { output };
+    const response: TalibusWorkerResponse = { output: await runModel(data) };
     self.postMessage(response);
   } catch (error) {
     const response: TalibusWorkerResponse = { error: error instanceof Error ? error.message : String(error) };

@@ -7,6 +7,7 @@ import { estimateJaxEquity, type JaxRangeEquityInsights } from '../evaluation/ja
 import { OpponentModel } from '../learning/opponentModel';
 import { AIStyleProfile } from '../strategy/styleProfile';
 import { encodeTalibusDecision, getTalibusDistribution, type TalibusInference } from '../talibus/policy';
+import { safeBotAction, tryBotDecision } from './botAction';
 
 export type AIAction = 'fold' | 'check' | 'call' | 'raise';
 
@@ -44,7 +45,7 @@ export interface AIActionDecision {
   insights: AIActionInsights;
 }
 
-export type TalibusFallbackReason = 'unsupported-state' | 'model-unavailable' | 'timeout' | 'invalid-output' | 'engine-rejected';
+export type TalibusFallbackReason = 'unsupported-state' | 'model-unavailable' | 'timeout' | 'invalid-output' | 'engine-rejected' | 'decision-error';
 
 export interface TalibusDecisionOptions {
   infer?: TalibusInference;
@@ -59,7 +60,7 @@ export type TalibusDecision = {
   durationMs: number;
 } & (
   | { source: 'talibus'; distribution: Array<{ action: AIAction; amount: number; probability: number }> }
-  | { source: 'jax-fallback'; reason: TalibusFallbackReason }
+  | { source: 'jax-fallback' | 'safe-fallback'; reason: TalibusFallbackReason }
 );
 
 export class AIDecisionService {
@@ -114,8 +115,10 @@ export class AIDecisionService {
     const startedAt = performance.now();
     const elapsed = () => performance.now() - startedAt;
     const fallback = (reason: TalibusFallbackReason): TalibusDecision => {
-      const { action, amount } = this.decideAction(snapshot, playerId, validActions);
-      return { action, amount, source: 'jax-fallback', reason, durationMs: elapsed() };
+      const jax = tryBotDecision(() => this.decideAction(snapshot, playerId, validActions));
+      return jax
+        ? { action: jax.action, amount: jax.amount, source: 'jax-fallback', reason, durationMs: elapsed() }
+        : { action: safeBotAction(validActions), amount: 0, source: 'safe-fallback', reason, durationMs: elapsed() };
     };
     const encoded = encodeTalibusDecision(snapshot, playerId, validActions);
     if (!encoded) return fallback('unsupported-state');

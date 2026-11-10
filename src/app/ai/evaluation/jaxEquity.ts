@@ -1,6 +1,6 @@
 import pokersolver from 'pokersolver';
 import type { GameStateSnapshot, PlayerState } from '../../types/gameTypes';
-import { buildPotLayers } from '../../services/potLayers';
+import { buildPotLayers, inheritMatchedPotEligibility } from '../../services/potLayers';
 import type { EquityResult } from './equityCalculator';
 import { collectRangeEvidence, combination, deck, rangeWeight, scoreBoardCombinations, type HoleCombination, type RangeEvidence } from './opponentRange';
 
@@ -95,7 +95,7 @@ function contributionLayers(snapshot: GameStateSnapshot, hero: PlayerState, call
     || Math.abs([...seats.values()].reduce((sum, chips) => sum + chips, 0) - snapshot.pot) > 0.001) {
     return undefined;
   }
-  return buildPotLayers(snapshot.players.map(player => {
+  const layers = buildPotLayers(snapshot.players.map(player => {
     const committed = (seats.get(player.id) ?? 0) + (player.id === hero.id ? callAmount : 0);
     return {
       playerId: player.id,
@@ -104,7 +104,9 @@ function contributionLayers(snapshot: GameStateSnapshot, hero: PlayerState, call
       // Funded opponents can still match a layer, up to their remaining stack.
       ...(player.id !== hero.id && player.inGame && player.isActive ? { eligibleThrough: committed + player.chips } : {})
     };
-  })).filter(layer => layer.eligiblePlayerIds.includes(hero.id));
+  }));
+  const liveIds = snapshot.players.filter(player => player.inGame && player.isActive).map(player => player.id);
+  return inheritMatchedPotEligibility(layers, liveIds).filter(layer => layer.eligiblePlayerIds.includes(hero.id));
 }
 
 export function estimateJaxEquity(

@@ -1,4 +1,7 @@
 import type { Card, GameStateSnapshot, PublicHandAction } from '../../types/gameTypes';
+import { TALIBUS_ACTION_COUNT, TALIBUS_INPUT_SIZE } from './modelContract.js';
+
+export { TALIBUS_ACTION_COUNT, TALIBUS_INPUT_SIZE } from './modelContract.js';
 
 type ModelAction = { action: 'fold' | 'check' | 'call' | 'raise'; amount: number };
 type BettingStage = 'betting' | 'flop' | 'turn' | 'river';
@@ -9,9 +12,6 @@ export interface TalibusModelInput {
 }
 
 export type TalibusInference = (input: TalibusModelInput, signal: AbortSignal) => Promise<Float32Array>;
-
-export const TALIBUS_INPUT_SIZE = 510;
-export const TALIBUS_ACTION_COUNT = 13;
 
 const STREETS = ['betting', 'flop', 'turn', 'river'] as const;
 const BET_GRID = {

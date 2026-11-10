@@ -148,6 +148,24 @@ assert.ok(Math.abs(pending.insights.context.equity - 13 / 30) < 1e-12,
   '40-chip live opponent with no commitment can tie the first 80 chips, but not the rest');
 console.log('PASS unacted short stack remains a contender up to its affordable layer');
 
+const departedLayer: GameStateSnapshot = {
+  ...shortCall, pot: 260, currentBet: 50,
+  players: [
+    { ...potPlayer(0, 40, 10), cards: heroCards }, potPlayer(1, 0, 50),
+    potPlayer(2, 900, 100, false), potPlayer(3, 900, 100, false)
+  ],
+  publicHand: {
+    startingStack: 1000,
+    seats: [10, 50, 100, 100].map((totalContribution, playerId) => ({ playerId, totalContribution })),
+    actions: []
+  }
+};
+const withDepartures = estimate(departedLayer, ['fold', 'call']);
+assert.equal(withDepartures.insights.context.rangeEquity?.eligiblePot, 300);
+assert.equal(withDepartures.insights.context.potOdds, 40 / 300);
+assert.equal(withDepartures.insights.context.equity, 0.5);
+console.log('PASS an empty matched layer after two departures inherits the live contenders below it');
+
 const simultaneousRanges = {
   ...shortCall,
   publicHand: {

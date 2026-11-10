@@ -103,8 +103,8 @@ try {
   await page.screenshot({ path: `${output}/talibus-6max-${suffix}.png` });
 
   const missingModel = await browser.newPage({ viewport: { width: 375, height: 667 } });
-  await missingModel.route('**/talibus/strategy_shared_best_ring.onnx', route =>
-    route.fulfill({ status: 404, body: 'model unavailable' }));
+  const modelRoute = '**/talibus/strategy_shared_best_ring.onnx';
+  await missingModel.route(modelRoute, route => route.fulfill({ status: 404, body: 'model unavailable' }));
   await missingModel.goto(base);
   await missingModel.getByLabel('Seats', { exact: true }).selectOption('2');
   await missingModel.getByLabel('Bot 策略', { exact: true }).selectOption('talibus');
@@ -116,6 +116,18 @@ try {
   assert.equal(await fallbackStatus.getAttribute('data-fallback-reason'), 'model-unavailable');
   assert(Number(await fallbackStatus.getAttribute('data-fallback-count')) > 0);
   console.log('PASS: model HTTP 404 falls back to Jax through the solo UI');
+  await missingModel.unroute(modelRoute);
+  const recovered = missingModel.getByTestId('talibus-stats').filter({ hasText: /Talibus 模型 [1-9]/ });
+  const nextAction = missingModel.getByRole('button', {
+    name: /^(Check|Call \d+( \(All-in\))?|下一手)$/,
+    disabled: false
+  });
+  for (let step = 0; step < 12 && !(await recovered.isVisible()); step++) {
+    await recovered.or(nextAction).first().waitFor({ timeout: 10000 });
+    if (!(await recovered.isVisible())) await nextAction.click();
+  }
+  assert(Number(await recovered.getAttribute('data-model-count')) > 0);
+  console.log('PASS: the same solo table resumes model inference when the local file becomes available');
 } finally {
   await browser?.close();
   if ('close' in frontend) await frontend.close();

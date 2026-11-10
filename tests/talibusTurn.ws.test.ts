@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { TalibusDecisionEvent } from '../server/createPokerServer';
+import { AIDecisionService } from '../src/app/ai/engine/AIDecisionService';
 import type { TalibusInference, TalibusModelInput } from '../src/app/ai/talibus/policy';
 import { GameClient, startWsGame } from './helpers/wsGame';
 
@@ -53,6 +54,35 @@ const actor = async (client: GameClient, after = 0) => (await client.waitFor(mes
 
 const action = (client: GameClient, type: string, amount?: number) =>
   client.send({ type: 'player_action', action: type, amount });
+
+{
+  const originalDecide = AIDecisionService.prototype.decideAction;
+  AIDecisionService.prototype.decideAction = function (...args) {
+    return { ...originalDecide.apply(this, args), action: 'raise', amount: 1 };
+  };
+  const events: TalibusDecisionEvent[] = [];
+  try {
+    await withTable({
+      talibus: { infer: async () => { throw new Error('model failed to load'); } },
+      onTalibusDecision: event => events.push(event)
+    }, 3, async ({ host, guest }) => {
+      host.send({ type: 'start_game' });
+      await actor(host);
+      action(host, 'call');
+      await actor(guest);
+      const cursor = host.messages.length;
+      action(guest, 'call');
+      const advanced = await host.waitFor(message => message.type === 'game_state' &&
+        message.state.stage === 'flop', cursor);
+      assert.equal(advanced.state.pot, 30);
+      assert.deepEqual(events.map(({ source, action, amount, ...event }) => ({
+        source, action, amount, reason: 'reason' in event ? event.reason : undefined
+      })), [{ source: 'safe-fallback', action: 'check', amount: 0, reason: 'model-unavailable' }]);
+    });
+  } finally {
+    AIDecisionService.prototype.decideAction = originalDecide;
+  }
+}
 
 {
   const model = deferredInference();
