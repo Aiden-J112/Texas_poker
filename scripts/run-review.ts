@@ -39,11 +39,15 @@ try {
             name: 'local-review-startup', enforce: 'pre',
             transform(code, id) {
               if (!id.replaceAll('\\', '/').endsWith('/SoloPokerGame.tsx')) return;
-              return code.replace('new SimpleGameAdapter()', `new SimpleGameAdapter({
+              const constructor = 'new SimpleGameAdapter({';
+              if (code.split(constructor).length !== 2) {
+                throw new Error('Expected one solo adapter options object for the browser fixture');
+              }
+              return code.replace(constructor, `${constructor}
                 initialChips: ${JSON.stringify(options.initialChips)},
                 stageTransitionDelayMs: ${options.stageTransitionDelayMs},
-                decideBotAction: ${options.decideBotAction!.toString()}
-              })`);
+                decideBotAction: ${options.decideBotAction!.toString()},
+              `);
             }
           }]
         });

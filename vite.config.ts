@@ -17,6 +17,9 @@ export default defineConfig({
     },
   },
 
+  // Discovering a lazily loaded worker dependency must not reload a live hand.
+  optimizeDeps: { exclude: ['onnxruntime-web/wasm'] },
+
   // File types to support raw imports. Never add .css, .tsx, or .ts files to this.
   assetsInclude: ['**/*.svg', '**/*.csv'],
 })

@@ -4,11 +4,13 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GameStateManager } from '../src/app/services/GameStateManager';
-import { AIDecisionService, AIAction } from '../src/app/ai/engine/AIDecisionService';
-import { AIProfileId, normalizeProfileId } from '../src/app/ai/config/aiProfiles';
-import pokersolver from 'pokersolver';
+import { AIDecisionService, type AIAction, type TalibusFallbackReason } from '../src/app/ai/engine/AIDecisionService';
+import { applyTalibusAction, safeBotAction, tryBotDecision } from '../src/app/ai/engine/botAction';
+import { BotProfileId, normalizeBotProfileId } from '../src/app/ai/config/aiProfiles';
 import type { GameStateSnapshot, PlayerState } from '../src/app/types/gameTypes';
+import { allocateShowdownPots, solveShowdownHand } from '../src/app/services/potPayouts';
 import type { LocalGameOptions } from '../src/app/types/localGameOptions';
+import { createTalibusServerRuntime } from './talibusRuntime';
 import {
   getPrimaryShowdownWinnerId,
   getWinnerIdSetForHandResults
@@ -23,7 +25,7 @@ interface ClientMessage extends ClientMessageBase {
   name?: string;
   seatCount?: number;
   botCount?: number;
-  botProfile?: AIProfileId;
+  botProfile?: BotProfileId;
   action?: 'fold' | 'check' | 'call' | 'raise';
   amount?: number;
   handNumber?: number;
@@ -44,7 +46,7 @@ interface RoomStatePayload {
   hostId: number;
   seatCount: number;
   botCount: number;
-  botProfile: AIProfileId;
+  botProfile: BotProfileId;
   players: RoomPlayerInfo[];
 }
 
@@ -56,7 +58,7 @@ interface RoomJoinedPayload {
   hostId: number;
   seatCount: number;
   botCount: number;
-  botProfile: AIProfileId;
+  botProfile: BotProfileId;
 }
 
 interface ErrorPayload {
@@ -131,7 +133,7 @@ interface AdapterState {
   showdownSummary: ShowdownSummary | null;
   canHumanAct: boolean;
   humanValidActions: string[];
-  botProfile: AIProfileId;
+  botProfile: BotProfileId;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
 }
@@ -141,7 +143,7 @@ interface GameStatePayload {
   code: string;
   seatCount: number;
   botCount: number;
-  botProfile: AIProfileId;
+  botProfile: BotProfileId;
   serverTime: number;
   state: AdapterState;
 }
@@ -160,11 +162,13 @@ interface Room {
   hostId: number;
   seatCount: number;
   botCount: number;
-  botProfile: AIProfileId;
+  botProfile: BotProfileId;
   connections: Map<number, ConnectionInfo>;
   joinOrder: number[];
   game: GameStateManager | null;
   aiDecisionService: AIDecisionService | null;
+  activeBotProfile: BotProfileId;
+  pendingBotTurn: AbortController | null;
   pendingStageTransition: NodeJS.Timeout | null;
   pendingNextHand: { deadline: number; timer: NodeJS.Timeout } | null;
   handNumber: number;
@@ -178,11 +182,20 @@ interface Room {
   nextBotId: number;
 }
 
+export type TalibusDecisionEvent = {
+  roomCode: string;
+  handNumber: number;
+  playerId: number;
+  action: AIAction;
+  amount: number;
+  durationMs: number;
+} & ({ source: 'talibus' } | { source: 'jax-fallback' | 'safe-fallback'; reason: TalibusFallbackReason });
+
 interface PokerServerOptions extends LocalGameOptions {
   heartbeatIntervalMs?: number;
+  onTalibusDecision?: (event: TalibusDecisionEvent) => void;
 }
 
-const { Hand } = pokersolver;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -193,13 +206,15 @@ const wss = new WebSocketServer({ server, path: '/ws' });
 
 const rooms = new Map<string, Room>();
 const connections = new Map<number, ConnectionInfo>();
+const talibusRuntime = createTalibusServerRuntime();
+const reportTalibusDecision = options.onTalibusDecision ?? (event => console.info('[Talibus]', JSON.stringify(event)));
 let nextConnectionId = 1;
 let nextHandNumber = 1;
 let nextMembershipId = 1;
 
 const DEFAULT_SEAT_COUNT = 3;
 const DEFAULT_BOT_COUNT = 1;
-const DEFAULT_BOT_PROFILE: AIProfileId = 'simple';
+const DEFAULT_BOT_PROFILE: BotProfileId = 'simple';
 const MAX_SEAT_COUNT = 6;
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const NEXT_HAND_DELAY_MS = 10_000;
@@ -343,37 +358,6 @@ const mapStage = (stage: GameStateSnapshot['state']): string => {
   return mapping[stage] || 'idle';
 };
 
-const toSolverCard = (card: { rank: string; suit: string }) => {
-  const suit = card.suit.charAt(0);
-  const rank = card.rank === '10' ? 'T' : card.rank;
-  return `${rank}${suit}`;
-};
-
-const splitPot = (
-  amount: number,
-  winnerIds: number[],
-  snapshot: GameStateSnapshot,
-  payouts: Map<number, number>
-) => {
-  if (amount <= 0 || winnerIds.length === 0) {
-    return;
-  }
-
-  const seatOrder = snapshot.players.map(player => player.id);
-  const orderedWinnerIds = [...winnerIds].sort((a, b) => seatOrder.indexOf(a) - seatOrder.indexOf(b));
-  const share = Math.floor(amount / orderedWinnerIds.length);
-  let remainder = amount - share * orderedWinnerIds.length;
-
-  for (const winnerId of orderedWinnerIds) {
-    let payout = share;
-    if (remainder > 0) {
-      payout += 1;
-      remainder -= 1;
-    }
-    payouts.set(winnerId, (payouts.get(winnerId) || 0) + payout);
-  }
-};
-
 const resolveShowdownIfNeeded = (room: Room, snapshot: GameStateSnapshot) => {
   if (snapshot.state !== 'showdown' || !room.game) {
     return;
@@ -387,11 +371,10 @@ const resolveShowdownIfNeeded = (room: Room, snapshot: GameStateSnapshot) => {
   const totalPot = potBreakdown.reduce((sum, pot) => sum + pot.amount, 0);
   const activePlayers = snapshot.players.filter(player => player.inGame && player.isActive);
   const allInPlayerIds = activePlayers.filter(player => player.chips === 0).map(player => player.id);
-  const payouts = new Map<number, number>();
-  const potResults: ShowdownPotResult[] = [];
-  let handResults: HandResult[] = [];
-
   if (activePlayers.length <= 1) {
+    const payouts = new Map<number, number>();
+    const potResults: ShowdownPotResult[] = [];
+    let handResults: HandResult[] = [];
     const winnerId = activePlayers[0]?.id ?? null;
     for (const pot of potBreakdown) {
       const recipientId = pot.isUncalled ? pot.eligiblePlayerIds[0] : winnerId;
@@ -418,50 +401,24 @@ const resolveShowdownIfNeeded = (room: Room, snapshot: GameStateSnapshot) => {
     return;
   }
 
-  const solvedHands = new Map<number, any>();
+  const solvedHands = new Map<number, ReturnType<typeof solveShowdownHand>>();
   for (const player of activePlayers) {
     try {
-      const cards = [...player.cards, ...snapshot.communityCards].map(toSolverCard);
-      // @ts-ignore
-      solvedHands.set(player.id, Hand.solve(cards));
+      solvedHands.set(player.id, solveShowdownHand(player, snapshot.communityCards));
     } catch (error) {
       console.error('Failed to solve hand for player:', player.id, error);
     }
   }
 
-  let lastEligibleIds = Array.from(solvedHands.keys());
-  for (const pot of potBreakdown) {
-    if (pot.isUncalled) {
-      const recipientId = pot.eligiblePlayerIds[0];
-      potResults.push({ ...pot, winnerIds: [recipientId] });
-      payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
-      continue;
-    }
-    const contributorsStillIn = pot.eligiblePlayerIds.filter(id => solvedHands.has(id));
-    // Multiple departures can leave a matched layer with no live contributor.
-    if (contributorsStillIn.length > 0) lastEligibleIds = contributorsStillIn;
-    const eligibleIds = lastEligibleIds;
-    if (eligibleIds.length === 0) {
-      potResults.push({ ...pot, winnerIds: [] });
-      continue;
-    }
-
-    const eligibleHands = eligibleIds.map(id => solvedHands.get(id));
-    // @ts-ignore
-    const winners = Hand.winners(eligibleHands);
-    const winnerIds = eligibleIds.filter(id => winners.includes(solvedHands.get(id)));
-
-    potResults.push({ ...pot, eligiblePlayerIds: eligibleIds, winnerIds });
-    splitPot(pot.amount, winnerIds, snapshot, payouts);
-  }
-
+  const seatOrder = snapshot.players.map(player => player.id);
+  const { pots: potResults, payouts } = allocateShowdownPots(potBreakdown, solvedHands, seatOrder);
   const fallbackWinnerIds = Array.from(payouts.entries())
     .filter(([, amount]) => amount > 0)
     .map(([playerId]) => playerId);
   const winnerIdSet = getWinnerIdSetForHandResults(potResults, fallbackWinnerIds);
   for (const id of winnerIdSet) room.publicHandPlayerIds.add(id);
 
-  handResults = activePlayers.map(player => {
+  const handResults = activePlayers.map(player => {
     const solved = solvedHands.get(player.id);
     return {
       playerId: player.id,
@@ -589,7 +546,7 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
     showdownSummary,
     canHumanAct,
     humanValidActions,
-    botProfile: room.botProfile,
+    botProfile: room.activeBotProfile,
     showdownWinnerId,
     showdownReason
   };
@@ -618,7 +575,7 @@ const broadcastGameState = (room: Room) => {
       code: room.code,
       seatCount: room.seatCount,
       botCount: room.botCount,
-      botProfile: room.botProfile,
+      botProfile: room.activeBotProfile,
       serverTime,
       state
     };
@@ -674,6 +631,11 @@ const clearPendingStageTransition = (room: Room) => {
   }
 };
 
+const clearPendingBotTurn = (room: Room) => {
+  room.pendingBotTurn?.abort();
+  room.pendingBotTurn = null;
+};
+
 const finalizeHandIfSinglePlayerRemaining = (room: Room): boolean => {
   if (!room.game) return false;
   const state = room.game.getState();
@@ -686,12 +648,14 @@ const finalizeHandIfSinglePlayerRemaining = (room: Room): boolean => {
   }
 
   clearPendingStageTransition(room);
+  clearPendingBotTurn(room);
   room.game.forceShowdown();
   return true;
 };
 
 const runBotAction = (room: Room, playerId: number): boolean => {
-  if (!room.game || !room.aiDecisionService) return false;
+  const service = room.aiDecisionService;
+  if (!room.game || !service) return false;
   const player = room.game.getPlayers().find(p => p.id === playerId);
   if (!player || !player.inGame || !player.isActive) {
     return true;
@@ -704,19 +668,10 @@ const runBotAction = (room: Room, playerId: number): boolean => {
   }
 
   const botDecision = options.decideBotAction?.(snapshot, playerId, validActions)
-    ?? room.aiDecisionService.decideAction(snapshot, playerId, validActions);
-  const success = executeAction(room, playerId, botDecision.action, botDecision.amount ?? 0);
-  if (success) {
-    return true;
-  }
+    ?? tryBotDecision(() => service.decideAction(snapshot, playerId, validActions));
+  if (botDecision && executeAction(room, playerId, botDecision.action, botDecision.amount ?? 0)) return true;
 
-  const fallback: AIAction = validActions.includes('check')
-    ? 'check'
-    : validActions.includes('call')
-      ? 'call'
-      : 'fold';
-
-  return executeAction(room, playerId, fallback, 0);
+  return executeAction(room, playerId, safeBotAction(validActions), 0);
 };
 
 const executeAction = (
@@ -782,6 +737,77 @@ const scheduleNextState = (room: Room) => {
   }, options.stageTransitionDelayMs ?? 600);
 };
 
+const advanceAfterBotAction = (room: Room, game: GameStateManager) => {
+  publishHandProgress(room);
+  if (game.isBettingRoundComplete()) {
+    scheduleNextState(room);
+    return false;
+  }
+  game.nextPlayer();
+  broadcastGameState(room);
+  return true;
+};
+
+const scheduleJaxTurn = (room: Room, game: GameStateManager, playerId: number) => {
+  if (room.pendingBotTurn) return;
+  const turn = new AbortController();
+  room.pendingBotTurn = turn;
+  const { handNumber } = room;
+  // Return to the event loop so another room or a departing client can be serviced.
+  setImmediate(() => {
+    if (room.pendingBotTurn !== turn) return;
+    room.pendingBotTurn = null;
+    if (rooms.get(room.code) !== room || room.game !== game || room.handNumber !== handNumber ||
+        game.getCurrentPlayer()?.id !== playerId || game.isBettingRoundComplete()) return;
+    if (runBotAction(room, playerId) && advanceAfterBotAction(room, game)) autoPlayFromCurrentTurn(room);
+  });
+};
+
+const runTalibusTurn = async (room: Room, game: GameStateManager, playerId: number, validActions: string[]) => {
+  const service = room.aiDecisionService;
+  if (!service || room.pendingBotTurn) return;
+
+  const turn = new AbortController();
+  room.pendingBotTurn = turn;
+  const { handNumber } = room;
+  const state = game.getSnapshot();
+  const snapshot = {
+    ...state,
+    players: state.players.map(player => player.id === playerId ? player : { ...player, cards: [] })
+  };
+  const startedAt = performance.now();
+  const decision = await service.decideBotAction(snapshot, playerId, validActions, {
+    infer: talibusRuntime.infer,
+    ...options.talibus,
+    signal: turn.signal
+  }).catch(() => null);
+
+  // A guest leaving can change the legal situation while the same bot remains the actor.
+  if (room.pendingBotTurn !== turn || rooms.get(room.code) !== room || room.game !== game ||
+      room.handNumber !== handNumber || game.getState() !== snapshot.state ||
+      game.getCurrentPlayer()?.id !== playerId || game.isBettingRoundComplete()) return;
+  room.pendingBotTurn = null;
+
+  const applied = applyTalibusAction(
+    decision, validActions,
+    (action, amount) => executeAction(room, playerId, action, amount),
+    () => service.decideAction(snapshot, playerId, validActions),
+    startedAt
+  );
+  if (!applied) return;
+  const { action, amount, durationMs } = applied;
+  const context = { roomCode: room.code, handNumber, playerId, action, amount, durationMs };
+
+  try {
+    reportTalibusDecision(applied.source === 'talibus'
+      ? { ...context, source: applied.source }
+      : { ...context, source: applied.source, reason: applied.reason });
+  } catch {
+    console.warn('[Talibus] Could not report an applied decision');
+  }
+  if (advanceAfterBotAction(room, game)) autoPlayFromCurrentTurn(room);
+};
+
 const autoPlayFromCurrentTurn = (room: Room) => {
   if (!room.game) return;
   const state = room.game.getState();
@@ -818,19 +844,26 @@ const autoPlayFromCurrentTurn = (room: Room) => {
       return;
     }
 
+    if (room.activeBotProfile === 'talibus' && !options.decideBotAction) {
+      const validActions = room.game.getValidActions(currentPlayer.id);
+      if (validActions.length > 0) {
+        void runTalibusTurn(room, room.game, currentPlayer.id, validActions).catch(() => {
+          console.error('[Talibus] Could not advance the bot turn');
+        });
+        return;
+      }
+    }
+
+    if (room.activeBotProfile === 'jax' && !options.decideBotAction) {
+      scheduleJaxTurn(room, room.game, currentPlayer.id);
+      return;
+    }
+
     if (!runBotAction(room, currentPlayer.id)) {
       return;
     }
 
-    publishHandProgress(room);
-
-    if (room.game.isBettingRoundComplete()) {
-      scheduleNextState(room);
-      return;
-    }
-
-    room.game.nextPlayer();
-    broadcastGameState(room);
+    if (!advanceAfterBotAction(room, room.game)) return;
     autoActionCount += 1;
   }
 };
@@ -863,7 +896,11 @@ const handleStartGame = (room: Room) => {
   }
 
   clearNextHandCountdown(room);
+  clearPendingBotTurn(room);
   room.handNumber = nextHandNumber++;
+  room.activeBotProfile = room.botProfile;
+  const decisionProfile = room.activeBotProfile === 'talibus' ? 'jax' : room.activeBotProfile;
+  const decisionOptions = { onJaxRangeDecision: options.onJaxRangeDecision };
   room.resolvedShowdownHandNumber = -1;
   room.showdownSummary = null;
   room.publicHandPlayerIds.clear();
@@ -878,7 +915,7 @@ const handleStartGame = (room: Room) => {
       }
     }
 
-    room.aiDecisionService = AIDecisionService.fromProfile(room.botProfile, -1);
+    room.aiDecisionService = AIDecisionService.fromProfile(decisionProfile, -1, decisionOptions);
     room.aiDecisionService.resetLearning();
 
     const started = room.game.startGame(room.departedPlayerIds);
@@ -904,7 +941,7 @@ const handleStartGame = (room: Room) => {
     maxPlayers: room.seatCount,
     startingChips: 1000
   });
-  room.aiDecisionService = AIDecisionService.fromProfile(room.botProfile, -1);
+  room.aiDecisionService = AIDecisionService.fromProfile(decisionProfile, -1, decisionOptions);
   room.aiDecisionService.resetLearning();
   room.seatIndexByPlayerId.clear();
   room.botPlayerIds = [];
@@ -998,6 +1035,7 @@ const handlePlayerAction = (room: Room, playerId: number, action: AIAction, amou
 const closeRoom = (room: Room, reason: string) => {
   clearPendingStageTransition(room);
   clearNextHandCountdown(room);
+  clearPendingBotTurn(room);
   const payload: RoomClosedPayload = { type: 'room_closed', message: reason };
   broadcastRoom(room, payload);
   for (const connection of room.connections.values()) {
@@ -1024,6 +1062,8 @@ const leaveRoom = (connection: ConnectionInfo) => {
 
   const game = room.game;
   const player = game?.getPlayers().find(player => player.id === connection.id);
+  const interruptedBot = room.pendingBotTurn !== null;
+  clearPendingBotTurn(room);
   if (game) room.departedPlayerIds.add(connection.id);
   broadcastRoom(room, buildRoomState(room));
   if (!game) return;
@@ -1037,6 +1077,7 @@ const leaveRoom = (connection: ConnectionInfo) => {
     return;
   }
   publishHandProgress(room);
+  if (interruptedBot) autoPlayFromCurrentTurn(room);
 };
 
 wss.on('connection', ws => {
@@ -1090,7 +1131,7 @@ wss.on('connection', ws => {
 
         const seatCount = normalizeSeatCount(payload.seatCount);
         const botCount = normalizeBotCount(seatCount, payload.botCount);
-        const botProfile = normalizeProfileId(payload.botProfile || DEFAULT_BOT_PROFILE);
+        const botProfile = normalizeBotProfileId(payload.botProfile || DEFAULT_BOT_PROFILE);
 
         const room: Room = {
           code,
@@ -1102,6 +1143,8 @@ wss.on('connection', ws => {
           joinOrder: [connection.id],
           game: null,
           aiDecisionService: null,
+          activeBotProfile: botProfile,
+          pendingBotTurn: null,
           pendingStageTransition: null,
           pendingNextHand: null,
           handNumber: 0,
@@ -1213,7 +1256,7 @@ wss.on('connection', ws => {
           sendError(ws, '本桌已开始，座位与参与名单保持不变；请返回大厅重新建房。');
           return;
         }
-        const botProfile = normalizeProfileId(payload.botProfile || room.botProfile);
+        const botProfile = normalizeBotProfileId(payload.botProfile || room.botProfile);
         room.seatCount = seatCount;
         room.botCount = botCount;
         room.botProfile = botProfile;
@@ -1296,10 +1339,15 @@ return {
     for (const room of rooms.values()) {
       clearPendingStageTransition(room);
       clearNextHandCountdown(room);
+      clearPendingBotTurn(room);
     }
+    rooms.clear();
     for (const connection of connections.values()) connection.ws.terminate();
-    await new Promise<void>((resolve, reject) => wss.close(error => error ? reject(error) : resolve()));
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await Promise.all([
+      new Promise<void>((resolve, reject) => wss.close(error => error ? reject(error) : resolve())),
+      new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())),
+      talibusRuntime.close()
+    ]);
   }
 };
 };

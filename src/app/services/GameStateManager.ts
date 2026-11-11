@@ -1,3 +1,4 @@
+import { buildPotLayers, type PotLayer } from './potLayers';
 import { 
   GameStage, 
   PlayerState, 
@@ -5,7 +6,8 @@ import {
   GameStateSnapshot,
   BettingActionResult,
   PlayerAction,
-  GameConfig
+  GameConfig,
+  PublicHandAction
 } from '../types/gameTypes';
 
 /**
@@ -26,6 +28,8 @@ export class GameStateManager {
   private round: number = 0;
   private config: GameConfig;
   private handContributions: Map<number, number> = new Map();
+  private handSeatIds: number[] = [];
+  private publicActions: PublicHandAction[] = [];
   // 回应义务由 hasActed/投入表达；加注权以每位玩家最近行动时的完整幅度单独判断。
   private actionBaselines = new Map<number, { bet: number; minRaiseSize: number }>();
   private readonly suits = ['hearts', 'diamonds', 'clubs', 'spades'] as const;
@@ -58,6 +62,8 @@ export class GameStateManager {
     this.blinds = this.config.blinds;
     this.round = 0;
     this.handContributions.clear();
+    this.handSeatIds = [];
+    this.publicActions = [];
     this.actionBaselines.clear();
   }
 
@@ -161,6 +167,8 @@ export class GameStateManager {
     this.communityCards = [];
     this.deck = this.createShuffledDeck();
     this.handContributions.clear();
+    this.handSeatIds = this.players.filter(player => player.chips > 0).map(player => player.id);
+    this.publicActions = [];
     this.actionBaselines.clear();
     
     // 重置玩家状态
@@ -413,6 +421,7 @@ export class GameStateManager {
       return { success: false, message: 'No opponent can respond to a raise' };
     }
     
+    const publicAction = this.beforePublicAction(player);
     // 更新玩家状态
     player.chips -= actualAmount;
     player.chipsInPot += actualAmount;
@@ -436,6 +445,7 @@ export class GameStateManager {
 
     player.hasActed = true;
     this.recordActionBaseline(playerId);
+    this.recordPublicAction(publicAction, player, betIncreased ? 'raise' : 'call', actualAmount);
 
     return { 
       success: true, 
@@ -455,6 +465,7 @@ export class GameStateManager {
       return { success: false, message: 'Player not found' };
     }
 
+    this.recordPublicAction(this.beforePublicAction(player), player, 'fold', 0);
     player.inGame = false;
     player.isActive = false;
     player.hasActed = true;
@@ -493,6 +504,7 @@ export class GameStateManager {
     player.hasActed = true;
 
     this.recordActionBaseline(playerId);
+    this.recordPublicAction(this.beforePublicAction(player), player, 'check', 0);
 
     return { 
       success: true, 
@@ -664,8 +676,38 @@ export class GameStateManager {
       lastRaiseSize: this.lastRaiseSize,
       currentPlayerIndex: this.currentPlayerIndex,
       blinds: { ...this.blinds },
-      round: this.round
+      round: this.round,
+      ...(this.handSeatIds.length > 0 ? {
+        publicHand: {
+          startingStack: this.config.startingChips,
+          seats: this.handSeatIds.map(playerId => ({
+            playerId,
+            totalContribution: this.handContributions.get(playerId) ?? 0
+          })),
+          actions: this.publicActions.map(action => ({ ...action }))
+        }
+      } : {})
     };
+  }
+
+  private beforePublicAction(player: PlayerState) {
+    return {
+      stage: this.state,
+      playerId: player.id,
+      previousBet: this.getCurrentBet(),
+      previousContribution: player.chipsInPot,
+      previousPot: this.pot,
+      minRaiseSize: this.lastRaiseSize
+    };
+  }
+
+  private recordPublicAction(
+    before: ReturnType<GameStateManager['beforePublicAction']>,
+    player: PlayerState,
+    action: PublicHandAction['action'],
+    amount: number
+  ): void {
+    this.publicActions.push({ ...before, action, amount, totalTo: player.chipsInPot, allIn: player.chips === 0 });
   }
 
   /**
@@ -708,37 +750,14 @@ export class GameStateManager {
     const activePlayers = this.getActiveInGamePlayers();
     return activePlayers.length === 1 ? activePlayers[0] : null;
   }
-  public getPotBreakdown(): Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }> {
-    const committedPlayers = this.players
-      .map(player => ({ player, committed: this.handContributions.get(player.id) || 0 }))
-      .filter(entry => entry.committed > 0);
-
-    if (committedPlayers.length === 0) {
-      return [];
-    }
-
-    const levels = Array.from(new Set(committedPlayers.map(entry => entry.committed))).sort((a, b) => a - b);
-    const pots: Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }> = [];
-    let previousLevel = 0;
-
-    for (const level of levels) {
-      const participants = committedPlayers.filter(entry => entry.committed >= level).map(entry => entry.player);
-      const amount = (level - previousLevel) * participants.length;
-      if (amount > 0) {
-        pots.push({
-          amount,
-          ...(participants.length === 1 ? { isUncalled: true } : {}),
-          // A single contributor owns an uncalled return even after folding
-          // or leaving; contested layers still require a live hand.
-          eligiblePlayerIds: (participants.length === 1 ? participants : participants.filter(player => player.inGame))
-            .map(player => player.id)
-        });
-      }
-      previousLevel = level;
-    }
-
-    return pots;
+  public getPotBreakdown(): PotLayer[] {
+    return buildPotLayers(this.players.map(player => ({
+      playerId: player.id,
+      committed: this.handContributions.get(player.id) || 0,
+      eligible: player.inGame
+    })));
   }
+
   public forceShowdown(): void {
     if (this.state !== 'waiting') {
       this.state = 'showdown';

@@ -20,21 +20,17 @@ export function buildAbstractState(
   player: AIPlayerState,
   gameState: AIGameState,
   callAmount: number,
-  equityCalculator: EquityCalculator
+  equityCalculator: EquityCalculator,
+  estimate?: Pick<AbstractState, 'equity' | 'potOdds'>
 ): AbstractState {
 
-  const equityResult = equityCalculator.calculateEquity(
+  const equity = estimate?.equity ?? equityCalculator.calculateEquity(
     player.cards,
     gameState.communityCards,
     gameState.activePlayers - 1
-  );
+  ).equity;
 
-  const equity = equityResult.equity;
-
-  const potOdds =
-    callAmount === 0
-      ? 0
-      : callAmount / (gameState.pot + callAmount);
+  const potOdds = estimate?.potOdds ?? (callAmount === 0 ? 0 : callAmount / (gameState.pot + callAmount));
 
   const spr =
     gameState.pot > 0

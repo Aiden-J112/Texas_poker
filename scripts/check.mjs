@@ -10,7 +10,7 @@ const steps = [
   ['测试', ['scripts/run-tests.mjs']],
   ['类型检查', [bin('typescript', 'bin/tsc'), '--noEmit']],
   ['前端构建', [bin('vite', 'bin/vite.js'), 'build']],
-  ['服务端构建', [bin('tsup', 'dist/cli-default.js'), 'server/index.ts', '--format', 'esm', '--out-dir', 'dist-server']],
+  ['服务端构建', [bin('tsup', 'dist/cli-default.js'), 'server/index.ts', 'server/talibus.worker.js', '--format', 'esm', '--out-dir', 'dist-server']],
   ['响应式浏览器回归', ['--import', 'tsx', 'scripts/run-responsive.ts']],
 ];
 

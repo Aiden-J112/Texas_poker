@@ -4,15 +4,25 @@ import { Controls } from './Controls';
 import { Card } from './Card';
 import { TablePot } from './TablePot';
 import { Card as CardType, HandResult } from './utils';
-import { SimpleGameAdapter } from '@/app/adapters/SimpleGameAdapter';
-import { AIProfileId } from '@/app/ai/config/aiProfiles';
-import type { AIActionDecision } from '@/app/ai/engine/AIDecisionService';
+import { SimpleGameAdapter, type TalibusStats } from '@/app/adapters/SimpleGameAdapter';
+import { type BotProfileId, normalizeBotProfileId } from '@/app/ai/config/aiProfiles';
+import type { AIActionDecision, TalibusFallbackReason } from '@/app/ai/engine/AIDecisionService';
+import { createTalibusBrowserRuntime } from '@/app/ai/talibus/browserRuntime';
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
 
 const { Hand } = pokersolver;
+
+const TALIBUS_FALLBACK_LABELS: Record<TalibusFallbackReason, string> = {
+  'unsupported-state': '当前局面无法编码',
+  'model-unavailable': '模型不可用',
+  timeout: '推理超时',
+  'invalid-output': '模型输出无效',
+  'engine-rejected': '引擎拒绝动作',
+  'decision-error': '策略计算失败'
+};
 
 type GameStage = 'idle' | 'pre-flop' | 'flop' | 'turn' | 'river' | 'showdown';
 
@@ -71,7 +81,8 @@ interface GameStateData {
   canHumanAct: boolean;
   humanValidActions: string[];
   humanSuggestion: AIActionDecision | null;
-  botProfileId: AIProfileId;
+  botProfileId: BotProfileId;
+  talibusStats: TalibusStats | null;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
 }
@@ -172,6 +183,7 @@ const initialGameState: GameStateData = {
   humanValidActions: [],
   humanSuggestion: null,
   botProfileId: 'simple',
+  talibusStats: null,
   showdownWinnerId: null,
   showdownReason: null
 };
@@ -224,14 +236,17 @@ const normalizeAdapterState = (state: any): GameStateData => ({
 
 export const SoloPokerGame: React.FC = () => {
   const adapterRef = useRef<SimpleGameAdapter | null>(null);
+  const talibusRuntimeRef = useRef<ReturnType<typeof createTalibusBrowserRuntime> | null>(null);
   if (!adapterRef.current) {
-    adapterRef.current = new SimpleGameAdapter();
+    const runtime = createTalibusBrowserRuntime();
+    talibusRuntimeRef.current = runtime;
+    adapterRef.current = new SimpleGameAdapter({ talibus: { infer: runtime.infer } });
   }
 
   const [gameState, setGameState] = useState<GameStateData>(initialGameState);
   const [seatCount, setSeatCount] = useState(3);
   const [botCount, setBotCount] = useState(2);
-  const [botProfileId, setBotProfileId] = useState<AIProfileId>('simple');
+  const [botProfileId, setBotProfileId] = useState<BotProfileId>('simple');
   const [winnerIds, setWinnerIds] = useState<number[]>([]);
   const [isSplitPot, setIsSplitPot] = useState(false);
   const [handResults, setHandResults] = useState<HandResult[]>([]);
@@ -267,9 +282,13 @@ export const SoloPokerGame: React.FC = () => {
     const nextState = normalizeAdapterState(adapter.getCurrentState());
     setGameState(nextState);
     setBotProfileId(nextState.botProfileId || 'simple');
+    return () => {
+      adapter.dispose();
+      talibusRuntimeRef.current?.dispose();
+    };
   }, []);
 
-  const applySetup = useCallback((nextSeatCount: number, nextBotCount: number, nextProfileId: AIProfileId) => {
+  const applySetup = useCallback((nextSeatCount: number, nextBotCount: number, nextProfileId: BotProfileId) => {
     const adapter = adapterRef.current;
     if (!adapter) return;
     adapter.configurePlayers({ seatCount: nextSeatCount, botCount: nextBotCount, botProfileId: nextProfileId });
@@ -290,7 +309,7 @@ export const SoloPokerGame: React.FC = () => {
   }, [seatCount, botProfileId, applySetup]);
 
   const handleBotProfileChange = useCallback((value: string) => {
-    const nextProfileId: AIProfileId = value === 'jax' ? 'jax' : 'simple';
+    const nextProfileId = normalizeBotProfileId(value);
     setBotProfileId(nextProfileId);
     applySetup(seatCount, botCount, nextProfileId);
   }, [seatCount, botCount, applySetup]);
@@ -413,6 +432,8 @@ export const SoloPokerGame: React.FC = () => {
       .map(([key]) => STRATEGY_RULE_LABELS[key] || key)
     : [];
   const profileLabel = suggestionInsights?.profileId === 'jax' ? 'Jax' : '简单';
+  const lastTalibusDecision = gameState.talibusStats?.last;
+  const fallbackReason = lastTalibusDecision && lastTalibusDecision.source !== 'talibus' ? lastTalibusDecision.reason : undefined;
 
   return (
     <div className="poker-game" data-stage={gameState.stage}>
@@ -625,6 +646,7 @@ export const SoloPokerGame: React.FC = () => {
                   >
                     <option value="simple">简单</option>
                     <option value="jax">Jax</option>
+                    <option value="talibus">Talibus</option>
                   </select>
                 </div>
               </div>
@@ -660,6 +682,21 @@ export const SoloPokerGame: React.FC = () => {
       {gameState.stage !== 'idle' && (
         <div role="status" aria-label="当前行动者" className="poker-turn-status">
           当前行动者：{gameState.stage === 'showdown' ? '本手已结束' : legacyPlayers.find(player => player.id === gameState.currentPlayerId)?.name || '等待行动'}
+          {gameState.talibusStats && (
+            <span
+              className="block text-xs text-slate-300"
+              data-testid="talibus-stats"
+              data-model-count={gameState.talibusStats.model}
+              data-fallback-count={gameState.talibusStats.fallback}
+              data-decision-source={lastTalibusDecision?.source}
+              data-decision-ms={lastTalibusDecision?.durationMs}
+              data-fallback-reason={fallbackReason}
+            >
+              Talibus 模型 {gameState.talibusStats.model} 次 · 回退 {gameState.talibusStats.fallback} 次
+              {lastTalibusDecision?.source === 'safe-fallback' && ' · 最近为安全动作'}
+              {fallbackReason && `（${TALIBUS_FALLBACK_LABELS[fallbackReason]}）`}
+            </span>
+          )}
         </div>
       )}
       {gameState.stage !== 'idle' && (

@@ -21,6 +21,25 @@ export interface BlindStructure {
   big: number;
 }
 
+export interface PublicHandAction {
+  stage: GameStage;
+  playerId: number;
+  action: 'fold' | 'check' | 'call' | 'raise';
+  amount: number;
+  totalTo: number;
+  previousBet: number;
+  previousContribution: number;
+  previousPot: number;
+  minRaiseSize: number;
+  allIn: boolean;
+}
+
+export interface PublicHand {
+  startingStack: number;
+  seats: readonly { playerId: number; totalContribution: number }[];
+  actions: readonly PublicHandAction[];
+}
+
 export interface GameStateSnapshot {
   state: GameStage;
   players: PlayerState[];
@@ -31,6 +50,7 @@ export interface GameStateSnapshot {
   currentPlayerIndex: number;
   blinds: BlindStructure;
   round: number;
+  publicHand?: PublicHand;
 }
 
 export interface Card {

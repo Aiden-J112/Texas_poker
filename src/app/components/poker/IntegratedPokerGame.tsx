@@ -7,7 +7,7 @@ import { Card as CardType, HandResult } from './utils';
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
-import { AIProfileId } from '@/app/ai/config/aiProfiles';
+import { type BotProfileId, normalizeBotProfileId } from '@/app/ai/config/aiProfiles';
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
 
 const { Hand } = pokersolver;
@@ -17,9 +17,9 @@ type GameStage = 'idle' | 'pre-flop' | 'flop' | 'turn' | 'river' | 'showdown';
 type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 
 type ServerMessage =
-  | { type: 'room_joined'; code: string; playerId: number; membershipId: number; hostId: number; seatCount: number; botCount: number; botProfile: AIProfileId }
-  | { type: 'room_state'; code: string; hostId: number; seatCount: number; botCount: number; botProfile: AIProfileId; players: RoomPlayer[] }
-  | { type: 'game_state'; code: string; seatCount: number; botCount: number; botProfile: AIProfileId; serverTime: number; state: Omit<GameStateData, 'serverTime'> }
+  | { type: 'room_joined'; code: string; playerId: number; membershipId: number; hostId: number; seatCount: number; botCount: number; botProfile: BotProfileId }
+  | { type: 'room_state'; code: string; hostId: number; seatCount: number; botCount: number; botProfile: BotProfileId; players: RoomPlayer[] }
+  | { type: 'game_state'; code: string; seatCount: number; botCount: number; botProfile: BotProfileId; serverTime: number; state: Omit<GameStateData, 'serverTime'> }
   | { type: 'error'; message: string }
   | { type: 'room_closed'; message: string }
   | { type: 'room_left' }
@@ -27,10 +27,10 @@ type ServerMessage =
 
 type ClientMessage =
   | { type: 'set_name'; name: string }
-  | { type: 'create_room'; seatCount?: number; botCount?: number; botProfile?: AIProfileId }
+  | { type: 'create_room'; seatCount?: number; botCount?: number; botProfile?: BotProfileId }
   | { type: 'join_room'; code: string }
   | { type: 'leave_room'; membershipId: number }
-  | { type: 'configure_room'; seatCount: number; botCount: number; botProfile?: AIProfileId }
+  | { type: 'configure_room'; seatCount: number; botCount: number; botProfile?: BotProfileId }
   | { type: 'start_game'; handNumber?: number }
   | { type: 'show_hand'; code: string; handNumber: number }
   | { type: 'player_action'; action: 'fold' | 'check' | 'call' | 'raise'; amount?: number };
@@ -107,7 +107,7 @@ interface GameStateData {
   } | null;
   canHumanAct: boolean;
   humanValidActions: string[];
-  botProfile: AIProfileId;
+  botProfile: BotProfileId;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
 }
@@ -290,7 +290,7 @@ export const IntegratedPokerGame: React.FC = () => {
   const [gameState, setGameState] = useState<GameStateData>(initialGameState);
   const [seatCount, setSeatCount] = useState(3);
   const [botCount, setBotCount] = useState(1);
-  const [botProfileId, setBotProfileId] = useState<AIProfileId>('simple');
+  const [botProfileId, setBotProfileId] = useState<BotProfileId>('simple');
   const [nickname, setNickname] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -642,7 +642,7 @@ export const IntegratedPokerGame: React.FC = () => {
   };
 
   const handleBotProfileChange = (value: string) => {
-    const nextProfile: AIProfileId = value === 'jax' ? 'jax' : 'simple';
+    const nextProfile = normalizeBotProfileId(value);
     setBotProfileId(nextProfile);
     if (isHost) {
       sendMessage({ type: 'configure_room', seatCount, botCount, botProfile: nextProfile });
@@ -958,6 +958,7 @@ export const IntegratedPokerGame: React.FC = () => {
                   >
                     <option value="simple">简单</option>
                     <option value="jax">Jax</option>
+                    <option value="talibus">Talibus</option>
                   </select>
                 </div>
               </div>
@@ -1006,8 +1007,13 @@ export const IntegratedPokerGame: React.FC = () => {
       <div className="poker-sidebar">
       {gameState.stage !== 'idle' && roomCode && (
         <div className="poker-turn-status flex items-center justify-between gap-2">
-          <div role="status" aria-label="当前行动者">
-            当前行动者：{gameState.stage === 'showdown' ? '本手已结束' : legacyPlayers.find(player => player.id === gameState.currentPlayerId)?.name || '等待行动'}
+          <div>
+            <div role="status" aria-label="当前行动者">
+              当前行动者：{gameState.stage === 'showdown' ? '本手已结束' : legacyPlayers.find(player => player.id === gameState.currentPlayerId)?.name || '等待行动'}
+            </div>
+            <div className="text-xs text-slate-300">
+              Bot 策略：{{ simple: '简单', jax: 'Jax', talibus: 'Talibus' }[gameState.botProfile]}
+            </div>
           </div>
           {!isHost && gameState.stage !== 'showdown' && (
             <button onClick={returnToLobby} className="shrink-0 px-4 py-2 bg-slate-700 text-white text-sm font-bold rounded-full hover:bg-slate-600 transition-colors">
