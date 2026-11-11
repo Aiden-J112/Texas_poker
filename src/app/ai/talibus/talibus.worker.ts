@@ -22,12 +22,20 @@ async function loadModel() {
 
 const runModel = createTalibusModelRunner(loadModel, Tensor);
 
-self.onmessage = async ({ data }: MessageEvent<TalibusWorkerRequest>) => {
-  try {
-    const response: TalibusWorkerResponse = { output: await runModel(data) };
-    self.postMessage(response);
-  } catch (error) {
-    const response: TalibusWorkerResponse = { error: error instanceof Error ? error.message : String(error) };
-    self.postMessage(response);
-  }
+let queue: Promise<void> = Promise.resolve();
+
+self.onmessage = ({ data }: MessageEvent<TalibusWorkerRequest>) => {
+  // Suggestions and bot decisions may arrive together; keep session.run calls serial
+  // and correlate each response with its request id.
+  queue = queue.then(async () => {
+    try {
+      const response: TalibusWorkerResponse = { id: data.id, output: await runModel(data) };
+      self.postMessage(response);
+    } catch (error) {
+      const response: TalibusWorkerResponse = { id: data.id, error: error instanceof Error ? error.message : String(error) };
+      self.postMessage(response);
+    }
+  }).catch(() => {
+    // Keep the serial queue usable even if posting a response fails.
+  });
 };

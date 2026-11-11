@@ -50,6 +50,8 @@ describe('SimpleGameAdapter profile wiring', () => {
       if (!state.humanSuggestion) {
         throw new Error('Expected suggestion when human can act.');
       }
+      expect(state.humanSuggestion.status).toBe('ready');
+      expect(state.humanSuggestion.source).toBe('jax');
       expect(state.humanValidActions).toContain(state.humanSuggestion.action);
     } else {
       expect(state.humanSuggestion).toBe(null);

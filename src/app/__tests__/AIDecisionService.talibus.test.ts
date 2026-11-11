@@ -55,6 +55,14 @@ const hiddenDecision = await service.decideBotAction(changedHiddenCards, nextAct
 assert(visibleDecision.source === 'talibus' && hiddenDecision.source === 'talibus');
 assert.deepEqual(visibleDecision.distribution, hiddenDecision.distribution);
 
+const visibleSuggestion = await service.decideSuggestionAction(next, nextActor, legal, { infer });
+const hiddenSuggestion = await service.decideSuggestionAction(changedHiddenCards, nextActor, legal, { infer });
+assert(visibleSuggestion.source === 'talibus' && hiddenSuggestion.source === 'talibus');
+assert.deepEqual(visibleSuggestion.distribution, hiddenSuggestion.distribution);
+assert.equal(visibleSuggestion.action, 'call');
+assert.equal(visibleSuggestion.confidence, 1);
+assert.equal('insights' in visibleSuggestion, false, 'suggestions do not fabricate Jax insights');
+
 const fallbackCases = [
   { reason: 'model-unavailable', options: {} },
   { reason: 'model-unavailable', options: { infer: async () => { throw new Error('missing model file'); } } },
@@ -99,6 +107,25 @@ const limited = await service.decideBotAction(short.getSnapshot(), 0, short.getV
   }
 });
 assert(limited.source === 'talibus' && limited.action === 'call');
+
+const limitedSuggestion = await service.decideSuggestionAction(short.getSnapshot(), 0, short.getValidActions(0), {
+  infer: async () => {
+    const output = new Float32Array(13);
+    output[2] = 1;
+    return output;
+  }
+});
+assert(limitedSuggestion.source === 'talibus' && limitedSuggestion.action === 'call');
+assert.equal(limitedSuggestion.confidence, 1);
+
+const fallbackSuggestion = await service.decideSuggestionAction(next, nextActor, legal, {
+  infer: async () => { throw new Error('missing model file'); }
+});
+assert(fallbackSuggestion.source === 'jax-fallback' && fallbackSuggestion.reason === 'model-unavailable');
+assert(legal.includes(fallbackSuggestion.action));
+assert.equal('distribution' in fallbackSuggestion, false);
+assert.equal('insights' in fallbackSuggestion, false);
+
 assert(short.call(0).success);
 assert.equal(short.getPot(), 450);
 assert(short.isBettingRoundComplete());

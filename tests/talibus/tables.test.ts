@@ -45,7 +45,13 @@ try {
       while (state.stage !== 'showdown') {
         assert(performance.now() < deadline, 'Talibus table must settle without stalling');
         if (state.canHumanAct) {
-          assert.equal(state.humanSuggestion?.insights.profileId, 'jax');
+          while (state.humanSuggestion?.status === 'loading') {
+            assert(performance.now() < deadline, 'Talibus suggestion must settle');
+            await sleep(2);
+            state = adapter.getCurrentState();
+          }
+          assert.equal(state.humanSuggestion?.source, 'talibus');
+          assert.equal(state.humanSuggestion?.status, 'ready');
           assert(adapter.playerAction(state.humanValidActions.includes('check') ? 'check' : 'call'));
         }
         await sleep(2);

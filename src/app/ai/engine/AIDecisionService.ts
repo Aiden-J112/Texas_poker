@@ -54,12 +54,28 @@ export interface TalibusDecisionOptions {
   signal?: AbortSignal;
 }
 
+export interface TalibusDistributionEntry {
+  action: AIAction;
+  amount: number;
+  probability: number;
+}
+
 export type TalibusDecision = {
   action: AIAction;
   amount: number;
   durationMs: number;
 } & (
-  | { source: 'talibus'; distribution: Array<{ action: AIAction; amount: number; probability: number }> }
+  | { source: 'talibus'; distribution: TalibusDistributionEntry[] }
+  | { source: 'jax-fallback' | 'safe-fallback'; reason: TalibusFallbackReason }
+);
+
+export type TalibusSuggestionDecision = {
+  action: AIAction;
+  amount: number;
+  confidence: number;
+  durationMs: number;
+} & (
+  | { source: 'talibus'; distribution: TalibusDistributionEntry[] }
   | { source: 'jax-fallback' | 'safe-fallback'; reason: TalibusFallbackReason }
 );
 
@@ -120,10 +136,63 @@ export class AIDecisionService {
         ? { action: jax.action, amount: jax.amount, source: 'jax-fallback', reason, durationMs: elapsed() }
         : { action: safeBotAction(validActions), amount: 0, source: 'safe-fallback', reason, durationMs: elapsed() };
     };
+    const inferred = await this.inferTalibusDistribution(snapshot, playerId, validActions, options);
+    if ('reason' in inferred) return fallback(inferred.reason);
+    const { distribution } = inferred;
+
+    let roll = (options.random ?? Math.random)();
+    for (const candidate of distribution) {
+      roll -= candidate.probability;
+      if (roll < 0) {
+        return { action: candidate.action, amount: candidate.amount, source: 'talibus', distribution, durationMs: elapsed() };
+      }
+    }
+    const { action, amount } = distribution[distribution.length - 1];
+    return { action, amount, source: 'talibus', distribution, durationMs: elapsed() };
+  }
+
+  /** Read-only suggestion: returns the model's most likely legal action without executing it. */
+  public async decideSuggestionAction(
+    snapshot: GameStateSnapshot,
+    playerId: number,
+    validActions: string[],
+    options: TalibusDecisionOptions
+  ): Promise<TalibusSuggestionDecision> {
+    options.signal?.throwIfAborted();
+    const startedAt = performance.now();
+    const elapsed = () => performance.now() - startedAt;
+    const fallback = (reason: TalibusFallbackReason): TalibusSuggestionDecision => {
+      const jax = tryBotDecision(() => this.decideAction(snapshot, playerId, validActions));
+      return jax
+        ? { action: jax.action, amount: jax.amount, confidence: jax.confidence, source: 'jax-fallback', reason, durationMs: elapsed() }
+        : { action: safeBotAction(validActions), amount: 0, confidence: 0, source: 'safe-fallback', reason, durationMs: elapsed() };
+    };
+    const inferred = await this.inferTalibusDistribution(snapshot, playerId, validActions, options);
+    if ('reason' in inferred) return fallback(inferred.reason);
+
+    const { distribution } = inferred;
+    const best = distribution.reduce((chosen, candidate) =>
+      candidate.probability > chosen.probability ? candidate : chosen);
+    return {
+      action: best.action,
+      amount: best.amount,
+      confidence: best.probability,
+      source: 'talibus',
+      distribution,
+      durationMs: elapsed()
+    };
+  }
+
+  private async inferTalibusDistribution(
+    snapshot: GameStateSnapshot,
+    playerId: number,
+    validActions: string[],
+    options: TalibusDecisionOptions
+  ): Promise<{ distribution: TalibusDistributionEntry[] } | { reason: TalibusFallbackReason }> {
     const encoded = encodeTalibusDecision(snapshot, playerId, validActions);
-    if (!encoded) return fallback('unsupported-state');
-    if (encoded.actions.size === 0) return fallback('invalid-output');
-    if (!options.infer) return fallback('model-unavailable');
+    if (!encoded) return { reason: 'unsupported-state' };
+    if (encoded.actions.size === 0) return { reason: 'invalid-output' };
+    if (!options.infer) return { reason: 'model-unavailable' };
 
     const controller = new AbortController();
     const cancel = () => controller.abort();
@@ -139,24 +208,14 @@ export class AIDecisionService {
       options.signal?.throwIfAborted();
     } catch {
       options.signal?.throwIfAborted();
-      return fallback(controller.signal.aborted ? 'timeout' : 'model-unavailable');
+      return { reason: controller.signal.aborted ? 'timeout' : 'model-unavailable' };
     } finally {
       clearTimeout(timer);
       options.signal?.removeEventListener('abort', cancel);
     }
 
     const distribution = getTalibusDistribution(output, encoded.actions);
-    if (!distribution) return fallback('invalid-output');
-
-    let roll = (options.random ?? Math.random)();
-    for (const candidate of distribution) {
-      roll -= candidate.probability;
-      if (roll < 0) {
-        return { action: candidate.action, amount: candidate.amount, source: 'talibus', distribution, durationMs: elapsed() };
-      }
-    }
-    const { action, amount } = distribution[distribution.length - 1];
-    return { action, amount, source: 'talibus', distribution, durationMs: elapsed() };
+    return distribution ? { distribution } : { reason: 'invalid-output' };
   }
 
   public decideAction(

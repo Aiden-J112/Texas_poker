@@ -4,9 +4,9 @@ import { Controls } from './Controls';
 import { Card } from './Card';
 import { TablePot } from './TablePot';
 import { Card as CardType, HandResult } from './utils';
-import { SimpleGameAdapter, type TalibusStats } from '@/app/adapters/SimpleGameAdapter';
+import { SimpleGameAdapter, type HumanSuggestion, type TalibusStats } from '@/app/adapters/SimpleGameAdapter';
 import { type BotProfileId, normalizeBotProfileId } from '@/app/ai/config/aiProfiles';
-import type { AIActionDecision, TalibusFallbackReason } from '@/app/ai/engine/AIDecisionService';
+import type { TalibusFallbackReason } from '@/app/ai/engine/AIDecisionService';
 import { createTalibusBrowserRuntime } from '@/app/ai/talibus/browserRuntime';
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
 import pokersolver from 'pokersolver';
@@ -80,7 +80,7 @@ interface GameStateData {
   } | null;
   canHumanAct: boolean;
   humanValidActions: string[];
-  humanSuggestion: AIActionDecision | null;
+  humanSuggestion: HumanSuggestion | null;
   botProfileId: BotProfileId;
   talibusStats: TalibusStats | null;
   showdownWinnerId: number | null;
@@ -408,9 +408,10 @@ export const SoloPokerGame: React.FC = () => {
   const handPreview = buildHandPreview(humanPlayer?.cards || [], gameState.communityCards || []);
   const canStartGame = gameState.canStartHand;
   const suggestion = gameState.humanSuggestion;
-  const suggestionActionLabel = suggestion ? ACTION_LABELS[suggestion.action] : '';
+  const isTalibusSuggestion = suggestion?.source === 'talibus';
+  const suggestionActionLabel = suggestion?.action ? ACTION_LABELS[suggestion.action] : '';
   const suggestionRaiseAmount = suggestion?.action === 'raise' ? suggestion.amount : 0;
-  const suggestionInsights = suggestion?.insights;
+  const suggestionInsights = isTalibusSuggestion ? undefined : suggestion?.insights;
   const styleMetrics = suggestionInsights
     ? [
       { label: '攻击性', value: suggestionInsights.adaptiveStyle.aggression, delta: suggestionInsights.styleDelta.aggression },
@@ -432,6 +433,16 @@ export const SoloPokerGame: React.FC = () => {
       .map(([key]) => STRATEGY_RULE_LABELS[key] || key)
     : [];
   const profileLabel = suggestionInsights?.profileId === 'jax' ? 'Jax' : '简单';
+  const talibusDistribution = isTalibusSuggestion ? suggestion?.distribution ?? [] : [];
+  const talibusActionTotals = (['fold', 'check', 'call', 'raise'] as const)
+    .map(action => ({
+      action,
+      probability: talibusDistribution
+        .filter(entry => entry.action === action)
+        .reduce((sum, entry) => sum + entry.probability, 0)
+    }))
+    .filter(entry => entry.probability > 0);
+  const talibusRaiseSizes = talibusDistribution.filter(entry => entry.action === 'raise');
   const lastTalibusDecision = gameState.talibusStats?.last;
   const fallbackReason = lastTalibusDecision && lastTalibusDecision.source !== 'talibus' ? lastTalibusDecision.reason : undefined;
 
@@ -735,24 +746,75 @@ export const SoloPokerGame: React.FC = () => {
       )}
 
       {gameState.canHumanAct && suggestion && (
-        <details className="poker-suggestion">
+        <details
+          className="poker-suggestion"
+          data-testid="suggestion-panel"
+          data-source={suggestion.source}
+          data-status={suggestion.status}
+        >
           <summary>AI 建议</summary>
           <div className="poker-suggestion-body">
-          <div className="text-lg font-bold text-blue-200 mt-1">{suggestionActionLabel}</div>
-          <div className="text-[11px] text-slate-400 mt-0.5">策略档位：{profileLabel}</div>
-
-          <div className="mt-3 space-y-1 text-xs text-slate-200">
-            {suggestion.action === 'raise' && (
-              <div className="flex items-center justify-between">
-                <span>建议加注额</span>
-                <span className="text-white font-semibold">${suggestionRaiseAmount}</span>
-              </div>
-            )}
-            <div className="flex items-center justify-between">
-              <span>置信度</span>
-              <span className="text-blue-300 font-semibold">{Math.round(suggestion.confidence * 100)}%</span>
-            </div>
+          <div className="text-lg font-bold text-blue-200 mt-1">
+            {suggestionActionLabel || (isTalibusSuggestion ? 'Talibus 计算中' : '暂无建议')}
           </div>
+          <div className="text-[11px] text-slate-400 mt-0.5" data-testid="suggestion-source">
+            {isTalibusSuggestion
+              ? suggestion.status === 'fallback' ? '来源：Jax 回退（Talibus 档位）' : '来源：Talibus'
+              : `策略档位：${profileLabel}`}
+          </div>
+          <div
+            className="mt-1 text-[11px] text-slate-300"
+            data-testid="suggestion-status"
+            data-status={suggestion.status}
+          >
+            {suggestion.status === 'loading' && '模型计算中，可先按自己的节奏出牌…'}
+            {suggestion.status === 'fallback' && `Jax 回退：${suggestion.reason ? TALIBUS_FALLBACK_LABELS[suggestion.reason] : '原因未知'}`}
+            {suggestion.status === 'unavailable' && '建议暂不可用，牌桌继续运行。'}
+          </div>
+
+          {suggestion.action && (
+            <div className="mt-3 space-y-1 text-xs text-slate-200">
+              {suggestion.action === 'raise' && (
+                <div className="flex items-center justify-between">
+                  <span>建议加注额</span>
+                  <span className="text-white font-semibold">${suggestionRaiseAmount}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between">
+                <span>置信度</span>
+                <span className="text-blue-300 font-semibold">
+                  {suggestion.confidence === null ? '—' : formatPercent(suggestion.confidence)}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {isTalibusSuggestion && talibusDistribution.length > 0 && (
+            <div className="mt-3 pt-2 border-t border-white/10" data-testid="suggestion-distribution">
+              <div className="text-[11px] text-slate-400 tracking-widest uppercase">动作分布</div>
+              <div className="mt-1 space-y-1 text-[11px] text-slate-200">
+                {talibusActionTotals.map(item => (
+                  <div key={item.action} className="flex items-center justify-between" data-action={item.action}>
+                    <span>{ACTION_LABELS[item.action]}</span>
+                    <span className="font-semibold">{formatPercent(item.probability)}</span>
+                  </div>
+                ))}
+              </div>
+              {talibusRaiseSizes.length > 0 && (
+                <>
+                  <div className="mt-2 text-[11px] text-slate-400">加注尺度明细</div>
+                  <div className="mt-1 space-y-1 text-[11px] text-slate-200">
+                    {talibusRaiseSizes.map(entry => (
+                      <div key={`raise-${entry.amount}`} className="flex items-center justify-between">
+                        <span>加注 ${entry.amount}</span>
+                        <span className="font-semibold">{formatPercent(entry.probability)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           {suggestionInsights && (
             <>

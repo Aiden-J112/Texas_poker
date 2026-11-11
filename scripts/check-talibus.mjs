@@ -67,7 +67,16 @@ try {
       if (await showdown.isVisible()) break;
       if (!suggestionChecked) {
         await page.getByText('AI 建议', { exact: true }).click();
-        await page.getByText('策略档位：Jax', { exact: true }).waitFor();
+        const panel = page.getByTestId('suggestion-panel');
+        await panel.waitFor();
+        assert.equal(await panel.getAttribute('data-source'), 'talibus');
+        await page.waitForFunction(
+          () => document.querySelector('[data-testid="suggestion-status"]')?.getAttribute('data-status') === 'ready',
+          undefined,
+          { timeout: 10000 }
+        );
+        assert.equal(await page.getByTestId('suggestion-source').innerText(), '来源：Talibus');
+        await page.getByTestId('suggestion-distribution').waitFor();
         await page.getByText('AI 建议', { exact: true }).click();
         suggestionChecked = true;
       }
@@ -102,13 +111,55 @@ try {
   const suffix = process.argv.includes('--dev') ? 'dev' : 'preview';
   await page.screenshot({ path: `${output}/talibus-6max-${suffix}.png` });
 
-  const missingModel = await browser.newPage({ viewport: { width: 375, height: 667 } });
   const modelRoute = '**/talibus/strategy_shared_best_ring.onnx';
+  const loadingPage = await browser.newPage({ viewport: { width: 375, height: 667 } });
+  let releaseModel;
+  const modelGate = new Promise(resolve => { releaseModel = resolve; });
+  await loadingPage.route(modelRoute, async route => {
+    await modelGate;
+    await route.continue();
+  });
+  await loadingPage.goto(base);
+  await loadingPage.getByLabel('Seats', { exact: true }).selectOption('2');
+  await loadingPage.getByLabel('Bot 策略', { exact: true }).selectOption('talibus');
+  await loadingPage.getByRole('button', { name: 'Start Game', exact: true }).click();
+  await loadingPage.getByText('AI 建议', { exact: true }).click();
+  const loadingPanel = loadingPage.getByTestId('suggestion-panel');
+  await loadingPanel.waitFor();
+  assert.equal(await loadingPanel.getAttribute('data-source'), 'talibus');
+  const loadingStatus = loadingPage.getByTestId('suggestion-status');
+  await loadingStatus.waitFor();
+  assert.equal(await loadingStatus.getAttribute('data-status'), 'loading');
+  releaseModel();
+  await loadingPage.waitForFunction(
+    () => document.querySelector('[data-testid="suggestion-status"]')?.getAttribute('data-status') === 'ready',
+    undefined,
+    { timeout: 15000 }
+  );
+  await loadingPage.getByTestId('suggestion-distribution').waitFor();
+  console.log('PASS: Talibus suggestion shows loading while the model request is held, then renders its distribution');
+  await loadingPage.close();
+
+  const missingModel = await browser.newPage({ viewport: { width: 375, height: 667 } });
   await missingModel.route(modelRoute, route => route.fulfill({ status: 404, body: 'model unavailable' }));
   await missingModel.goto(base);
   await missingModel.getByLabel('Seats', { exact: true }).selectOption('2');
   await missingModel.getByLabel('Bot 策略', { exact: true }).selectOption('talibus');
   await missingModel.getByRole('button', { name: 'Start Game', exact: true }).click();
+  await missingModel.getByText('AI 建议', { exact: true }).click();
+  const fallbackSuggestion = missingModel.getByTestId('suggestion-panel');
+  await fallbackSuggestion.waitFor();
+  assert.equal(await fallbackSuggestion.getAttribute('data-source'), 'talibus');
+  await missingModel.waitForFunction(
+    () => document.querySelector('[data-testid="suggestion-status"]')?.getAttribute('data-status') === 'fallback',
+    undefined,
+    { timeout: 10000 }
+  );
+  const fallbackText = await missingModel.getByTestId('suggestion-status').innerText();
+  assert(fallbackText.includes('Jax 回退'), 'fallback status names the Jax fallback');
+  assert(fallbackText.includes('模型不可用'), 'fallback status keeps the reason');
+  await missingModel.getByText('AI 建议', { exact: true }).click();
+  console.log('PASS: Talibus suggestion keeps the Jax fallback reason when the local model is missing');
   await missingModel.getByRole('button', { name: /^Call \d+$/, disabled: false }).click();
   const fallbackStatus = missingModel.getByTestId('talibus-stats');
   await fallbackStatus.getByText(/模型不可用/).waitFor();

@@ -1,4 +1,11 @@
-import { AIDecisionService, type AIActionDecision, type TalibusDecision } from '../ai/engine/AIDecisionService';
+import {
+  AIDecisionService,
+  type AIAction,
+  type AIActionInsights,
+  type TalibusDecision,
+  type TalibusDistributionEntry,
+  type TalibusFallbackReason
+} from '../ai/engine/AIDecisionService';
 import { applyTalibusAction, safeBotAction, tryBotDecision } from '../ai/engine/botAction';
 import { AIConfig } from '../ai/config/aiConfig';
 import { type BotProfileId, normalizeBotProfileId } from '../ai/config/aiProfiles';
@@ -35,6 +42,20 @@ export interface TalibusStats {
   last: TalibusDecision | null;
 }
 
+export type SuggestionStatus = 'loading' | 'ready' | 'fallback' | 'unavailable';
+
+/** The panel reads the cache only; the Talibus model result arrives asynchronously. */
+export interface HumanSuggestion {
+  status: SuggestionStatus;
+  source: 'simple' | 'jax' | 'talibus';
+  action: AIAction | null;
+  amount: number;
+  confidence: number | null;
+  distribution?: TalibusDistributionEntry[];
+  reason?: TalibusFallbackReason;
+  insights?: AIActionInsights;
+}
+
 interface AdapterState {
   canStartHand: boolean;
   startHandBlockedReason: string | null;
@@ -63,7 +84,7 @@ interface AdapterState {
   showdownSummary: ShowdownSummary | null;
   canHumanAct: boolean;
   humanValidActions: string[];
-  humanSuggestion: AIActionDecision | null;
+  humanSuggestion: HumanSuggestion | null;
   botProfileId: BotProfileId;
   talibusStats: TalibusStats | null;
   showdownWinnerId: number | null;
@@ -86,6 +107,10 @@ export class SimpleGameAdapter {
   private pendingStageTransition: ReturnType<typeof setTimeout> | null = null;
   private pendingBotTurn: AbortController | null = null;
   private talibusStats: TalibusStats = { model: 0, fallback: 0, last: null };
+  private suggestion: HumanSuggestion | null = null;
+  private suggestionSignature: string | null = null;
+  private pendingSuggestion: { signature: string; controller: AbortController } | null = null;
+  private suggestionEpoch = 0;
   private onUpdate: ((data: AdapterState) => void) | null = null;
   private showdownSummary: ShowdownSummary | null = null;
   private handCounter = 0;
@@ -110,6 +135,7 @@ export class SimpleGameAdapter {
 
   dispose(): void {
     this.onUpdate = null;
+    this.invalidateSuggestion();
     this.clearPendingStageTransition();
     this.cancelBotTurn();
   }
@@ -124,6 +150,7 @@ export class SimpleGameAdapter {
       const result = this.gameStateManager.startGame();
       if (result) {
         this.clearPendingStageTransition();
+        this.invalidateSuggestion();
         this.showdownSummary = null;
         this.handCounter += 1;
         this.resolvedShowdownHandCounter = -1;
@@ -160,6 +187,7 @@ export class SimpleGameAdapter {
         return false;
       }
 
+      this.invalidateSuggestion();
       this.clearPendingStageTransition();
       this.notifyUpdate();
       this.progressAfterSuccessfulAction();
@@ -208,10 +236,7 @@ export class SimpleGameAdapter {
     const activePlayers = snapshot.players.filter(player => player.inGame && player.isActive);
     const canHumanAct = this.isHumanTurn();
     const humanValidActions = this.getHumanValidActions();
-    const humanSuggestion =
-      canHumanAct && humanValidActions.length > 0
-        ? this.suggestionDecisionService.decideAction(snapshot, this.humanPlayerId, humanValidActions)
-        : null;
+    const humanSuggestion = this.resolveHumanSuggestion(snapshot, canHumanAct, humanValidActions);
     const showdownWinnerId =
       snapshot.state === 'showdown'
         ? getPrimaryShowdownWinnerId(this.showdownSummary?.pots || [], this.showdownSummary?.payouts || [])
@@ -492,6 +517,163 @@ export class SimpleGameAdapter {
     return true;
   }
 
+  private resolveHumanSuggestion(
+    snapshot: ReturnType<GameStateManager['getSnapshot']>,
+    canHumanAct: boolean,
+    validActions: string[]
+  ): HumanSuggestion | null {
+    if (!canHumanAct || validActions.length === 0) {
+      return null;
+    }
+
+    const profileId = this.currentSetup.botProfileId || 'simple';
+    if (profileId !== 'talibus') {
+      const decision = this.suggestionDecisionService.decideAction(snapshot, this.humanPlayerId, validActions);
+      return {
+        status: 'ready',
+        source: profileId,
+        action: decision.action,
+        amount: decision.amount,
+        confidence: decision.confidence,
+        insights: decision.insights
+      };
+    }
+
+    const signature = this.buildSuggestionSignature(snapshot, validActions);
+    if (this.suggestion && this.suggestionSignature === signature) {
+      return this.suggestion;
+    }
+    if (this.pendingSuggestion?.signature !== signature) {
+      this.startTalibusSuggestion(snapshot, validActions, signature);
+    }
+    return this.suggestion;
+  }
+
+  /**
+   * Starts one Talibus suggestion per situation signature. The UI keeps rendering the cached
+   * loading state while inference runs, so slow model loads never block the player's controls.
+   */
+  private startTalibusSuggestion(
+    snapshot: ReturnType<GameStateManager['getSnapshot']>,
+    validActions: string[],
+    signature: string
+  ): void {
+    this.cancelPendingSuggestion();
+    const controller = new AbortController();
+    const epoch = this.suggestionEpoch;
+    this.suggestion = { status: 'loading', source: 'talibus', action: null, amount: 0, confidence: null };
+    this.suggestionSignature = signature;
+    this.pendingSuggestion = { signature, controller };
+    void this.requestTalibusSuggestion(snapshot, validActions, signature, epoch, controller);
+  }
+
+  private async requestTalibusSuggestion(
+    snapshot: ReturnType<GameStateManager['getSnapshot']>,
+    validActions: string[],
+    signature: string,
+    epoch: number,
+    controller: AbortController
+  ): Promise<void> {
+    let next: HumanSuggestion;
+    try {
+      const decision = await this.suggestionDecisionService.decideSuggestionAction(
+        snapshot,
+        this.humanPlayerId,
+        validActions,
+        { ...this.options.talibus, signal: controller.signal }
+      );
+      next = decision.source === 'talibus'
+        ? {
+          status: 'ready',
+          source: 'talibus',
+          action: decision.action,
+          amount: decision.amount,
+          confidence: decision.confidence,
+          distribution: decision.distribution
+        }
+        : {
+          status: 'fallback',
+          source: 'talibus',
+          action: decision.action,
+          amount: decision.amount,
+          confidence: decision.confidence,
+          reason: decision.reason
+        };
+    } catch {
+      if (controller.signal.aborted || this.suggestionEpoch !== epoch) {
+        return;
+      }
+      next = { status: 'unavailable', source: 'talibus', action: null, amount: 0, confidence: null };
+    }
+
+    if (controller.signal.aborted || this.suggestionEpoch !== epoch || this.suggestionSignature !== signature) {
+      return;
+    }
+    this.suggestion = next;
+    if (this.pendingSuggestion?.controller === controller) {
+      this.pendingSuggestion = null;
+    }
+    this.notifyUpdate();
+  }
+
+  private cancelPendingSuggestion(): void {
+    if (this.pendingSuggestion) {
+      this.pendingSuggestion.controller.abort();
+      this.pendingSuggestion = null;
+    }
+  }
+
+  /** Drops cached and in-flight suggestions when the situation can no longer use them. */
+  private invalidateSuggestion(): void {
+    this.suggestionEpoch += 1;
+    this.cancelPendingSuggestion();
+    this.suggestion = null;
+    this.suggestionSignature = null;
+  }
+
+  /** Only the human's own cards and public state shape the cache key. */
+  private buildSuggestionSignature(
+    snapshot: ReturnType<GameStateManager['getSnapshot']>,
+    validActions: string[]
+  ): string {
+    const human = snapshot.players.find(player => player.id === this.humanPlayerId);
+    return JSON.stringify({
+      hand: this.handCounter,
+      state: snapshot.state,
+      round: snapshot.round,
+      pot: snapshot.pot,
+      currentBet: snapshot.currentBet,
+      lastRaiseSize: snapshot.lastRaiseSize,
+      blinds: snapshot.blinds,
+      board: snapshot.communityCards.map(card => `${card.rank}${card.suit}`),
+      hole: human?.cards.map(card => `${card.rank}${card.suit}`) ?? [],
+      seats: snapshot.players.map(player => [
+        player.id,
+        player.chips,
+        player.chipsInPot,
+        player.inGame,
+        player.isActive,
+        player.isDealer || false
+      ]),
+      currentPlayerId: snapshot.players[snapshot.currentPlayerIndex]?.id ?? null,
+      startingStack: snapshot.publicHand?.startingStack ?? null,
+      contributions: snapshot.publicHand?.seats.map(seat => [seat.playerId, seat.totalContribution]) ?? [],
+      actions: snapshot.publicHand?.actions.map(action => [
+        action.stage,
+        action.playerId,
+        action.action,
+        action.amount,
+        action.totalTo,
+        action.previousBet,
+        action.previousContribution,
+        action.previousPot,
+        action.minRaiseSize,
+        action.allIn
+      ]) ?? [],
+      validActions
+    });
+  }
+
   private mapStage(stage: string): string {
     const mapping: Record<string, string> = {
       waiting: 'idle',
@@ -529,6 +711,7 @@ export class SimpleGameAdapter {
 
     this.clearPendingStageTransition();
     this.cancelBotTurn();
+    this.invalidateSuggestion();
     this.talibusStats = { model: 0, fallback: 0, last: null };
     this.gameStateManager.reset();
     this.showdownSummary = null;
