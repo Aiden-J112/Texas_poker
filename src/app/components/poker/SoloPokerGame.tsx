@@ -5,7 +5,7 @@ import { Card } from './Card';
 import { TablePot } from './TablePot';
 import { Card as CardType, HandResult } from './utils';
 import { SimpleGameAdapter, type HumanSuggestion, type TalibusStats } from '@/app/adapters/SimpleGameAdapter';
-import { type BotProfileId, normalizeBotProfileId } from '@/app/ai/config/aiProfiles';
+import { BOT_PROFILE_LABELS, type BotProfileId, normalizeBotProfileId, resizeBotProfiles } from '@/app/ai/config/aiProfiles';
 import type { TalibusFallbackReason } from '@/app/ai/engine/AIDecisionService';
 import { createTalibusBrowserRuntime } from '@/app/ai/talibus/browserRuntime';
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
@@ -60,6 +60,7 @@ interface GameStateData {
     isDealer: boolean;
     isAI: boolean;
     position: string;
+    botProfile?: BotProfileId;
   }>;
   communityCards: CardType[];
   pot: number;
@@ -81,7 +82,7 @@ interface GameStateData {
   canHumanAct: boolean;
   humanValidActions: string[];
   humanSuggestion: HumanSuggestion | null;
-  botProfileId: BotProfileId;
+  botProfiles: BotProfileId[];
   talibusStats: TalibusStats | null;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
@@ -182,15 +183,15 @@ const initialGameState: GameStateData = {
   canHumanAct: false,
   humanValidActions: [],
   humanSuggestion: null,
-  botProfileId: 'simple',
+  botProfiles: resizeBotProfiles(undefined, 2),
   talibusStats: null,
   showdownWinnerId: null,
   showdownReason: null
 };
 
 const clampBots = (bots: number, seats: number) => {
-  const maxBots = Math.max(1, seats - 1);
-  return Math.max(1, Math.min(bots, maxBots));
+  const maxBots = Math.max(0, seats - 1);
+  return Math.max(0, Math.min(bots, maxBots));
 };
 
 const ACTION_LABELS: Record<'fold' | 'check' | 'call' | 'raise', string> = {
@@ -246,7 +247,7 @@ export const SoloPokerGame: React.FC = () => {
   const [gameState, setGameState] = useState<GameStateData>(initialGameState);
   const [seatCount, setSeatCount] = useState(3);
   const [botCount, setBotCount] = useState(2);
-  const [botProfileId, setBotProfileId] = useState<BotProfileId>('simple');
+  const [botProfiles, setBotProfiles] = useState<BotProfileId[]>(() => resizeBotProfiles(undefined, 2));
   const [winnerIds, setWinnerIds] = useState<number[]>([]);
   const [isSplitPot, setIsSplitPot] = useState(false);
   const [handResults, setHandResults] = useState<HandResult[]>([]);
@@ -277,42 +278,53 @@ export const SoloPokerGame: React.FC = () => {
     if (!adapter) return;
     adapter.setOnUpdate(next => {
       setGameState(normalizeAdapterState(next));
-      setBotProfileId(next.botProfileId || 'simple');
+      setBotProfiles(next.botProfiles ?? []);
     });
     const nextState = normalizeAdapterState(adapter.getCurrentState());
     setGameState(nextState);
-    setBotProfileId(nextState.botProfileId || 'simple');
+    setBotProfiles(nextState.botProfiles ?? []);
     return () => {
       adapter.dispose();
       talibusRuntimeRef.current?.dispose();
     };
   }, []);
 
-  const applySetup = useCallback((nextSeatCount: number, nextBotCount: number, nextProfileId: BotProfileId) => {
+  const applySetup = useCallback((nextSeatCount: number, nextBotCount: number, nextProfiles: BotProfileId[]) => {
     const adapter = adapterRef.current;
     if (!adapter) return;
-    adapter.configurePlayers({ seatCount: nextSeatCount, botCount: nextBotCount, botProfileId: nextProfileId });
+    adapter.configurePlayers({ seatCount: nextSeatCount, botCount: nextBotCount, botProfiles: nextProfiles });
   }, []);
 
   const handleSeatCountChange = useCallback((value: number) => {
     const nextSeatCount = Math.min(6, Math.max(2, Math.floor(value)));
     const nextBotCount = clampBots(botCount, nextSeatCount);
+    const nextProfiles = resizeBotProfiles(botProfiles, nextBotCount);
     setSeatCount(nextSeatCount);
     setBotCount(nextBotCount);
-    applySetup(nextSeatCount, nextBotCount, botProfileId);
-  }, [botCount, botProfileId, applySetup]);
+    setBotProfiles(nextProfiles);
+    applySetup(nextSeatCount, nextBotCount, nextProfiles);
+  }, [botCount, botProfiles, applySetup]);
 
   const handleBotCountChange = useCallback((value: number) => {
     const nextBotCount = clampBots(value, seatCount);
+    const nextProfiles = resizeBotProfiles(botProfiles, nextBotCount);
     setBotCount(nextBotCount);
-    applySetup(seatCount, nextBotCount, botProfileId);
-  }, [seatCount, botProfileId, applySetup]);
+    setBotProfiles(nextProfiles);
+    applySetup(seatCount, nextBotCount, nextProfiles);
+  }, [seatCount, botProfiles, applySetup]);
 
-  const handleBotProfileChange = useCallback((value: string) => {
+  const handleBotProfileChange = useCallback((index: number, value: string) => {
+    const nextProfiles = botProfiles.map((profile, slot) => slot === index ? normalizeBotProfileId(value) : profile);
+    setBotProfiles(nextProfiles);
+    applySetup(seatCount, botCount, nextProfiles);
+  }, [seatCount, botCount, botProfiles, applySetup]);
+
+  const handleAllBotProfilesChange = useCallback((value: string) => {
     const nextProfileId = normalizeBotProfileId(value);
-    setBotProfileId(nextProfileId);
-    applySetup(seatCount, botCount, nextProfileId);
-  }, [seatCount, botCount, applySetup]);
+    const nextProfiles = botProfiles.slice(0, botCount).map(() => nextProfileId);
+    setBotProfiles(nextProfiles);
+    applySetup(seatCount, botCount, nextProfiles);
+  }, [seatCount, botCount, botProfiles, applySetup]);
 
   const startGame = useCallback(() => {
     const adapter = adapterRef.current;
@@ -369,7 +381,8 @@ export const SoloPokerGame: React.FC = () => {
         chipsInPot: player.chipsInPot || 0,
         isDealer: player.isDealer || false,
         seatIndex: relativeSeat,
-        position: getPositionByIndex(relativeSeat, seatCount)
+        position: getPositionByIndex(relativeSeat, seatCount),
+        botProfile: player.botProfile
       };
     });
   }, [playersWithSeat, seatCount]);
@@ -524,6 +537,7 @@ export const SoloPokerGame: React.FC = () => {
                   isMe={player.id === 0}
                   isDealer={player.isDealer || false}
                   gameStage={gameState.stage}
+                  botProfile={player.botProfile}
                 />
               ) : (
                 <div className="flex flex-col items-center gap-2 opacity-60">
@@ -614,7 +628,7 @@ export const SoloPokerGame: React.FC = () => {
             <div className="poker-lobby-panel bg-black/70 border border-white/10 rounded-2xl shadow-2xl">
               <div className="text-center text-white text-xl md:text-2xl font-bold mb-6">单机模式</div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="flex flex-col gap-2">
                   <label htmlFor="seat-count" className="text-xs uppercase tracking-widest text-slate-300">Seats</label>
                   <select
@@ -646,20 +660,52 @@ export const SoloPokerGame: React.FC = () => {
                     ))}
                   </select>
                 </div>
+              </div>
 
-                <div className="flex flex-col gap-2">
-                  <label htmlFor="bot-profile" className="text-xs uppercase tracking-widest text-slate-300">Bot 策略</label>
-                  <select
-                    id="bot-profile"
-                    value={botProfileId}
-                    onChange={event => handleBotProfileChange(event.target.value)}
-                    className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
-                  >
-                    <option value="simple">简单</option>
-                    <option value="jax">Jax</option>
-                    <option value="talibus">Talibus</option>
-                  </select>
+              <div className="mt-4 flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs uppercase tracking-widest text-slate-300">Bot 档位</span>
+                  <label className="flex items-center gap-2 text-xs text-slate-300">
+                    全部设为
+                    <select
+                      aria-label="全部设为"
+                      value=""
+                      disabled={botCount === 0}
+                      onChange={event => {
+                        if (event.target.value) handleAllBotProfilesChange(event.target.value);
+                      }}
+                      className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-40"
+                    >
+                      <option value="">选择档位</option>
+                      {Object.entries(BOT_PROFILE_LABELS).map(([value, label]) => (
+                        <option key={value} value={value}>{label}</option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
+
+                {botCount === 0 ? (
+                  <div className="text-xs text-slate-400">当前没有电脑玩家，增加后第一个默认为 Talibus。</div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+                    {Array.from({ length: botCount }, (_, index) => (
+                      <div key={`bot-profile-${index}`} className="flex flex-col gap-1">
+                        <label htmlFor={`bot-profile-${index}`} className="text-xs text-slate-300">Bot {index + 1}</label>
+                        <select
+                          id={`bot-profile-${index}`}
+                          aria-label={`Bot ${index + 1} 策略`}
+                          value={botProfiles[index] ?? 'simple'}
+                          onChange={event => handleBotProfileChange(index, event.target.value)}
+                          className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
+                        >
+                          {Object.entries(BOT_PROFILE_LABELS).map(([value, label]) => (
+                            <option key={value} value={value}>{label}</option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="mt-4 text-sm text-slate-200">
@@ -691,8 +737,10 @@ export const SoloPokerGame: React.FC = () => {
       </div>
       <div className="poker-sidebar">
       {gameState.stage !== 'idle' && (
-        <div role="status" aria-label="当前行动者" className="poker-turn-status">
-          当前行动者：{gameState.stage === 'showdown' ? '本手已结束' : legacyPlayers.find(player => player.id === gameState.currentPlayerId)?.name || '等待行动'}
+        <div className="poker-turn-status">
+          <div role="status" aria-label="当前行动者">
+            当前行动者：{gameState.stage === 'showdown' ? '本手已结束' : legacyPlayers.find(player => player.id === gameState.currentPlayerId)?.name || '等待行动'}
+          </div>
           {gameState.talibusStats && (
             <span
               className="block text-xs text-slate-300"

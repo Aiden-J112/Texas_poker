@@ -55,7 +55,9 @@ async function soloSetup(page, seats) {
   await page.goto(soloUrl);
   await page.getByLabel('Seats', { exact: true }).selectOption(String(seats));
   await page.getByLabel('Bots', { exact: true }).selectOption(String(seats - 1));
-  for (const name of ['Seats', 'Bots', 'Bot 策略']) await reachable(page.getByLabel(name, { exact: true }), true);
+  for (const name of ['Seats', 'Bots', '全部设为', 'Bot 1 策略']) await reachable(page.getByLabel(name, { exact: true }), true);
+  // Keep the layout check deterministic: rule-based bots answer suggestions synchronously.
+  await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
   const start = page.getByRole('button', { name: 'Start Game', exact: true });
   await reachable(start, true); await start.click();
   return { cleanup: async () => {}, sent: [], states: [] };

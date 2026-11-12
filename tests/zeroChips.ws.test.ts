@@ -62,11 +62,6 @@ async function finishByChecking(table: Awaited<ReturnType<typeof createTable>>) 
     assert.equal(reply.type, 'error');
     assert.match(reply.message, /返回大厅/);
     assert.deepEqual(a.latestState(), result);
-    const profileAfter = a.messages.length;
-    a.send({ type: 'configure_room', seatCount: 3, botCount: 0, botProfile: 'jax' });
-    const profile = await a.waitFor(message => message.type === 'room_state', profileAfter);
-    assert.equal(profile.botProfile, 'jax');
-    assert.deepEqual(a.latestState(), result, 'profile settings never buy in again');
     const newcomer = await GameClient.connect(table.url);
     newcomer.send({ type: 'join_room', code: table.host.code });
     const joinError = await newcomer.waitFor(message => message.type === 'error');

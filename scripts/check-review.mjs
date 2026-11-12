@@ -40,7 +40,7 @@ export async function checkReviewScenario({ scenario, urls, output, results, err
         const seats = scenario === 'short-blind-call' ? 2 : 3;
         await page.getByLabel('Seats', { exact: true }).selectOption(String(seats));
         await page.getByLabel('Bots', { exact: true }).selectOption(String(seats - 1));
-        await page.getByLabel('Bot 策略', { exact: true }).selectOption('simple');
+        await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
         const startHand = async name => {
           // Fix deck shuffling only. Animation ids need distinct random values
           // while a hand runs, otherwise this fixture creates duplicate keys.

@@ -25,7 +25,7 @@ const outputFor = (probabilities: Record<number, number>) => {
 
 const startTalibusTable = (options: ConstructorParameters<typeof SimpleGameAdapter>[0]) => {
   const adapter = new SimpleGameAdapter({ decideBotAction: () => ({ action: 'call' }), ...options });
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfileId: 'talibus' });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus'] });
   assert.equal(adapter.startGame(), true);
   return adapter;
 };
@@ -106,7 +106,7 @@ for (const scenario of [
     decideBotAction: () => ({ action: 'call' }),
     talibus: { infer: async () => outputFor({ 2: 1 }) }
   });
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfileId: 'talibus' });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus'] });
   (adapter as unknown as { suggestionDecisionService: AIDecisionService }).suggestionDecisionService.decideSuggestionAction = async () => {
     throw new Error('unexpected decision failure');
   };
@@ -153,17 +153,33 @@ for (const scenario of [
   adapter.dispose();
 }
 
-// Simple and Jax tables keep synchronous suggestions, and only they carry Jax insights.
-for (const profileId of ['simple', 'jax'] as const) {
+// Suggestions never drop below Jax: simple tables still answer with Jax.
+for (const botProfiles of [['simple'], ['jax']] as const) {
   const adapter = new SimpleGameAdapter();
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfileId: profileId });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: [...botProfiles] });
   assert.equal(adapter.startGame(), true);
   const state = adapter.getCurrentState();
   assert.equal(state.humanSuggestion?.status, 'ready');
-  assert.equal(state.humanSuggestion?.source, profileId);
+  assert.equal(state.humanSuggestion?.source, 'jax');
   assert(state.humanValidActions.includes(state.humanSuggestion!.action!));
-  assert(state.humanSuggestion?.insights, `${profileId} keeps its existing insight panel`);
+  assert(state.humanSuggestion?.insights, 'Jax suggestions keep the insight panel');
   assert.equal(state.humanSuggestion?.distribution, undefined);
+  adapter.dispose();
+}
+
+// A mixed table uses the strongest slot for suggestions: one Talibus bot makes them Talibus.
+{
+  const pending: Array<(output: Float32Array) => void> = [];
+  const adapter = new SimpleGameAdapter({
+    decideBotAction: () => ({ action: 'call' }),
+    talibus: { infer: () => new Promise(resolve => pending.push(resolve)) }
+  });
+  adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfiles: ['jax', 'talibus'] });
+  assert.equal(adapter.startGame(), true);
+  const loading = adapter.getCurrentState();
+  assert.equal(loading.humanSuggestion?.status, 'loading');
+  assert.equal(loading.humanSuggestion?.source, 'talibus');
+  assert.deepEqual(loading.botProfiles, ['jax', 'talibus']);
   adapter.dispose();
 }
 

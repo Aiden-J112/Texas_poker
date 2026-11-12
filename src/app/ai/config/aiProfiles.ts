@@ -4,6 +4,21 @@ import { AIStyleProfile } from '../strategy/styleProfile';
 export type AIProfileId = 'simple' | 'jax';
 export type BotProfileId = AIProfileId | 'talibus';
 
+/** Strength order only: simple < jax < talibus. */
+const BOT_PROFILE_ORDER: readonly BotProfileId[] = ['simple', 'jax', 'talibus'];
+
+export const BOT_PROFILE_LABELS: Record<BotProfileId, string> = {
+  simple: '简单',
+  jax: 'Jax',
+  talibus: 'Talibus'
+};
+
+const DEFAULT_FIRST_BOT_PROFILE: BotProfileId = 'talibus';
+
+/** Talibus seats keep Jax as the rule-based fallback. */
+export const getRuleProfileId = (profileId: BotProfileId): AIProfileId =>
+  profileId === 'talibus' ? 'jax' : profileId;
+
 export interface AIStrategyRules {
   usePreflopRangeFilter: boolean;
   useThreeBbResponse: boolean;
@@ -81,6 +96,38 @@ export const normalizeProfileId = (value?: string): AIProfileId =>
 
 export const normalizeBotProfileId = (value?: string): BotProfileId =>
   value === 'talibus' ? 'talibus' : normalizeProfileId(value);
+
+const getStrongestBotProfile = (
+  profiles: readonly BotProfileId[],
+  fallback: BotProfileId = 'simple'
+): BotProfileId => profiles.reduce<BotProfileId>(
+  (strongest, profile) => BOT_PROFILE_ORDER.indexOf(profile) > BOT_PROFILE_ORDER.indexOf(strongest) ? profile : strongest,
+  fallback
+);
+
+/**
+ * Solves the lobby default for each bot slot: the first bot is Talibus, later slots inherit
+ * the strongest existing slot. Existing selections keep their order.
+ */
+export const resizeBotProfiles = (profiles: readonly BotProfileId[] | undefined, botCount: number): BotProfileId[] => {
+  const count = Math.max(0, Math.floor(botCount));
+  const next = (profiles ?? []).slice(0, count).map(profile => normalizeBotProfileId(profile));
+  while (next.length < count) {
+    next.push(next.length === 0 ? DEFAULT_FIRST_BOT_PROFILE : getStrongestBotProfile(next));
+  }
+  return next;
+};
+
+/** Protocol fallback only: missing or short remote arrays are padded with simple. */
+export const normalizeBotProfiles = (value: unknown, botCount: number): BotProfileId[] =>
+  Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) =>
+    normalizeBotProfileId(Array.isArray(value) && typeof value[index] === 'string' ? value[index] : undefined));
+
+/** Solo suggestions never drop below Jax, even when every bot is simple. */
+export const getSuggestionProfileId = (profiles: readonly BotProfileId[]): BotProfileId => {
+  const strongest = getStrongestBotProfile(profiles, 'simple');
+  return strongest === 'talibus' ? 'talibus' : 'jax';
+};
 
 export const getAIProfile = (profileId: AIProfileId): AIProfile => {
   const profile = AI_PROFILES[profileId];

@@ -47,7 +47,7 @@ try {
   if (await soloTab.isVisible()) await soloTab.click();
   await page.getByLabel('Seats', { exact: true }).selectOption('6');
   await page.getByLabel('Bots', { exact: true }).selectOption('5');
-  await page.getByLabel('Bot 策略', { exact: true }).selectOption('talibus');
+  await page.getByLabel('全部设为', { exact: true }).selectOption('talibus');
   const showdown = page.getByRole('region', { name: '本手结算', exact: true });
   const humanAction = page.getByRole('button', {
     name: /^(Check|Call \d+( \(All-in\))?)$/,
@@ -121,7 +121,7 @@ try {
   });
   await loadingPage.goto(base);
   await loadingPage.getByLabel('Seats', { exact: true }).selectOption('2');
-  await loadingPage.getByLabel('Bot 策略', { exact: true }).selectOption('talibus');
+  await loadingPage.getByLabel('全部设为', { exact: true }).selectOption('talibus');
   await loadingPage.getByRole('button', { name: 'Start Game', exact: true }).click();
   await loadingPage.getByText('AI 建议', { exact: true }).click();
   const loadingPanel = loadingPage.getByTestId('suggestion-panel');
@@ -144,7 +144,7 @@ try {
   await missingModel.route(modelRoute, route => route.fulfill({ status: 404, body: 'model unavailable' }));
   await missingModel.goto(base);
   await missingModel.getByLabel('Seats', { exact: true }).selectOption('2');
-  await missingModel.getByLabel('Bot 策略', { exact: true }).selectOption('talibus');
+  await missingModel.getByLabel('全部设为', { exact: true }).selectOption('talibus');
   await missingModel.getByRole('button', { name: 'Start Game', exact: true }).click();
   await missingModel.getByText('AI 建议', { exact: true }).click();
   const fallbackSuggestion = missingModel.getByTestId('suggestion-panel');

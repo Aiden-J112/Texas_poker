@@ -42,7 +42,7 @@ async function withTable(options: PokerOptions, seatCount: number, run: (table: 
 async function joinTable(url: string, seatCount: number) {
   const host = await GameClient.connect(url);
   const guest = await GameClient.connect(url);
-  host.send({ type: 'create_room', seatCount, botCount: seatCount - 2, botProfile: 'talibus' });
+  host.send({ type: 'create_room', seatCount, botCount: seatCount - 2, botProfiles: Array.from({ length: seatCount - 2 }, () => 'talibus') });
   const joined = await host.waitFor(message => message.type === 'room_joined');
   guest.send({ type: 'join_room', code: joined.code });
   const guestJoined = await guest.waitFor(message => message.type === 'room_joined');
@@ -114,7 +114,7 @@ const action = (client: GameClient, type: string, amount?: number) =>
       await host.waitFor(message => message.type === 'room_left', before);
       assert.ok(nextBot.signal.aborted);
       const reopenAt = host.messages.length;
-      host.send({ type: 'create_room', seatCount: 4, botCount: 3, botProfile: 'talibus' });
+      host.send({ type: 'create_room', seatCount: 4, botCount: 3, botProfiles: ['talibus', 'talibus', 'talibus'] });
       const reopened = await host.waitFor(message => message.type === 'room_joined', reopenAt);
       assert.equal(reopened.code, joined.code, 'the fixed random source reuses the closed room code');
       host.send({ type: 'start_game' });
@@ -246,21 +246,24 @@ for (const profile of [undefined, 'simple', 'jax'] as const) {
   });
   try {
     const host = await GameClient.connect(poker.url);
-    host.send({ type: 'create_room', seatCount: 2, botCount: 1, botProfile: profile });
+    host.send({ type: 'create_room', seatCount: 2, botCount: 1, botProfiles: profile ? [profile] : undefined });
     const expected = profile ?? 'simple';
     const joined = await host.waitFor(message => message.type === 'room_joined');
-    assert.equal(joined.botProfile, expected);
+    assert.deepEqual(joined.botProfiles, [expected]);
     host.send({ type: 'start_game' });
     const opening = await actor(host);
     const nextProfile = expected === 'simple' ? 'jax' : 'simple';
-    host.send({ type: 'configure_room', seatCount: 2, botCount: 1, botProfile: nextProfile });
-    await host.waitFor(message => message.type === 'room_state' && message.botProfile === nextProfile);
+    const lockCursor = host.messages.length;
+    host.send({ type: 'configure_room', seatCount: 2, botCount: 1, botProfiles: [nextProfile] });
+    const locked = await host.waitFor(message => message.type === 'error', lockCursor);
+    assert.match(locked.message, /档位保持不变/);
+    assert.deepEqual(host.latestState().botProfiles, [expected], 'the table keeps its locked profiles');
 
     const cursor = host.messages.length;
     action(host, 'call');
     const advanced = await host.waitFor(message => message.type === 'game_state' &&
       (message.state.stage !== 'pre-flop' || message.state.currentBet > opening.currentBet), cursor);
-    assert.equal(advanced.state.botProfile, expected, 'the active strategy changes only on the next hand');
+    assert.deepEqual(advanced.state.botProfiles, [expected]);
     if (advanced.state.stage !== 'showdown') {
       await actor(host, host.messages.indexOf(advanced));
       action(host, 'fold');
@@ -269,7 +272,7 @@ for (const profile of [undefined, 'simple', 'jax'] as const) {
     const next = host.messages.length;
     host.send({ type: 'start_game', handNumber: settled.handNumber });
     const newHand = (await host.waitFor(message => message.type === 'game_state' && message.state.handNumber > settled.handNumber, next)).state;
-    assert.equal(newHand.botProfile, nextProfile);
+    assert.deepEqual(newHand.botProfiles, [expected], 'profiles stay unchanged in later hands');
     assert.equal(talibusCalls, 0, 'rule-based rooms never call the model');
     assert.equal(talibusEvents, 0, 'rule-based rooms emit no Talibus decisions');
   } finally {
@@ -278,4 +281,4 @@ for (const profile of [undefined, 'simple', 'jax'] as const) {
 }
 
 console.log('PASS Talibus WS timeout, late reply, duplicate start, guest leave, room close, short all-in, side pot and seated spectator');
-console.log('PASS WS default simple and explicit simple/Jax still play and apply configuration at the next hand');
+console.log('PASS WS default simple, explicit simple/Jax profiles and the started-room profile lock');

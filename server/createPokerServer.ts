@@ -6,7 +6,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { GameStateManager } from '../src/app/services/GameStateManager';
 import { AIDecisionService, type AIAction, type TalibusFallbackReason } from '../src/app/ai/engine/AIDecisionService';
 import { applyTalibusAction, safeBotAction, tryBotDecision } from '../src/app/ai/engine/botAction';
-import { BotProfileId, normalizeBotProfileId } from '../src/app/ai/config/aiProfiles';
+import { BotProfileId, getRuleProfileId, normalizeBotProfiles } from '../src/app/ai/config/aiProfiles';
 import type { GameStateSnapshot, PlayerState } from '../src/app/types/gameTypes';
 import { allocateShowdownPots, solveShowdownHand } from '../src/app/services/potPayouts';
 import type { LocalGameOptions } from '../src/app/types/localGameOptions';
@@ -25,7 +25,7 @@ interface ClientMessage extends ClientMessageBase {
   name?: string;
   seatCount?: number;
   botCount?: number;
-  botProfile?: BotProfileId;
+  botProfiles?: BotProfileId[];
   action?: 'fold' | 'check' | 'call' | 'raise';
   amount?: number;
   handNumber?: number;
@@ -38,6 +38,7 @@ interface RoomPlayerInfo {
   name: string;
   isAI: boolean;
   seatIndex: number;
+  botProfile?: BotProfileId;
 }
 
 interface RoomStatePayload {
@@ -46,7 +47,7 @@ interface RoomStatePayload {
   hostId: number;
   seatCount: number;
   botCount: number;
-  botProfile: BotProfileId;
+  botProfiles: BotProfileId[];
   players: RoomPlayerInfo[];
 }
 
@@ -58,7 +59,7 @@ interface RoomJoinedPayload {
   hostId: number;
   seatCount: number;
   botCount: number;
-  botProfile: BotProfileId;
+  botProfiles: BotProfileId[];
 }
 
 interface ErrorPayload {
@@ -120,6 +121,7 @@ interface AdapterState {
     isAI: boolean;
     position: string;
     seatIndex: number;
+    botProfile?: BotProfileId;
   }>;
   communityCards: Array<{ suit: string; rank: string; id?: string }>;
   pot: number;
@@ -133,7 +135,7 @@ interface AdapterState {
   showdownSummary: ShowdownSummary | null;
   canHumanAct: boolean;
   humanValidActions: string[];
-  botProfile: BotProfileId;
+  botProfiles: BotProfileId[];
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
 }
@@ -143,7 +145,7 @@ interface GameStatePayload {
   code: string;
   seatCount: number;
   botCount: number;
-  botProfile: BotProfileId;
+  botProfiles: BotProfileId[];
   serverTime: number;
   state: AdapterState;
 }
@@ -162,12 +164,11 @@ interface Room {
   hostId: number;
   seatCount: number;
   botCount: number;
-  botProfile: BotProfileId;
+  botProfiles: BotProfileId[];
   connections: Map<number, ConnectionInfo>;
   joinOrder: number[];
   game: GameStateManager | null;
   aiDecisionService: AIDecisionService | null;
-  activeBotProfile: BotProfileId;
   pendingBotTurn: AbortController | null;
   pendingStageTransition: NodeJS.Timeout | null;
   pendingNextHand: { deadline: number; timer: NodeJS.Timeout } | null;
@@ -214,7 +215,6 @@ let nextMembershipId = 1;
 
 const DEFAULT_SEAT_COUNT = 3;
 const DEFAULT_BOT_COUNT = 1;
-const DEFAULT_BOT_PROFILE: BotProfileId = 'simple';
 const MAX_SEAT_COUNT = 6;
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const NEXT_HAND_DELAY_MS = 10_000;
@@ -298,12 +298,18 @@ const getRoomSeatAssignments = (room: Room): RoomPlayerInfo[] => {
       id: -1000 - i,
       name: `Bot ${i + 1}`,
       isAI: true,
-      seatIndex
+      seatIndex,
+      botProfile: room.botProfiles[i]
     });
     seatIndex += 1;
   }
 
   return players;
+};
+
+const getBotProfileForPlayer = (room: Room, playerId: number): BotProfileId => {
+  const slotIndex = room.botPlayerIds.indexOf(playerId);
+  return slotIndex >= 0 ? room.botProfiles[slotIndex] ?? 'simple' : 'simple';
 };
 
 const buildRoomState = (room: Room): RoomStatePayload => {
@@ -312,7 +318,13 @@ const buildRoomState = (room: Room): RoomStatePayload => {
         const isAI = room.botPlayerIds.includes(playerId);
         const connection = room.connections.get(playerId);
         const name = connection?.name ?? (isAI ? `Bot ${room.botPlayerIds.indexOf(playerId) + 1}` : `Player ${playerId}`);
-        return { id: playerId, name, isAI, seatIndex };
+        return {
+          id: playerId,
+          name,
+          isAI,
+          seatIndex,
+          botProfile: isAI ? getBotProfileForPlayer(room, playerId) : undefined
+        };
       })
     : getRoomSeatAssignments(room);
 
@@ -322,7 +334,7 @@ const buildRoomState = (room: Room): RoomStatePayload => {
     hostId: room.hostId,
     seatCount: room.seatCount,
     botCount: room.botCount,
-    botProfile: room.botProfile,
+    botProfiles: [...room.botProfiles],
     players
   };
 };
@@ -516,7 +528,8 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
       isDealer: player.isDealer || false,
       isAI: player.isAI ?? false,
       position: player.position || `Seat ${seatIndex + 1}`,
-      seatIndex
+      seatIndex,
+      botProfile: player.isAI ? getBotProfileForPlayer(room, player.id) : undefined
     };
   });
 
@@ -546,7 +559,7 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
     showdownSummary,
     canHumanAct,
     humanValidActions,
-    botProfile: room.activeBotProfile,
+    botProfiles: [...room.botProfiles],
     showdownWinnerId,
     showdownReason
   };
@@ -575,7 +588,7 @@ const broadcastGameState = (room: Room) => {
       code: room.code,
       seatCount: room.seatCount,
       botCount: room.botCount,
-      botProfile: room.activeBotProfile,
+      botProfiles: [...room.botProfiles],
       serverTime,
       state
     };
@@ -667,6 +680,8 @@ const runBotAction = (room: Room, playerId: number): boolean => {
     return true;
   }
 
+  const botProfile = getBotProfileForPlayer(room, playerId);
+  service.setProfile(getRuleProfileId(botProfile));
   const botDecision = options.decideBotAction?.(snapshot, playerId, validActions)
     ?? tryBotDecision(() => service.decideAction(snapshot, playerId, validActions));
   if (botDecision && executeAction(room, playerId, botDecision.action, botDecision.amount ?? 0)) return true;
@@ -770,6 +785,7 @@ const runTalibusTurn = async (room: Room, game: GameStateManager, playerId: numb
   const turn = new AbortController();
   room.pendingBotTurn = turn;
   const { handNumber } = room;
+  service.setProfile('jax');
   const state = game.getSnapshot();
   const snapshot = {
     ...state,
@@ -844,7 +860,8 @@ const autoPlayFromCurrentTurn = (room: Room) => {
       return;
     }
 
-    if (room.activeBotProfile === 'talibus' && !options.decideBotAction) {
+    const botProfile = getBotProfileForPlayer(room, currentPlayer.id);
+    if (botProfile === 'talibus' && !options.decideBotAction) {
       const validActions = room.game.getValidActions(currentPlayer.id);
       if (validActions.length > 0) {
         void runTalibusTurn(room, room.game, currentPlayer.id, validActions).catch(() => {
@@ -854,7 +871,7 @@ const autoPlayFromCurrentTurn = (room: Room) => {
       }
     }
 
-    if (room.activeBotProfile === 'jax' && !options.decideBotAction) {
+    if (botProfile === 'jax' && !options.decideBotAction) {
       scheduleJaxTurn(room, room.game, currentPlayer.id);
       return;
     }
@@ -898,8 +915,7 @@ const handleStartGame = (room: Room) => {
   clearNextHandCountdown(room);
   clearPendingBotTurn(room);
   room.handNumber = nextHandNumber++;
-  room.activeBotProfile = room.botProfile;
-  const decisionProfile = room.activeBotProfile === 'talibus' ? 'jax' : room.activeBotProfile;
+  // Bots keep their slot profiles for the whole room; the shared service switches per turn.
   const decisionOptions = { onJaxRangeDecision: options.onJaxRangeDecision };
   room.resolvedShowdownHandNumber = -1;
   room.showdownSummary = null;
@@ -915,7 +931,7 @@ const handleStartGame = (room: Room) => {
       }
     }
 
-    room.aiDecisionService = AIDecisionService.fromProfile(decisionProfile, -1, decisionOptions);
+    room.aiDecisionService = AIDecisionService.fromProfile('jax', -1, decisionOptions);
     room.aiDecisionService.resetLearning();
 
     const started = room.game.startGame(room.departedPlayerIds);
@@ -941,7 +957,7 @@ const handleStartGame = (room: Room) => {
     maxPlayers: room.seatCount,
     startingChips: 1000
   });
-  room.aiDecisionService = AIDecisionService.fromProfile(decisionProfile, -1, decisionOptions);
+  room.aiDecisionService = AIDecisionService.fromProfile('jax', -1, decisionOptions);
   room.aiDecisionService.resetLearning();
   room.seatIndexByPlayerId.clear();
   room.botPlayerIds = [];
@@ -1131,19 +1147,18 @@ wss.on('connection', ws => {
 
         const seatCount = normalizeSeatCount(payload.seatCount);
         const botCount = normalizeBotCount(seatCount, payload.botCount);
-        const botProfile = normalizeBotProfileId(payload.botProfile || DEFAULT_BOT_PROFILE);
+        const botProfiles = normalizeBotProfiles(payload.botProfiles, botCount);
 
         const room: Room = {
           code,
           hostId: connection.id,
           seatCount,
           botCount,
-          botProfile,
+          botProfiles,
           connections: new Map([[connection.id, connection]]),
           joinOrder: [connection.id],
           game: null,
           aiDecisionService: null,
-          activeBotProfile: botProfile,
           pendingBotTurn: null,
           pendingStageTransition: null,
           pendingNextHand: null,
@@ -1170,7 +1185,7 @@ wss.on('connection', ws => {
           hostId: room.hostId,
           seatCount: room.seatCount,
           botCount: room.botCount,
-          botProfile: room.botProfile
+          botProfiles: [...room.botProfiles]
         };
         send(ws, joinedPayload);
         broadcastRoom(room, buildRoomState(room));
@@ -1216,7 +1231,7 @@ wss.on('connection', ws => {
           hostId: room.hostId,
           seatCount: room.seatCount,
           botCount: room.botCount,
-          botProfile: room.botProfile
+          botProfiles: [...room.botProfiles]
         };
         send(ws, joinedPayload);
         broadcastRoom(room, buildRoomState(room));
@@ -1256,10 +1271,17 @@ wss.on('connection', ws => {
           sendError(ws, '本桌已开始，座位与参与名单保持不变；请返回大厅重新建房。');
           return;
         }
-        const botProfile = normalizeBotProfileId(payload.botProfile || room.botProfile);
+        const botProfiles = normalizeBotProfiles(
+          payload.botProfiles !== undefined ? payload.botProfiles : room.botProfiles,
+          botCount
+        );
+        if (room.game && botProfiles.some((profile, index) => profile !== room.botProfiles[index])) {
+          sendError(ws, '本桌已开始，电脑玩家档位保持不变；请返回大厅重新建房。');
+          return;
+        }
         room.seatCount = seatCount;
         room.botCount = botCount;
-        room.botProfile = botProfile;
+        room.botProfiles = botProfiles;
         broadcastRoom(room, buildRoomState(room));
         return;
       }

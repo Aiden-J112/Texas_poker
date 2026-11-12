@@ -22,39 +22,81 @@ const expect = (actual: any) => ({
       throw new Error(`Expected ${expected} but got ${actual}`);
     }
   },
-  toContain: (expected: any) => {
-    if (!Array.isArray(actual) || !actual.includes(expected)) {
-      throw new Error(`Expected ${JSON.stringify(actual)} to contain ${expected}`);
+  toEqual: (expected: any) => {
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+      throw new Error(`Expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
     }
   }
 });
 
-describe('SimpleGameAdapter profile wiring', () => {
-  test('defaults to simple profile and can switch bot profile to jax', () => {
+describe('SimpleGameAdapter per-slot bot profiles', () => {
+  test('defaults every bot slot to Talibus and exposes seat mappings', () => {
     const adapter = new SimpleGameAdapter();
     const initial = adapter.getCurrentState();
-    expect(initial.botProfileId).toBe('simple');
-
-    adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfileId: 'jax' });
-    const switched = adapter.getCurrentState();
-    expect(switched.botProfileId).toBe('jax');
+    expect(initial.botProfiles).toEqual(['talibus', 'talibus']);
+    expect(initial.players.find(player => player.id === 1)?.botProfile).toBe('talibus');
+    expect(initial.players.find(player => player.id === 2)?.botProfile).toBe('talibus');
+    expect(initial.players.find(player => player.id === 0)?.botProfile).toBe(undefined);
   });
 
-  test('human suggestion stays available with profile switching', () => {
+  test('keeps mixed per-slot profiles for the table', () => {
     const adapter = new SimpleGameAdapter();
-    adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfileId: 'jax' });
-    adapter.startGame();
+    adapter.configurePlayers({
+      seatCount: 4,
+      botCount: 3,
+      botProfiles: ['simple', 'jax', 'simple']
+    });
 
     const state = adapter.getCurrentState();
-    if (state.canHumanAct) {
-      if (!state.humanSuggestion) {
-        throw new Error('Expected suggestion when human can act.');
-      }
-      expect(state.humanSuggestion.status).toBe('ready');
-      expect(state.humanSuggestion.source).toBe('jax');
-      expect(state.humanValidActions).toContain(state.humanSuggestion.action);
-    } else {
-      expect(state.humanSuggestion).toBe(null);
-    }
+    expect(state.botProfiles).toEqual(['simple', 'jax', 'simple']);
+    expect(state.players.find(player => player.id === 1)?.botProfile).toBe('simple');
+    expect(state.players.find(player => player.id === 2)?.botProfile).toBe('jax');
+    expect(state.players.find(player => player.id === 3)?.botProfile).toBe('simple');
+  });
+
+  test('first bot from an empty table defaults to Talibus and later slots inherit the strongest', () => {
+    const adapter = new SimpleGameAdapter();
+    adapter.configurePlayers({ seatCount: 4, botCount: 0 });
+    expect(adapter.getCurrentState().botProfiles).toEqual([]);
+
+    adapter.configurePlayers({ seatCount: 4, botCount: 1 });
+    expect(adapter.getCurrentState().botProfiles).toEqual(['talibus']);
+
+    adapter.configurePlayers({ seatCount: 4, botCount: 3 });
+    expect(adapter.getCurrentState().botProfiles).toEqual(['talibus', 'talibus', 'talibus']);
+  });
+
+  test('reconfiguring without profiles restores the default all-Talibus slots', () => {
+    const adapter = new SimpleGameAdapter();
+    adapter.configurePlayers({
+      seatCount: 4,
+      botCount: 3,
+      botProfiles: ['simple', 'jax', 'simple']
+    });
+    adapter.configurePlayers({ seatCount: 4, botCount: 3 });
+    expect(adapter.getCurrentState().botProfiles).toEqual(['talibus', 'talibus', 'talibus']);
+  });
+
+  test('new slots after shrinking inherit the strongest remaining profile', () => {
+    const adapter = new SimpleGameAdapter();
+    adapter.configurePlayers({
+      seatCount: 4,
+      botCount: 3,
+      botProfiles: ['simple', 'jax', 'talibus']
+    });
+
+    adapter.configurePlayers({
+      seatCount: 4,
+      botCount: 2,
+      botProfiles: adapter.getCurrentState().botProfiles
+    });
+    expect(adapter.getCurrentState().botProfiles).toEqual(['simple', 'jax']);
+
+    adapter.configurePlayers({
+      seatCount: 4,
+      botCount: 3,
+      botProfiles: adapter.getCurrentState().botProfiles
+    });
+    expect(adapter.getCurrentState().botProfiles).toEqual(['simple', 'jax', 'jax']);
   });
 });

@@ -37,7 +37,7 @@ try {
       talibus: { infer, random: () => 0.5 }
     });
     const n = stacks.length;
-    adapter.configurePlayers({ seatCount: n, botCount: n - 1, botProfileId: 'talibus' });
+    adapter.configurePlayers({ seatCount: n, botCount: n - 1, botProfiles: Array.from({ length: n - 1 }, () => 'talibus') });
     try {
       assert.equal(adapter.startGame(), true);
       const deadline = performance.now() + 7000;

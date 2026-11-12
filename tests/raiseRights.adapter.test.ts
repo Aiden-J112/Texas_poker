@@ -21,7 +21,7 @@ for (const profile of ['simple', 'jax'] as const) {
     }
   });
   try {
-    adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfileId: profile });
+    adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfiles: [profile, profile] });
     const updates: string[] = [];
     adapter.setOnUpdate(state => updates.push(`${state.stage}:${state.currentBet}`));
     assert.equal(adapter.startGame(), true);

@@ -33,7 +33,7 @@
 | [issue-tracker.md](agents/issue-tracker.md) | 本仓库 GitHub Issues 的读写、任务推进和依赖约定 |
 | [triage-labels.md](agents/triage-labels.md) | 五个分诊角色与实际 GitHub 标签映射 |
 | [domain.md](agents/domain.md) | single-context 布局及术语表、ADR 的阅读规则 |
-| [docs/adr/](adr/) | 已确定的重要架构决策；当前只有目录占位，尚无正式 ADR |
+| [docs/adr/](adr/) | 已确定的重要架构决策；当前包含 [逐电脑玩家设置 AI 档位](adr/0001-per-bot-ai-profiles.md) |
 
 setup 初始化已完成；后续可直接编辑 `docs/agents/*.md`，切换 tracker 或重新初始化时再运行 setup。
 `to-tickets`、`triage`、`to-spec` 等工程技能读取这些配置；初始化不表示已经拆票或开始 APK 开发。
@@ -75,7 +75,7 @@ setup 初始化已完成；后续可直接编辑 `docs/agents/*.md`，切换 tra
 
 ## 6. 维护时机
 
-- 方向、工作顺序或重要边界改变：更新入口记忆和相关规划。
+- 方向、工作顺序或重要边界改变：更新入口记忆和相关规划；条目上限与删除规则见入口记忆「维护约定」，本索引不重复维护。
 - 关键修复：按入口记忆同步阶段梳理、BUG 记录，并在对应 Issue 记录验收证据。
 - 新增或迁移文档：更新本索引及相关入口；文件夹变动按用户要求先说明方案并确认。
 - 记录验证结果时写明日期、命令／设备、通过范围与未完成部分；历史记录保留其当时语境。

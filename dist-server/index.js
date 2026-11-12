@@ -1,9 +1,53 @@
+import {
+  TALIBUS_ACTION_COUNT,
+  TALIBUS_INPUT_SIZE
+} from "./chunk-UOL5MLAX.js";
+
 // server/createPokerServer.ts
 import express from "express";
 import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
 import { WebSocketServer, WebSocket } from "ws";
+
+// src/app/services/potLayers.ts
+function buildPotLayers(contributions) {
+  const committed = contributions.filter((entry) => entry.committed > 0);
+  const amounts = committed.map((entry) => entry.committed);
+  const maxCommitment = Math.max(0, ...amounts);
+  for (const { eligibleThrough } of contributions) {
+    if (eligibleThrough !== void 0 && eligibleThrough > 0 && eligibleThrough < maxCommitment) {
+      amounts.push(eligibleThrough);
+    }
+  }
+  const levels = [...new Set(amounts)].sort((a, b) => a - b);
+  const pots = [];
+  let previousLevel = 0;
+  for (const level of levels) {
+    const participants = committed.filter((entry) => entry.committed >= level);
+    const isUncalled = participants.length === 1;
+    pots.push({
+      amount: (level - previousLevel) * participants.length,
+      ...isUncalled ? { isUncalled } : {},
+      // A single contributor owns an uncalled return even after leaving or folding.
+      eligiblePlayerIds: (isUncalled ? participants : contributions.filter(
+        (entry) => entry.eligible && (entry.eligibleThrough ?? entry.committed) >= level
+      )).map((entry) => entry.playerId)
+    });
+    previousLevel = level;
+  }
+  return pots;
+}
+function inheritMatchedPotEligibility(layers, livePlayerIds) {
+  const live = new Set(livePlayerIds);
+  let lastEligible = [...live];
+  return layers.map((layer) => {
+    if (layer.isUncalled) return layer;
+    const eligible = layer.eligiblePlayerIds.filter((id) => live.has(id));
+    if (eligible.length > 0) lastEligible = eligible;
+    return { ...layer, eligiblePlayerIds: lastEligible };
+  });
+}
 
 // src/app/services/GameStateManager.ts
 var GameStateManager = class {
@@ -20,6 +64,8 @@ var GameStateManager = class {
     this.blinds = { small: 0, big: 0 };
     this.round = 0;
     this.handContributions = /* @__PURE__ */ new Map();
+    this.handSeatIds = [];
+    this.publicActions = [];
     // 回应义务由 hasActed/投入表达；加注权以每位玩家最近行动时的完整幅度单独判断。
     this.actionBaselines = /* @__PURE__ */ new Map();
     this.suits = ["hearts", "diamonds", "clubs", "spades"];
@@ -48,6 +94,8 @@ var GameStateManager = class {
     this.blinds = this.config.blinds;
     this.round = 0;
     this.handContributions.clear();
+    this.handSeatIds = [];
+    this.publicActions = [];
     this.actionBaselines.clear();
   }
   /**
@@ -132,6 +180,8 @@ var GameStateManager = class {
     this.communityCards = [];
     this.deck = this.createShuffledDeck();
     this.handContributions.clear();
+    this.handSeatIds = this.players.filter((player) => player.chips > 0).map((player) => player.id);
+    this.publicActions = [];
     this.actionBaselines.clear();
     for (const player of this.players) {
       player.inGame = player.chips > 0;
@@ -174,21 +224,21 @@ var GameStateManager = class {
     return { canStartHand: reason === null, startHandBlockedReason: reason };
   }
   createShuffledDeck() {
-    const deck = [];
+    const deck2 = [];
     for (const suit of this.suits) {
       for (const rank of this.ranks) {
-        deck.push({
+        deck2.push({
           suit,
           rank,
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}-${rank}-${suit}`
         });
       }
     }
-    for (let i = deck.length - 1; i > 0; i--) {
+    for (let i = deck2.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
-      [deck[i], deck[j]] = [deck[j], deck[i]];
+      [deck2[i], deck2[j]] = [deck2[j], deck2[i]];
     }
-    return deck;
+    return deck2;
   }
   dealHoleCards() {
     for (const player of this.players) {
@@ -340,6 +390,7 @@ var GameStateManager = class {
     if (player.chipsInPot + actualAmount > this.currentBet + 1e-3 && !this.hasOpponentAbleToRespond(playerId)) {
       return { success: false, message: "No opponent can respond to a raise" };
     }
+    const publicAction = this.beforePublicAction(player);
     player.chips -= actualAmount;
     player.chipsInPot += actualAmount;
     this.pot += actualAmount;
@@ -358,6 +409,7 @@ var GameStateManager = class {
     }
     player.hasActed = true;
     this.recordActionBaseline(playerId);
+    this.recordPublicAction(publicAction, player, betIncreased ? "raise" : "call", actualAmount);
     return {
       success: true,
       message: `Player ${playerId} bet ${actualAmount}`,
@@ -374,6 +426,7 @@ var GameStateManager = class {
     if (!player || !player.inGame || !player.isActive || this.state === "waiting" || this.state === "showdown") {
       return { success: false, message: "Player not found" };
     }
+    this.recordPublicAction(this.beforePublicAction(player), player, "fold", 0);
     player.inGame = false;
     player.isActive = false;
     player.hasActed = true;
@@ -405,6 +458,7 @@ var GameStateManager = class {
     }
     player.hasActed = true;
     this.recordActionBaseline(playerId);
+    this.recordPublicAction(this.beforePublicAction(player), player, "check", 0);
     return {
       success: true,
       message: `Player ${playerId} checked`,
@@ -550,8 +604,31 @@ var GameStateManager = class {
       lastRaiseSize: this.lastRaiseSize,
       currentPlayerIndex: this.currentPlayerIndex,
       blinds: { ...this.blinds },
-      round: this.round
+      round: this.round,
+      ...this.handSeatIds.length > 0 ? {
+        publicHand: {
+          startingStack: this.config.startingChips,
+          seats: this.handSeatIds.map((playerId) => ({
+            playerId,
+            totalContribution: this.handContributions.get(playerId) ?? 0
+          })),
+          actions: this.publicActions.map((action) => ({ ...action }))
+        }
+      } : {}
     };
+  }
+  beforePublicAction(player) {
+    return {
+      stage: this.state,
+      playerId: player.id,
+      previousBet: this.getCurrentBet(),
+      previousContribution: player.chipsInPot,
+      previousPot: this.pot,
+      minRaiseSize: this.lastRaiseSize
+    };
+  }
+  recordPublicAction(before, player, action, amount) {
+    this.publicActions.push({ ...before, action, amount, totalTo: player.chipsInPot, allIn: player.chips === 0 });
   }
   /**
    * 获取有效动作列表
@@ -592,28 +669,11 @@ var GameStateManager = class {
     return activePlayers.length === 1 ? activePlayers[0] : null;
   }
   getPotBreakdown() {
-    const committedPlayers = this.players.map((player) => ({ player, committed: this.handContributions.get(player.id) || 0 })).filter((entry) => entry.committed > 0);
-    if (committedPlayers.length === 0) {
-      return [];
-    }
-    const levels = Array.from(new Set(committedPlayers.map((entry) => entry.committed))).sort((a, b) => a - b);
-    const pots = [];
-    let previousLevel = 0;
-    for (const level of levels) {
-      const participants = committedPlayers.filter((entry) => entry.committed >= level).map((entry) => entry.player);
-      const amount = (level - previousLevel) * participants.length;
-      if (amount > 0) {
-        pots.push({
-          amount,
-          ...participants.length === 1 ? { isUncalled: true } : {},
-          // A single contributor owns an uncalled return even after folding
-          // or leaving; contested layers still require a live hand.
-          eligiblePlayerIds: (participants.length === 1 ? participants : participants.filter((player) => player.inGame)).map((player) => player.id)
-        });
-      }
-      previousLevel = level;
-    }
-    return pots;
+    return buildPotLayers(this.players.map((player) => ({
+      playerId: player.id,
+      committed: this.handContributions.get(player.id) || 0,
+      eligible: player.inGame
+    })));
   }
   forceShowdown() {
     if (this.state !== "waiting") {
@@ -682,6 +742,7 @@ var defaultConfig = {
 };
 
 // src/app/ai/config/aiProfiles.ts
+var getRuleProfileId = (profileId) => profileId === "talibus" ? "jax" : profileId;
 var simpleConfig = {
   ...defaultConfig
 };
@@ -736,6 +797,8 @@ var AI_PROFILES = {
   }
 };
 var normalizeProfileId = (value) => value === "jax" ? "jax" : "simple";
+var normalizeBotProfileId = (value) => value === "talibus" ? "talibus" : normalizeProfileId(value);
+var normalizeBotProfiles = (value, botCount) => Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) => normalizeBotProfileId(Array.isArray(value) && typeof value[index] === "string" ? value[index] : void 0));
 var getAIProfile = (profileId) => {
   const profile = AI_PROFILES[profileId];
   return {
@@ -865,15 +928,15 @@ var EquityCalculator = class {
     let ties = 0;
     for (let i = 0; i < this.simulations; i++) {
       const knownCards = [...holeCards, ...communityCards];
-      const deck = this.buildDeckExcluding(knownCards);
+      const deck2 = this.buildDeckExcluding(knownCards);
       const opponentHands = [];
       for (let o = 0; o < opponents; o++) {
-        opponentHands.push(this.drawRandomCards(deck, 2));
+        opponentHands.push(this.drawRandomCards(deck2, 2));
       }
       const remainingBoardCount = 5 - communityCards.length;
       const fullBoard = [
         ...communityCards,
-        ...this.drawRandomCards(deck, remainingBoardCount)
+        ...this.drawRandomCards(deck2, remainingBoardCount)
       ];
       const playerHand = this.solveWithPokerSolver(holeCards, fullBoard);
       let playerBeaten = false;
@@ -913,26 +976,26 @@ var EquityCalculator = class {
   // 构建牌堆（移除已知牌）
   // =========================
   buildDeckExcluding(excluded) {
-    const deck = [];
+    const deck2 = [];
     for (const suit of this.suits) {
       for (const rank of this.ranks) {
         const card = { suit, rank };
         if (!this.containsCard(excluded, card)) {
-          deck.push(card);
+          deck2.push(card);
         }
       }
     }
-    return deck;
+    return deck2;
   }
   // =========================
   // 抽随机牌（不会重复）
   // =========================
-  drawRandomCards(deck, count) {
+  drawRandomCards(deck2, count) {
     const drawn = [];
     for (let i = 0; i < count; i++) {
-      const index = Math.floor(Math.random() * deck.length);
-      drawn.push(deck[index]);
-      deck.splice(index, 1);
+      const index = Math.floor(Math.random() * deck2.length);
+      drawn.push(deck2[index]);
+      deck2.splice(index, 1);
     }
     return drawn;
   }
@@ -945,12 +1008,12 @@ var EquityCalculator = class {
     );
   }
   solveWithPokerSolver(holeCards, communityCards) {
-    const solverCards = [...holeCards, ...communityCards].map((card) => {
+    const solverCards2 = [...holeCards, ...communityCards].map((card) => {
       const suit = card.suit.charAt(0);
       const rank = card.rank === "10" ? "T" : card.rank;
       return `${rank}${suit}`;
     });
-    return SolverHand.solve(solverCards);
+    return SolverHand.solve(solverCards2);
   }
   // 可选保留：标准 pot odds
   calculatePotOdds(pot, callAmount) {
@@ -961,14 +1024,13 @@ var EquityCalculator = class {
 var { Hand: SolverHand } = pokersolver;
 
 // src/app/ai/strategy/abstractions.ts
-function buildAbstractState(player, gameState, callAmount, equityCalculator) {
-  const equityResult = equityCalculator.calculateEquity(
+function buildAbstractState(player, gameState, callAmount, equityCalculator, estimate) {
+  const equity = estimate?.equity ?? equityCalculator.calculateEquity(
     player.cards,
     gameState.communityCards,
     gameState.activePlayers - 1
-  );
-  const equity = equityResult.equity;
-  const potOdds = callAmount === 0 ? 0 : callAmount / (gameState.pot + callAmount);
+  ).equity;
+  const potOdds = estimate?.potOdds ?? (callAmount === 0 ? 0 : callAmount / (gameState.pot + callAmount));
   const spr = gameState.pot > 0 ? player.chips / gameState.pot : 0;
   const { texture, hasFlushDraw, hasStraightDraw } = analyzeBoard(gameState.communityCards);
   return {
@@ -991,13 +1053,13 @@ function analyzeBoard(cards) {
     };
   }
   const suitsCount = {};
-  const ranks = cards.map((c) => rankToNumber(c.rank)).sort((a, b) => a - b);
+  const ranks2 = cards.map((c) => rankToNumber(c.rank)).sort((a, b) => a - b);
   for (const c of cards) {
     suitsCount[c.suit] = (suitsCount[c.suit] || 0) + 1;
   }
   const maxSuit = Math.max(...Object.values(suitsCount));
   const hasFlushDraw = maxSuit >= 3;
-  const hasStraightDraw = detectStraightPotential(ranks);
+  const hasStraightDraw = detectStraightPotential(ranks2);
   let texture = "dry";
   if (hasFlushDraw && hasStraightDraw) {
     texture = "wet";
@@ -1028,10 +1090,10 @@ function rankToNumber(rank) {
   };
   return map[rank];
 }
-function detectStraightPotential(ranks) {
-  if (ranks.length < 3) return false;
-  for (let i = 0; i < ranks.length - 2; i++) {
-    if (ranks[i + 1] - ranks[i] <= 2 && ranks[i + 2] - ranks[i + 1] <= 2) {
+function detectStraightPotential(ranks2) {
+  if (ranks2.length < 3) return false;
+  for (let i = 0; i < ranks2.length - 2; i++) {
+    if (ranks2[i + 1] - ranks2[i] <= 2 && ranks2[i + 2] - ranks2[i + 1] <= 2) {
       return true;
     }
   }
@@ -1274,15 +1336,16 @@ var StrategyEngine = class {
     this.profile = profile;
     this.style = profile.style;
   }
-  generateDecision(player, gameState) {
-    const callAmount = Math.max(0, gameState.currentBet - player.chipsInPot);
+  generateDecision(player, gameState, equityEstimate) {
+    const callAmount = equityEstimate?.callAmount ?? Math.max(0, gameState.currentBet - player.chipsInPot);
     const bigBlind = Math.max(1, gameState.minBet);
-    const validActions = this.getValidActions(player, gameState);
+    const validActions = equityEstimate?.validActions ?? this.getValidActions(player, gameState);
     const abstractState = buildAbstractState(
       player,
       gameState,
       callAmount,
-      this.equityCalculator
+      this.equityCalculator,
+      equityEstimate
     );
     const handCategory = getHandCategory(
       abstractState.equity,
@@ -1748,13 +1811,13 @@ var BoardAnalyzer = class {
     if (communityCards.length === 0) {
       return this.getEmptyBoardAnalysis();
     }
-    const suits = this.countSuits(communityCards);
-    const ranks = this.countRanks(communityCards);
-    const isWet = this.isBoardWet(communityCards, suits, ranks);
-    const hasFlushDraw = this.hasFlushPotential(suits);
-    const hasStraightDraw = this.hasStraightPotential(ranks);
-    const hasPair = this.hasPairOnBoard(ranks);
-    const hasThreeOfAKind = this.hasThreeOfAKindOnBoard(ranks);
+    const suits2 = this.countSuits(communityCards);
+    const ranks2 = this.countRanks(communityCards);
+    const isWet = this.isBoardWet(communityCards, suits2, ranks2);
+    const hasFlushDraw = this.hasFlushPotential(suits2);
+    const hasStraightDraw = this.hasStraightPotential(ranks2);
+    const hasPair = this.hasPairOnBoard(ranks2);
+    const hasThreeOfAKind = this.hasThreeOfAKindOnBoard(ranks2);
     const highCard = this.getHighCard(communityCards);
     const potential = this.calculateBoardPotential(isWet, hasFlushDraw, hasStraightDraw, hasPair, hasThreeOfAKind);
     return {
@@ -1764,8 +1827,8 @@ var BoardAnalyzer = class {
       hasPair,
       hasThreeOfAKind,
       highCard,
-      suits,
-      ranks,
+      suits: suits2,
+      ranks: ranks2,
       potential
     };
   }
@@ -1785,39 +1848,39 @@ var BoardAnalyzer = class {
   }
   // 统计花色
   countSuits(cards) {
-    const suits = {};
+    const suits2 = {};
     cards.forEach((card) => {
-      suits[card.suit] = (suits[card.suit] || 0) + 1;
+      suits2[card.suit] = (suits2[card.suit] || 0) + 1;
     });
-    return suits;
+    return suits2;
   }
   // 统计牌值
   countRanks(cards) {
-    const ranks = {};
+    const ranks2 = {};
     cards.forEach((card) => {
-      ranks[card.rank] = (ranks[card.rank] || 0) + 1;
+      ranks2[card.rank] = (ranks2[card.rank] || 0) + 1;
     });
-    return ranks;
+    return ranks2;
   }
   // 判断牌面是否湿润
-  isBoardWet(cards, suits, ranks) {
-    return this.hasFlushPotential(suits) || this.hasStraightPotential(ranks) || this.hasPairOnBoard(ranks);
+  isBoardWet(cards, suits2, ranks2) {
+    return this.hasFlushPotential(suits2) || this.hasStraightPotential(ranks2) || this.hasPairOnBoard(ranks2);
   }
   // 判断是否有同花潜力
-  hasFlushPotential(suits) {
-    return Object.values(suits).some((count) => count >= 3);
+  hasFlushPotential(suits2) {
+    return Object.values(suits2).some((count) => count >= 3);
   }
   // 判断是否有顺子潜力
-  hasStraightPotential(ranks) {
-    return Object.keys(ranks).length >= 3;
+  hasStraightPotential(ranks2) {
+    return Object.keys(ranks2).length >= 3;
   }
   // 判断牌面是否有对子
-  hasPairOnBoard(ranks) {
-    return Object.values(ranks).some((count) => count >= 2);
+  hasPairOnBoard(ranks2) {
+    return Object.values(ranks2).some((count) => count >= 2);
   }
   // 判断牌面是否有三条
-  hasThreeOfAKindOnBoard(ranks) {
-    return Object.values(ranks).some((count) => count >= 3);
+  hasThreeOfAKindOnBoard(ranks2) {
+    return Object.values(ranks2).some((count) => count >= 3);
   }
   // 获取牌面最大的牌
   getHighCard(cards) {
@@ -1943,11 +2006,11 @@ var AIManager = class {
     this.boardAnalyzer = new BoardAnalyzer();
     this.monteCarloSimulator = new MonteCarloSimulator();
   }
-  chooseAction(player, gameState) {
+  chooseAction(player, gameState, equityEstimate) {
     const boardAnalysis = this.boardAnalyzer.analyzeBoard(gameState.communityCards);
     const handRank = this.handEvaluator.evaluateHand(player.cards, gameState.communityCards);
-    const equityResult = this.equityCalculator.calculateEquity(player.cards, gameState.communityCards);
-    const strategyResult = this.strategyEngine.generateDecision(player, gameState);
+    const equityResult = equityEstimate ?? this.equityCalculator.calculateEquity(player.cards, gameState.communityCards);
+    const strategyResult = this.strategyEngine.generateDecision(player, gameState, equityEstimate);
     const callAmount = strategyResult.callAmount;
     const minRaiseSize = Math.max(1, gameState.lastRaiseSize || gameState.minBet);
     const maxRaise = Math.max(0, player.chips - callAmount);
@@ -1964,13 +2027,15 @@ var AIManager = class {
       boardTexture: strategyResult.boardTexture,
       style: this.styleProfile
     });
-    return this.integrateDecisions(
+    const decision = this.integrateDecisions(
       samplerDecision,
       handRank,
       equityResult,
       boardAnalysis,
       strategyResult
     );
+    if (equityEstimate) decision.insights.context.rangeEquity = equityEstimate.diagnostics;
+    return decision;
   }
   integrateDecisions(samplerDecision, handRank, equityResult, boardAnalysis, strategyResult) {
     const action = samplerDecision.action;
@@ -2135,6 +2200,311 @@ var AIStateMapper = class {
   }
 };
 
+// src/app/ai/evaluation/jaxEquity.ts
+import pokersolver2 from "pokersolver";
+
+// src/app/ai/evaluation/opponentRange.ts
+var suits = ["hearts", "spades", "clubs", "diamonds"];
+var ranks = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
+var deck = suits.flatMap((suit) => ranks.map((rank) => ({ suit, rank })));
+var straightMasks = Array.from({ length: 9 }, (_, index) => 31 << index);
+straightMasks.push(1 << 12 | 15);
+function combination2(first, second) {
+  const high = Math.max(first % 13, second % 13);
+  const low = Math.min(first % 13, second % 13);
+  const suited = Math.floor(first / 13) === Math.floor(second / 13);
+  const connected = high - low <= 2;
+  const preflopStrength = high === low ? 0.55 + high * 0.035 : 0.06 + high * 0.037 + low * 0.021 + Number(suited) * 0.09 + Number(connected) * 0.06;
+  return { first, second, preflopStrength, speculative: Number(suited && (connected || high === 12)) };
+}
+function collectRangeEvidence(actions, bigBlind) {
+  const byPlayer = /* @__PURE__ */ new Map();
+  let preflopRaises = 0;
+  for (const action of actions) {
+    if (action.action === "fold" || action.stage === "showdown" || action.stage === "waiting") continue;
+    const toCall = Math.max(0, action.previousBet - action.previousContribution);
+    const postflopPressure = (action.action === "raise" ? action.amount - toCall : action.amount) / Math.max(bigBlind, action.previousPot + (action.action === "raise" ? toCall : 0));
+    const preflop = action.stage === "betting";
+    let kind = action.action;
+    if (preflop && action.action === "raise") {
+      kind = preflopRaises === 0 ? "open" : "reraise";
+      preflopRaises++;
+    } else if (!preflop && action.action === "raise" && action.previousBet === 0) {
+      kind = "bet";
+    }
+    const pressure = Math.min(3, Math.max(0, preflop ? action.amount / (3 * bigBlind) : postflopPressure));
+    const records = byPlayer.get(action.playerId) ?? [];
+    records.push({ stage: action.stage, kind, pressure });
+    byPlayer.set(action.playerId, records);
+  }
+  return byPlayer;
+}
+function makeBoard(cards) {
+  const ranks2 = new Uint8Array(13);
+  const suits2 = new Uint8Array(4);
+  let mask = 0;
+  let high = 0;
+  for (const id of cards) {
+    const rank = id % 13;
+    ranks2[rank]++;
+    suits2[Math.floor(id / 13)]++;
+    mask |= 1 << rank;
+    high = Math.max(high, rank);
+  }
+  let pairs = 0;
+  for (let rank = 0; rank < ranks2.length; rank++) {
+    if (ranks2[rank] >= 2) pairs |= 1 << rank;
+  }
+  return { ranks: ranks2, suits: suits2, mask, high, pairs, length: cards.length };
+}
+function postflopStrength(combo, board) {
+  const first = combo.first % 13;
+  const second = combo.second % 13;
+  const firstSuit = Math.floor(combo.first / 13);
+  const secondSuit = Math.floor(combo.second / 13);
+  const high = Math.max(first, second);
+  const pair = first === second;
+  const firstCopies = board.ranks[first] + 1 + Number(pair);
+  const secondCopies = board.ranks[second] + 1 + Number(pair);
+  const firstSuitCount = board.suits[firstSuit] + 1 + Number(firstSuit === secondSuit);
+  const secondSuitCount = board.suits[secondSuit] + 1 + Number(firstSuit === secondSuit);
+  const suitedCount = Math.max(firstSuitCount, secondSuitCount);
+  const rankMask = board.mask | 1 << first | 1 << second;
+  let straight = false;
+  let straightDraw = false;
+  for (const mask of straightMasks) {
+    const missing = mask & ~rankMask;
+    if (missing === 0 && (mask & board.mask) !== mask) straight = true;
+    if (missing !== 0 && (missing & missing - 1) === 0 && (mask & rankMask) !== (mask & board.mask)) straightDraw = true;
+  }
+  const copies = Math.max(firstCopies, secondCopies);
+  const firstPairs = board.pairs | (secondCopies >= 2 ? 1 << second : 0);
+  const secondPairs = board.pairs | (firstCopies >= 2 ? 1 << first : 0);
+  const fullHouse = firstCopies >= 3 && (firstPairs & ~(1 << first)) !== 0 || secondCopies >= 3 && (secondPairs & ~(1 << second)) !== 0;
+  const pocketOverpair = pair && high > board.high;
+  const topPair = (first === board.high || second === board.high) && copies >= 2;
+  let strength = 0.07 + high * 0.013;
+  if (copies >= 4) strength = 0.99;
+  else if (fullHouse) strength = 0.98;
+  else if (suitedCount >= 5) strength = 0.97;
+  else if (straight) strength = 0.94;
+  else if (copies === 3) strength = 0.89;
+  else if (!pair && firstCopies === 2 && secondCopies === 2) strength = 0.84;
+  else if (pocketOverpair || topPair) strength = 0.71;
+  else if (copies === 2) strength = 0.45 + high * 9e-3;
+  if (board.length < 5 && strength < 0.84) {
+    strength += Number(suitedCount === 4) * 0.16 + Number(straightDraw) * 0.11;
+  }
+  return strength;
+}
+function scoreBoardCombinations(combos, board, modeledStreets) {
+  const scores = /* @__PURE__ */ new Map();
+  const streets = ["flop", "turn", "river"];
+  for (const [index, street] of streets.entries()) {
+    const count = index + 3;
+    if (board.length < count) break;
+    if (!modeledStreets.has(street)) continue;
+    const streetBoard = makeBoard(board.slice(0, count));
+    scores.set(street, Float64Array.from(combos, (combo) => postflopStrength(combo, streetBoard)));
+  }
+  return scores;
+}
+function rangeWeight(combo, index, evidence, boards, openPosition) {
+  let weight = 1;
+  for (const { stage, kind, pressure } of evidence) {
+    if (stage === "betting") {
+      const strength = combo.preflopStrength;
+      const threshold = kind === "open" ? 0.63 - openPosition : kind === "reraise" ? 0.8 - openPosition * 0.4 : 0.47;
+      if (kind === "check") {
+        weight *= 1 - 0.35 * strength;
+      } else {
+        const continueStrength = strength + (kind === "call" ? 0.11 * combo.speculative : 0);
+        const support = 1 / (1 + Math.exp(-12 * (continueStrength - threshold - pressure * 0.035)));
+        weight *= 0.05 + 0.95 * support;
+      }
+    } else {
+      const strength = boards.get(stage)?.[index];
+      if (strength === void 0) continue;
+      if (kind === "check") {
+        weight *= 1 - strength * 0.3;
+      } else {
+        const threshold = kind === "raise" ? 0.66 : kind === "bet" ? 0.52 : 0.37;
+        const support = 1 / (1 + Math.exp(-11 * (strength - threshold - pressure * 0.13)));
+        weight *= 0.07 + 0.93 * support;
+      }
+    }
+  }
+  return weight;
+}
+
+// src/app/ai/evaluation/jaxEquity.ts
+var SAMPLE_LIMIT = 192;
+var ACTION_LIMIT = 96;
+var COLLISION_RETRIES = 12;
+var combinations = deck.flatMap((_, first) => deck.slice(first + 1).map((_2, offset) => combination2(first, first + offset + 1)));
+var keyOf = ({ rank, suit }) => `${rank}:${suit}`;
+var cardIds = new Map(deck.map((card, id) => [keyOf(card), id]));
+var solverCards = deck.map(({ rank, suit }) => `${rank === "10" ? "T" : rank}${suit[0]}`);
+function positionAllowance(snapshot, player) {
+  const seats = snapshot.publicHand?.seats ?? [];
+  const dealerId = snapshot.players.find((seat) => seat.isDealer)?.id;
+  const dealerIndex = seats.findIndex((seat) => seat.playerId === dealerId);
+  const playerIndex = seats.findIndex((seat) => seat.playerId === player.id);
+  if (dealerIndex < 0 || playerIndex < 0) return 0;
+  const offset = (playerIndex - dealerIndex + seats.length) % seats.length;
+  if (offset === 0) return 0.18;
+  if (offset <= 2) return 0.02;
+  if (offset === seats.length - 1) return 0.14;
+  return offset === seats.length - 2 ? 0.07 : 0;
+}
+function makeCumulativeWeights(combos, evidence, boards, position) {
+  let total = 0;
+  const cumulative = Float64Array.from(combos, (combo, index) => {
+    total += rangeWeight(combo, index, evidence, boards, position);
+    return total;
+  });
+  return Number.isFinite(total) && total > 0 ? cumulative : void 0;
+}
+function drawWeighted(combos, cumulative) {
+  const target = Math.random() * cumulative[cumulative.length - 1];
+  let low = 0;
+  let high = cumulative.length - 1;
+  while (low < high) {
+    const middle = low + high >>> 1;
+    if (cumulative[middle] > target) high = middle;
+    else low = middle + 1;
+  }
+  return combos[low];
+}
+function drawUnused(available, used) {
+  let remaining = 0;
+  for (const card of available) if (!used[card]) remaining++;
+  let index = Math.floor(Math.random() * remaining);
+  for (const card of available) {
+    if (!used[card] && index-- === 0) {
+      used[card] = 1;
+      return card;
+    }
+  }
+  throw new Error("Jax sampled more cards than the deck contains");
+}
+function contributionLayers(snapshot, hero, callAmount) {
+  const publicHand = snapshot.publicHand;
+  if (!publicHand) return void 0;
+  const seats = new Map(publicHand.seats.map((seat) => [seat.playerId, seat.totalContribution]));
+  if (seats.size !== publicHand.seats.length || !seats.has(hero.id) || [...seats.values()].some((chips) => !Number.isFinite(chips) || chips < 0) || snapshot.players.some((player) => (player.inGame || player.chipsInPot > 0) && !seats.has(player.id)) || Math.abs([...seats.values()].reduce((sum, chips) => sum + chips, 0) - snapshot.pot) > 1e-3) {
+    return void 0;
+  }
+  const layers = buildPotLayers(snapshot.players.map((player) => {
+    const committed = (seats.get(player.id) ?? 0) + (player.id === hero.id ? callAmount : 0);
+    return {
+      playerId: player.id,
+      committed,
+      eligible: player.inGame && player.isActive,
+      // Funded opponents can still match a layer, up to their remaining stack.
+      ...player.id !== hero.id && player.inGame && player.isActive ? { eligibleThrough: committed + player.chips } : {}
+    };
+  }));
+  const liveIds = snapshot.players.filter((player) => player.inGame && player.isActive).map((player) => player.id);
+  return inheritMatchedPotEligibility(layers, liveIds).filter((layer) => layer.eligiblePlayerIds.includes(hero.id));
+}
+function estimateJaxEquity(snapshot, hero, validActions) {
+  const start = performance.now();
+  const callAmount = validActions.includes("call") ? Math.max(0, Math.min(hero.chips, snapshot.currentBet - hero.chipsInPot)) : 0;
+  const opponents = snapshot.players.filter((player) => player.id !== hero.id && player.inGame && player.isActive);
+  const layers = contributionLayers(snapshot, hero, callAmount);
+  const contested = layers?.filter((layer) => !layer.isUncalled);
+  const eligiblePot = contested?.reduce((sum, layer) => sum + layer.amount, 0) ?? snapshot.pot + callAmount;
+  const uncalled = layers?.filter((layer) => layer.isUncalled).reduce((sum, layer) => sum + layer.amount, 0) ?? 0;
+  const potOdds = eligiblePot > 0 ? Math.max(0, callAmount - uncalled) / eligiblePot : 0;
+  const diagnostics = {
+    source: "uniform",
+    samples: 0,
+    weightedOpponents: 0,
+    uniformOpponents: opponents.length,
+    collisionFallbacks: 0,
+    eligiblePot,
+    callAmount,
+    durationMs: 0
+  };
+  const finish = (winRate, tieRate, equity) => {
+    diagnostics.durationMs = performance.now() - start;
+    return { winRate, tieRate, loseRate: 1 - winRate - tieRate, equity, simulations: diagnostics.samples, callAmount, potOdds, diagnostics };
+  };
+  const knownCards = [...hero.cards, ...snapshot.communityCards].map((card) => cardIds.get(keyOf(card)));
+  const knownIds = new Set(knownCards);
+  if (hero.cards.length !== 2 || ![0, 3, 4, 5].includes(snapshot.communityCards.length) || knownIds.has(void 0) || knownIds.size !== knownCards.length || opponents.length > 5) {
+    diagnostics.source = "unavailable";
+    diagnostics.fallbackReason = "invalid-known-cards";
+    return finish(0, 0, 0);
+  }
+  const actionHistory = snapshot.publicHand?.actions;
+  let evidence;
+  if (!actionHistory) diagnostics.fallbackReason = "missing-history";
+  else if (!layers) diagnostics.fallbackReason = "invalid-history";
+  else if (actionHistory.length > ACTION_LIMIT) diagnostics.fallbackReason = "history-budget";
+  else evidence = collectRangeEvidence(actionHistory, Math.max(1, snapshot.blinds.big));
+  const available = deck.flatMap((_, id) => knownIds.has(id) ? [] : [id]);
+  const knownBoard = knownCards.slice(2);
+  const opponentEvidence = opponents.map((player) => evidence?.get(player.id) ?? []);
+  const combos = opponentEvidence.some((actions) => actions.length) ? combinations.filter(({ first, second }) => !knownIds.has(first) && !knownIds.has(second)) : [];
+  const modeledStreets = new Set(opponentEvidence.flatMap((actions) => actions.map((action) => action.stage)));
+  const boards = scoreBoardCombinations(combos, knownBoard, modeledStreets);
+  const ranges = opponents.map((player, index) => {
+    const actions = opponentEvidence[index];
+    return actions.length ? makeCumulativeWeights(combos, actions, boards, positionAllowance(snapshot, player)) : void 0;
+  });
+  diagnostics.weightedOpponents = ranges.filter(Boolean).length;
+  diagnostics.uniformOpponents = opponents.length - diagnostics.weightedOpponents;
+  if (diagnostics.weightedOpponents > 0) diagnostics.source = "weighted";
+  else diagnostics.fallbackReason ?? (diagnostics.fallbackReason = "no-range-evidence");
+  if (!opponents.length) return finish(1, 0, 1);
+  const showdowns = contested?.length ? contested : [{ amount: 1, eligiblePlayerIds: [hero.id, ...opponents.map((player) => player.id)] }];
+  const showdownTotal = showdowns.reduce((sum, layer) => sum + layer.amount, 0);
+  const opponentIndices = new Map(opponents.map((player, index) => [player.id, index]));
+  const pots = showdowns.map((layer) => ({
+    weight: layer.amount / showdownTotal,
+    opponents: layer.eligiblePlayerIds.filter((id) => id !== hero.id).map((id) => opponentIndices.get(id))
+  }));
+  let wins = 0;
+  let ties = 0;
+  let totalShare = 0;
+  const used = new Uint8Array(52);
+  for (let sample = 0; sample < SAMPLE_LIMIT; sample++) {
+    used.fill(0);
+    const hands = new Array(opponents.length);
+    for (let seat = 0; seat < opponents.length; seat++) {
+      const index = (seat + sample) % opponents.length;
+      const cumulative = ranges[index];
+      if (cumulative) {
+        for (let attempt = 0; attempt < COLLISION_RETRIES; attempt++) {
+          const { first, second } = drawWeighted(combos, cumulative);
+          if (used[first] || used[second]) continue;
+          used[first] = used[second] = 1;
+          hands[index] = [first, second];
+          break;
+        }
+        if (!hands[index]) diagnostics.collisionFallbacks++;
+      }
+      hands[index] ?? (hands[index] = [drawUnused(available, used), drawUnused(available, used)]);
+    }
+    const runout = [...knownBoard];
+    while (runout.length < 5) runout.push(drawUnused(available, used));
+    const boardCards = runout.map((card) => solverCards[card]);
+    const heroHand = pokersolver2.Hand.solve([solverCards[knownCards[0]], solverCards[knownCards[1]], ...boardCards]);
+    const solved = hands.map((hand) => pokersolver2.Hand.solve([solverCards[hand[0]], solverCards[hand[1]], ...boardCards]));
+    for (const pot of pots) {
+      const winners = pokersolver2.Hand.winners([heroHand, ...pot.opponents.map((index) => solved[index])]);
+      if (!winners.includes(heroHand)) continue;
+      totalShare += pot.weight / winners.length;
+      if (winners.length === 1) wins += pot.weight;
+      else ties += pot.weight;
+    }
+  }
+  diagnostics.samples = SAMPLE_LIMIT;
+  return finish(wins / SAMPLE_LIMIT, ties / SAMPLE_LIMIT, totalShare / SAMPLE_LIMIT);
+}
+
 // src/app/ai/learning/opponentModel.ts
 var OpponentModel = class {
   constructor() {
@@ -2275,9 +2645,236 @@ var OpponentModel = class {
   }
 };
 
+// src/app/ai/talibus/policy.ts
+var STREETS = ["betting", "flop", "turn", "river"];
+var BET_GRID = {
+  betting: [2, 2.5, 3, 3.5],
+  flop: [0.33, 0.67, 1, 1.5],
+  turn: [0.5, 0.75, 1, 1.5],
+  river: [0.33, 0.75, 1.25, 2]
+};
+var RAISE_GRID = {
+  betting: [2, 2.3, 2.7, 3.2, 4],
+  flop: [2, 2.5, 3, 3.5, 4.5],
+  turn: [2, 2.5, 3, 3.75, 5],
+  river: [1.8, 2.3, 3, 4, 5.5]
+};
+var RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
+var SUITS = ["clubs", "diamonds", "hearts", "spades"];
+var POSITION_INDEX = [4, 5, 0, 1, 2, 3];
+var isStage = (stage) => STREETS.some((street) => street === stage);
+var isChipAmount = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 4294967295;
+function readPublicState(snapshot, playerId, validActions) {
+  const hand = snapshot.publicHand;
+  const hero = snapshot.players[snapshot.currentPlayerIndex];
+  const dealerIndex = hand?.seats.findIndex((seat) => snapshot.players.some((player) => player.isDealer && player.id === seat.playerId)) ?? -1;
+  if (!hand || hand.seats.length < 2 || hand.seats.length > 6 || dealerIndex < 0 || !hero || hero.id !== playerId || !hero.inGame || !hero.isActive || hero.chips <= 0 || !isStage(snapshot.state) || !isChipAmount(snapshot.blinds.big) || snapshot.blinds.big === 0 || !isChipAmount(hand.startingStack) || hand.startingStack === 0 || ![snapshot.pot, snapshot.currentBet, snapshot.lastRaiseSize].every(isChipAmount)) {
+    return null;
+  }
+  const firstSeat = hand.seats.length === 2 ? dealerIndex : (dealerIndex + 1) % hand.seats.length;
+  const seats = [];
+  for (let offset = 0; offset < hand.seats.length; offset++) {
+    const seat = hand.seats[(firstSeat + offset) % hand.seats.length];
+    const player = snapshot.players.find((entry) => entry.id === seat.playerId);
+    if (!player || ![seat.totalContribution, player.chips, player.chipsInPot].every(isChipAmount)) {
+      return null;
+    }
+    seats.push({
+      playerId: player.id,
+      active: player.inGame && player.isActive,
+      stack: player.chips,
+      totalContribution: seat.totalContribution,
+      streetContribution: player.chipsInPot
+    });
+  }
+  const heroIndex = seats.findIndex((seat) => seat.playerId === playerId);
+  if (heroIndex < 0 || seats.reduce((sum, seat) => sum + seat.totalContribution, 0) !== snapshot.pot) {
+    return null;
+  }
+  return {
+    street: snapshot.state,
+    heroIndex,
+    seats,
+    holeCards: hero.cards,
+    board: snapshot.communityCards,
+    actions: hand.actions,
+    bigBlind: snapshot.blinds.big,
+    startingStack: hand.startingStack,
+    pot: snapshot.pot,
+    currentBet: snapshot.currentBet,
+    minRaiseSize: snapshot.lastRaiseSize,
+    validActions
+  };
+}
+function sizedTargets(sizing) {
+  const { street, pot, currentBet, contribution, bigBlind } = sizing;
+  const opening = currentBet === 0;
+  const grid = opening ? BET_GRID[street] : RAISE_GRID[street];
+  return grid.map((size) => {
+    let target;
+    if (street === "betting") {
+      target = Math.max(1, Math.round(size * (opening ? bigBlind : currentBet)));
+    } else if (opening) {
+      target = contribution + Math.max(1, Math.round(size * Math.max(1, pot)));
+    } else {
+      const reference = Math.max(bigBlind, currentBet - contribution);
+      target = currentBet + Math.max(1, Math.round(size * reference));
+    }
+    return { size, target };
+  });
+}
+function actionSpace(state) {
+  const actions = /* @__PURE__ */ new Map();
+  const can = (action) => state.validActions.includes(action);
+  if (can("call")) {
+    if (can("fold")) actions.set(0, { action: "fold", amount: 0 });
+    actions.set(2, { action: "call", amount: 0 });
+  }
+  if (can("check")) actions.set(1, { action: "check", amount: 0 });
+  const hero = state.seats[state.heroIndex];
+  if (!can("raise")) return actions;
+  const maximum = hero.stack + hero.streetContribution;
+  const opening = state.currentBet === 0;
+  const minimum = state.currentBet + (opening ? state.bigBlind : state.minRaiseSize);
+  if (maximum <= state.currentBet) return actions;
+  if (maximum < minimum) {
+    actions.set(12, { action: "raise", amount: maximum - state.currentBet });
+    return actions;
+  }
+  const targets = sizedTargets({ ...state, contribution: hero.streetContribution });
+  const uniqueTotals = new Set(targets.map(({ target }) => Math.min(maximum, Math.max(minimum, target))));
+  let slot = opening ? 3 : 7;
+  for (const total of uniqueTotals) {
+    actions.set(slot++, { action: "raise", amount: total - state.currentBet });
+  }
+  return actions;
+}
+function historyBucket(action, bigBlind) {
+  if (action.action === "fold") return [0, 0];
+  if (action.action === "check") return [1, 0];
+  if (action.action === "call") return [2, 0];
+  if (!isStage(action.stage)) return null;
+  const opening = action.previousBet === 0;
+  const minimum = action.previousBet + (opening ? bigBlind : action.minRaiseSize);
+  if (action.allIn && action.totalTo < minimum) return [7, 0];
+  const sizing = sizedTargets({
+    street: action.stage,
+    pot: action.previousPot,
+    currentBet: action.previousBet,
+    contribution: action.previousContribution,
+    bigBlind
+  });
+  const distance = (target) => {
+    const clamped = Math.min(action.allIn ? action.totalTo : Infinity, Math.max(minimum, target));
+    return Math.abs(action.totalTo - clamped);
+  };
+  const closest = sizing.reduce((best, candidate) => distance(candidate.target) < distance(best.target) ? candidate : best);
+  const amount = Math.min(1, Math.fround(closest.size) / 4);
+  if (!opening) return [6, amount];
+  return [amount <= Math.fround(0.33) ? 3 : amount <= Math.fround(0.66) ? 4 : 5, amount];
+}
+function encodeFeatures(state) {
+  const output = new Float32Array(TALIBUS_INPUT_SIZE);
+  const street = STREETS.indexOf(state.street);
+  if (state.holeCards.length !== 2 || state.board.length !== (street === 0 ? 0 : street + 2)) {
+    return null;
+  }
+  const cards = [...state.holeCards, ...state.board].map((card) => {
+    const rank = RANKS.indexOf(card.rank);
+    const suit = SUITS.indexOf(card.suit);
+    return rank < 0 || suit < 0 ? -1 : rank * 4 + suit;
+  });
+  if (cards.includes(-1) || new Set(cards).size !== cards.length) return null;
+  cards.forEach((card, index) => {
+    output[(index < 2 ? 0 : 52) + card] = 1;
+  });
+  const hero = state.seats[state.heroIndex];
+  const position = POSITION_INDEX[state.heroIndex];
+  const { startingStack, seats } = state;
+  output[104 + street] = 1;
+  output[108 + position] = 1;
+  output[114 + position] = 1;
+  output[120] = state.pot / (startingStack * seats.length);
+  output[121] = Math.min(hero.stack, Math.max(0, state.currentBet - hero.streetContribution)) / startingStack;
+  output[122] = hero.stack / startingStack;
+  output[123] = hero.streetContribution / startingStack;
+  output[124] = seats.filter((seat) => seat.active).length / seats.length;
+  seats.forEach((seat, index) => {
+    output[125 + index] = seat.active ? 1 : 0;
+    output[131 + index] = seat.stack / startingStack;
+    output[137 + index] = seat.totalContribution / startingStack;
+    output[143 + index] = seat.streetContribution / startingStack;
+  });
+  const preflopRaises = state.actions.filter((action) => action.stage === "betting" && action.action === "raise").length;
+  output[149] = Math.min(1, preflopRaises / 6);
+  for (const [index, action] of state.actions.slice(-24).entries()) {
+    const actor = seats.findIndex((seat) => seat.playerId === action.playerId);
+    const bucket = historyBucket(action, state.bigBlind);
+    if (actor < 0 || !bucket) return null;
+    const base = 150 + index * 15;
+    output[base + bucket[0]] = 1;
+    output[base + 8 + actor] = 1;
+    output[base + 14] = bucket[1];
+  }
+  return output;
+}
+function encodeTalibusDecision(snapshot, playerId, validActions) {
+  const state = readPublicState(snapshot, playerId, validActions);
+  if (!state) return null;
+  const features = encodeFeatures(state);
+  if (!features) return null;
+  const actions = actionSpace(state);
+  const actionMask = new Float32Array(TALIBUS_ACTION_COUNT);
+  for (const slot of actions.keys()) actionMask[slot] = 1;
+  return { input: { features, actionMask }, actions };
+}
+function getTalibusDistribution(values, actions) {
+  if (!(values instanceof Float32Array) || values.length !== TALIBUS_ACTION_COUNT || values.some((value) => !Number.isFinite(value) || value < 0 || value > 1)) {
+    return null;
+  }
+  const distribution = [];
+  let total = 0;
+  for (const [slot, action] of actions) {
+    const probability = values[slot];
+    if (probability === 0) continue;
+    const existing = distribution.find((entry) => entry.action === action.action && entry.amount === action.amount);
+    if (existing) existing.probability += probability;
+    else distribution.push({ ...action, probability });
+    total += probability;
+  }
+  return total > 1e-12 ? distribution.map((action) => ({ ...action, probability: action.probability / total })) : null;
+}
+
+// src/app/ai/engine/botAction.ts
+function safeBotAction(validActions) {
+  if (validActions.includes("check")) return "check";
+  return validActions.includes("call") ? "call" : "fold";
+}
+function tryBotDecision(decide) {
+  try {
+    return decide();
+  } catch {
+    return null;
+  }
+}
+function applyTalibusAction(proposed, validActions, execute, decideJax, startedAt) {
+  if (proposed && execute(proposed.action, proposed.amount)) return proposed;
+  if (proposed?.source === "talibus") {
+    const jax = tryBotDecision(decideJax);
+    if (jax && execute(jax.action, jax.amount)) {
+      return { action: jax.action, amount: jax.amount, source: "jax-fallback", reason: "engine-rejected", durationMs: performance.now() - startedAt };
+    }
+  }
+  const action = safeBotAction(validActions);
+  if (!execute(action, 0)) return void 0;
+  const reason = !proposed ? "decision-error" : proposed.source === "talibus" ? "engine-rejected" : proposed.reason;
+  return { action, amount: 0, source: "safe-fallback", reason, durationMs: performance.now() - startedAt };
+}
+
 // src/app/ai/engine/AIDecisionService.ts
 var AIDecisionService = class _AIDecisionService {
-  constructor(config = defaultConfig, humanPlayerId = 0) {
+  constructor(config = defaultConfig, humanPlayerId = 0, options = {}) {
+    this.options = options;
     this.mapper = new AIStateMapper();
     this.opponentModel = new OpponentModel();
     this.profileId = "simple";
@@ -2285,9 +2882,9 @@ var AIDecisionService = class _AIDecisionService {
     this.humanPlayerId = humanPlayerId;
     this.baseStyle = this.buildStyleProfile(config);
   }
-  static fromProfile(profileId, humanPlayerId = 0) {
+  static fromProfile(profileId, humanPlayerId = 0, options = {}) {
     const profile = getAIProfile(profileId);
-    const service = new _AIDecisionService(profile.config, humanPlayerId);
+    const service = new _AIDecisionService(profile.config, humanPlayerId, options);
     service.setProfile(profile.id);
     return service;
   }
@@ -2300,6 +2897,77 @@ var AIDecisionService = class _AIDecisionService {
   }
   getProfileId() {
     return this.profileId;
+  }
+  /** A Talibus table configures this service with Jax for fallback decisions. */
+  async decideBotAction(snapshot, playerId, validActions, options) {
+    options.signal?.throwIfAborted();
+    const startedAt = performance.now();
+    const elapsed = () => performance.now() - startedAt;
+    const fallback = (reason) => {
+      const jax = tryBotDecision(() => this.decideAction(snapshot, playerId, validActions));
+      return jax ? { action: jax.action, amount: jax.amount, source: "jax-fallback", reason, durationMs: elapsed() } : { action: safeBotAction(validActions), amount: 0, source: "safe-fallback", reason, durationMs: elapsed() };
+    };
+    const inferred = await this.inferTalibusDistribution(snapshot, playerId, validActions, options);
+    if ("reason" in inferred) return fallback(inferred.reason);
+    const { distribution } = inferred;
+    let roll = (options.random ?? Math.random)();
+    for (const candidate of distribution) {
+      roll -= candidate.probability;
+      if (roll < 0) {
+        return { action: candidate.action, amount: candidate.amount, source: "talibus", distribution, durationMs: elapsed() };
+      }
+    }
+    const { action, amount } = distribution[distribution.length - 1];
+    return { action, amount, source: "talibus", distribution, durationMs: elapsed() };
+  }
+  /** Read-only suggestion: returns the model's most likely legal action without executing it. */
+  async decideSuggestionAction(snapshot, playerId, validActions, options) {
+    options.signal?.throwIfAborted();
+    const startedAt = performance.now();
+    const elapsed = () => performance.now() - startedAt;
+    const fallback = (reason) => {
+      const jax = tryBotDecision(() => this.decideAction(snapshot, playerId, validActions));
+      return jax ? { action: jax.action, amount: jax.amount, confidence: jax.confidence, source: "jax-fallback", reason, durationMs: elapsed() } : { action: safeBotAction(validActions), amount: 0, confidence: 0, source: "safe-fallback", reason, durationMs: elapsed() };
+    };
+    const inferred = await this.inferTalibusDistribution(snapshot, playerId, validActions, options);
+    if ("reason" in inferred) return fallback(inferred.reason);
+    const { distribution } = inferred;
+    const best = distribution.reduce((chosen, candidate) => candidate.probability > chosen.probability ? candidate : chosen);
+    return {
+      action: best.action,
+      amount: best.amount,
+      confidence: best.probability,
+      source: "talibus",
+      distribution,
+      durationMs: elapsed()
+    };
+  }
+  async inferTalibusDistribution(snapshot, playerId, validActions, options) {
+    const encoded = encodeTalibusDecision(snapshot, playerId, validActions);
+    if (!encoded) return { reason: "unsupported-state" };
+    if (encoded.actions.size === 0) return { reason: "invalid-output" };
+    if (!options.infer) return { reason: "model-unavailable" };
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    options.signal?.addEventListener("abort", cancel, { once: true });
+    let timer;
+    let output;
+    try {
+      const deadline = new Promise((_, reject) => {
+        controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+        timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 3e3);
+      });
+      output = await Promise.race([options.infer(encoded.input, controller.signal), deadline]);
+      options.signal?.throwIfAborted();
+    } catch {
+      options.signal?.throwIfAborted();
+      return { reason: controller.signal.aborted ? "timeout" : "model-unavailable" };
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", cancel);
+    }
+    const distribution = getTalibusDistribution(output, encoded.actions);
+    return distribution ? { distribution } : { reason: "invalid-output" };
   }
   decideAction(snapshot, playerId, validActions) {
     const adaptiveStyle = this.opponentModel.getAdaptiveStyle(
@@ -2315,7 +2983,16 @@ var AIDecisionService = class _AIDecisionService {
     if (!aiPlayer) {
       return { action: "check", amount: 0, confidence: 0, reasoning: "Missing player state.", insights: mergedInsights };
     }
-    const raw = this.manager.chooseAction(aiPlayer, aiState);
+    const hero = snapshot.players.find((player) => player.id === playerId);
+    const estimate = hero && this.profileId === "jax" && this.options.jaxEquity !== "legacy" ? { ...estimateJaxEquity(snapshot, hero, validActions), validActions } : void 0;
+    const raw = this.manager.chooseAction(aiPlayer, aiState, estimate);
+    if (estimate && this.options.onJaxRangeDecision) {
+      try {
+        this.options.onJaxRangeDecision({ ...estimate.diagnostics });
+      } catch {
+        console.warn("[Jax] Could not report a range estimate");
+      }
+    }
     const decisionInsights = this.composeInsights(adaptiveStyle, raw.insights ?? fallbackManagerInsights);
     const distribution = decisionInsights.strategy.distribution;
     const validWeight = validActions.reduce((sum, action) => sum + (distribution[action] || 0), 0);
@@ -2473,8 +3150,132 @@ var AIDecisionService = class _AIDecisionService {
   }
 };
 
-// server/createPokerServer.ts
-import pokersolver2 from "pokersolver";
+// src/app/services/potPayouts.ts
+import pokersolver3 from "pokersolver";
+function solveShowdownHand(player, communityCards) {
+  const cards = [...player.cards, ...communityCards].map(({ rank, suit }) => `${rank === "10" ? "T" : rank}${suit[0]}`);
+  return pokersolver3.Hand.solve(cards);
+}
+function allocateShowdownPots(layers, solvedHands, seatOrder) {
+  const payouts = /* @__PURE__ */ new Map();
+  const credit = (playerId, amount) => payouts.set(playerId, (payouts.get(playerId) || 0) + amount);
+  const pots = inheritMatchedPotEligibility(layers, solvedHands.keys()).map((pot, index) => {
+    if (pot.isUncalled) {
+      credit(pot.eligiblePlayerIds[0], pot.amount);
+      return { ...pot, winnerIds: [pot.eligiblePlayerIds[0]] };
+    }
+    if (pot.eligiblePlayerIds.length === 0) return { ...layers[index], winnerIds: [] };
+    const hands = pot.eligiblePlayerIds.map((id) => solvedHands.get(id));
+    const winners = pokersolver3.Hand.winners(hands);
+    const winnerIds = pot.eligiblePlayerIds.filter((id) => winners.includes(solvedHands.get(id)));
+    if (pot.amount > 0 && winnerIds.length > 0) {
+      const ordered = [...winnerIds].sort((a, b) => seatOrder.indexOf(a) - seatOrder.indexOf(b));
+      const share = Math.floor(pot.amount / ordered.length);
+      const remainder = pot.amount - share * ordered.length;
+      ordered.forEach((id, index2) => credit(id, share + Number(index2 < remainder)));
+    }
+    return { ...pot, winnerIds };
+  });
+  return { pots, payouts };
+}
+
+// server/talibusRuntime.ts
+import { Worker } from "worker_threads";
+var MAX_WAITING = 8;
+function createTalibusServerRuntime() {
+  const queue = [];
+  let worker;
+  let active;
+  let running;
+  let closed = false;
+  const startWorker = () => {
+    const started = new Worker(new URL("./talibus.worker.js", import.meta.url), { execArgv: [] });
+    started.on("error", () => {
+    });
+    started.once("exit", () => {
+      if (worker === started) worker = void 0;
+    });
+    return started;
+  };
+  const run = async (job) => {
+    let responded = false;
+    try {
+      const current = worker ?? (worker = startWorker());
+      const reply = await new Promise((resolve, reject) => {
+        const exit = (code) => reject(new Error(`Talibus worker exited (${code})`));
+        current.once("message", resolve);
+        current.once("error", reject);
+        current.once("exit", exit);
+        job.stop = reject;
+        const cleanup = job.cleanup;
+        job.cleanup = () => {
+          cleanup();
+          current.off("message", resolve);
+          current.off("error", reject);
+          current.off("exit", exit);
+        };
+        current.postMessage(job.input);
+      });
+      responded = true;
+      if ("error" in reply) throw new Error(reply.error);
+      job.resolve(reply.output);
+    } catch (error) {
+      job.reject(error);
+    } finally {
+      if (!responded && worker) {
+        await worker.terminate();
+        worker = void 0;
+      }
+      job.cleanup();
+    }
+  };
+  function drain() {
+    if (closed || running || queue.length === 0) return;
+    const job = queue.shift();
+    active = job;
+    running = run(job).finally(() => {
+      active = void 0;
+      running = void 0;
+      drain();
+    });
+  }
+  const infer = async (input, signal) => {
+    signal.throwIfAborted();
+    if (closed) throw new Error("Talibus worker is closed");
+    if (queue.length >= MAX_WAITING) throw new Error("Talibus worker queue is full");
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        if (job.stop) {
+          job.stop(signal.reason);
+        } else {
+          const index = queue.indexOf(job);
+          if (index !== -1) queue.splice(index, 1);
+          job.cleanup();
+          reject(signal.reason);
+        }
+      };
+      const job = { input, resolve, reject, cleanup: () => signal.removeEventListener("abort", abort) };
+      signal.addEventListener("abort", abort, { once: true });
+      queue.push(job);
+      drain();
+    });
+  };
+  const close = async () => {
+    closed = true;
+    const error = new Error("Talibus worker is closed");
+    for (const job of queue.splice(0)) {
+      job.cleanup();
+      job.reject(error);
+    }
+    active?.stop?.(error);
+    await running;
+    if (worker) {
+      await worker.terminate();
+      worker = void 0;
+    }
+  };
+  return { infer, close };
+}
 
 // src/app/utils/showdownUtils.ts
 var uniqueNumbers = (values) => Array.from(new Set(values));
@@ -2502,7 +3303,6 @@ var getWinnerIdSetForHandResults = (pots = [], fallbackWinnerIds = []) => {
 };
 
 // server/createPokerServer.ts
-var { Hand } = pokersolver2;
 var __filename = fileURLToPath(import.meta.url);
 var __dirname = path.dirname(__filename);
 var createPokerServer = (options = {}) => {
@@ -2511,12 +3311,13 @@ var createPokerServer = (options = {}) => {
   const wss = new WebSocketServer({ server: server2, path: "/ws" });
   const rooms = /* @__PURE__ */ new Map();
   const connections = /* @__PURE__ */ new Map();
+  const talibusRuntime = createTalibusServerRuntime();
+  const reportTalibusDecision = options.onTalibusDecision ?? ((event) => console.info("[Talibus]", JSON.stringify(event)));
   let nextConnectionId = 1;
   let nextHandNumber = 1;
   let nextMembershipId = 1;
   const DEFAULT_SEAT_COUNT = 3;
   const DEFAULT_BOT_COUNT = 1;
-  const DEFAULT_BOT_PROFILE = "simple";
   const MAX_SEAT_COUNT = 6;
   const HEARTBEAT_INTERVAL_MS = 15e3;
   const NEXT_HAND_DELAY_MS = 1e4;
@@ -2588,18 +3389,29 @@ var createPokerServer = (options = {}) => {
         id: -1e3 - i,
         name: `Bot ${i + 1}`,
         isAI: true,
-        seatIndex
+        seatIndex,
+        botProfile: room.botProfiles[i]
       });
       seatIndex += 1;
     }
     return players;
+  };
+  const getBotProfileForPlayer = (room, playerId) => {
+    const slotIndex = room.botPlayerIds.indexOf(playerId);
+    return slotIndex >= 0 ? room.botProfiles[slotIndex] ?? "simple" : "simple";
   };
   const buildRoomState = (room) => {
     const players = room.game ? Array.from(room.seatIndexByPlayerId.entries()).filter(([id]) => !room.departedPlayerIds.has(id)).map(([playerId, seatIndex]) => {
       const isAI = room.botPlayerIds.includes(playerId);
       const connection = room.connections.get(playerId);
       const name = connection?.name ?? (isAI ? `Bot ${room.botPlayerIds.indexOf(playerId) + 1}` : `Player ${playerId}`);
-      return { id: playerId, name, isAI, seatIndex };
+      return {
+        id: playerId,
+        name,
+        isAI,
+        seatIndex,
+        botProfile: isAI ? getBotProfileForPlayer(room, playerId) : void 0
+      };
     }) : getRoomSeatAssignments(room);
     return {
       type: "room_state",
@@ -2607,7 +3419,7 @@ var createPokerServer = (options = {}) => {
       hostId: room.hostId,
       seatCount: room.seatCount,
       botCount: room.botCount,
-      botProfile: room.botProfile,
+      botProfiles: [...room.botProfiles],
       players
     };
   };
@@ -2634,28 +3446,6 @@ var createPokerServer = (options = {}) => {
     };
     return mapping[stage] || "idle";
   };
-  const toSolverCard = (card) => {
-    const suit = card.suit.charAt(0);
-    const rank = card.rank === "10" ? "T" : card.rank;
-    return `${rank}${suit}`;
-  };
-  const splitPot = (amount, winnerIds, snapshot, payouts) => {
-    if (amount <= 0 || winnerIds.length === 0) {
-      return;
-    }
-    const seatOrder = snapshot.players.map((player) => player.id);
-    const orderedWinnerIds = [...winnerIds].sort((a, b) => seatOrder.indexOf(a) - seatOrder.indexOf(b));
-    const share = Math.floor(amount / orderedWinnerIds.length);
-    let remainder = amount - share * orderedWinnerIds.length;
-    for (const winnerId of orderedWinnerIds) {
-      let payout = share;
-      if (remainder > 0) {
-        payout += 1;
-        remainder -= 1;
-      }
-      payouts.set(winnerId, (payouts.get(winnerId) || 0) + payout);
-    }
-  };
   const resolveShowdownIfNeeded = (room, snapshot) => {
     if (snapshot.state !== "showdown" || !room.game) {
       return;
@@ -2667,22 +3457,22 @@ var createPokerServer = (options = {}) => {
     const totalPot = potBreakdown.reduce((sum, pot) => sum + pot.amount, 0);
     const activePlayers = snapshot.players.filter((player) => player.inGame && player.isActive);
     const allInPlayerIds = activePlayers.filter((player) => player.chips === 0).map((player) => player.id);
-    const payouts = /* @__PURE__ */ new Map();
-    const potResults = [];
-    let handResults = [];
     if (activePlayers.length <= 1) {
+      const payouts2 = /* @__PURE__ */ new Map();
+      const potResults2 = [];
+      let handResults2 = [];
       const winnerId = activePlayers[0]?.id ?? null;
       for (const pot of potBreakdown) {
         const recipientId = pot.isUncalled ? pot.eligiblePlayerIds[0] : winnerId;
         if (recipientId !== null) {
-          potResults.push({ ...pot, winnerIds: [recipientId] });
-          payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
+          potResults2.push({ ...pot, winnerIds: [recipientId] });
+          payouts2.set(recipientId, (payouts2.get(recipientId) || 0) + pot.amount);
         } else {
-          potResults.push({ ...pot, winnerIds: [] });
+          potResults2.push({ ...pot, winnerIds: [] });
         }
       }
       if (winnerId !== null) {
-        handResults = [{
+        handResults2 = [{
           playerId: winnerId,
           handName: "Fold Win",
           rank: 0,
@@ -2690,44 +3480,24 @@ var createPokerServer = (options = {}) => {
           description: "All opponents folded"
         }];
       }
-      const summary2 = commitShowdown(room, "fold", totalPot, allInPlayerIds, payouts, potResults, handResults);
+      const summary2 = commitShowdown(room, "fold", totalPot, allInPlayerIds, payouts2, potResults2, handResults2);
       room.showdownSummary = summary2;
       return;
     }
     const solvedHands = /* @__PURE__ */ new Map();
     for (const player of activePlayers) {
       try {
-        const cards = [...player.cards, ...snapshot.communityCards].map(toSolverCard);
-        solvedHands.set(player.id, Hand.solve(cards));
+        solvedHands.set(player.id, solveShowdownHand(player, snapshot.communityCards));
       } catch (error) {
         console.error("Failed to solve hand for player:", player.id, error);
       }
     }
-    let lastEligibleIds = Array.from(solvedHands.keys());
-    for (const pot of potBreakdown) {
-      if (pot.isUncalled) {
-        const recipientId = pot.eligiblePlayerIds[0];
-        potResults.push({ ...pot, winnerIds: [recipientId] });
-        payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
-        continue;
-      }
-      const contributorsStillIn = pot.eligiblePlayerIds.filter((id) => solvedHands.has(id));
-      if (contributorsStillIn.length > 0) lastEligibleIds = contributorsStillIn;
-      const eligibleIds = lastEligibleIds;
-      if (eligibleIds.length === 0) {
-        potResults.push({ ...pot, winnerIds: [] });
-        continue;
-      }
-      const eligibleHands = eligibleIds.map((id) => solvedHands.get(id));
-      const winners = Hand.winners(eligibleHands);
-      const winnerIds = eligibleIds.filter((id) => winners.includes(solvedHands.get(id)));
-      potResults.push({ ...pot, eligiblePlayerIds: eligibleIds, winnerIds });
-      splitPot(pot.amount, winnerIds, snapshot, payouts);
-    }
+    const seatOrder = snapshot.players.map((player) => player.id);
+    const { pots: potResults, payouts } = allocateShowdownPots(potBreakdown, solvedHands, seatOrder);
     const fallbackWinnerIds = Array.from(payouts.entries()).filter(([, amount]) => amount > 0).map(([playerId]) => playerId);
     const winnerIdSet = getWinnerIdSetForHandResults(potResults, fallbackWinnerIds);
     for (const id of winnerIdSet) room.publicHandPlayerIds.add(id);
-    handResults = activePlayers.map((player) => {
+    const handResults = activePlayers.map((player) => {
       const solved = solvedHands.get(player.id);
       return {
         playerId: player.id,
@@ -2797,7 +3567,8 @@ var createPokerServer = (options = {}) => {
         isDealer: player.isDealer || false,
         isAI: player.isAI ?? false,
         position: player.position || `Seat ${seatIndex + 1}`,
-        seatIndex
+        seatIndex,
+        botProfile: player.isAI ? getBotProfileForPlayer(room, player.id) : void 0
       };
     });
     const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
@@ -2825,7 +3596,7 @@ var createPokerServer = (options = {}) => {
       showdownSummary,
       canHumanAct,
       humanValidActions,
-      botProfile: room.botProfile,
+      botProfiles: [...room.botProfiles],
       showdownWinnerId,
       showdownReason
     };
@@ -2847,7 +3618,7 @@ var createPokerServer = (options = {}) => {
         code: room.code,
         seatCount: room.seatCount,
         botCount: room.botCount,
-        botProfile: room.botProfile,
+        botProfiles: [...room.botProfiles],
         serverTime,
         state
       };
@@ -2897,6 +3668,10 @@ var createPokerServer = (options = {}) => {
       room.pendingStageTransition = null;
     }
   };
+  const clearPendingBotTurn = (room) => {
+    room.pendingBotTurn?.abort();
+    room.pendingBotTurn = null;
+  };
   const finalizeHandIfSinglePlayerRemaining = (room) => {
     if (!room.game) return false;
     const state = room.game.getState();
@@ -2907,11 +3682,13 @@ var createPokerServer = (options = {}) => {
       return false;
     }
     clearPendingStageTransition(room);
+    clearPendingBotTurn(room);
     room.game.forceShowdown();
     return true;
   };
   const runBotAction = (room, playerId) => {
-    if (!room.game || !room.aiDecisionService) return false;
+    const service = room.aiDecisionService;
+    if (!room.game || !service) return false;
     const player = room.game.getPlayers().find((p) => p.id === playerId);
     if (!player || !player.inGame || !player.isActive) {
       return true;
@@ -2921,13 +3698,11 @@ var createPokerServer = (options = {}) => {
     if (validActions.length === 0) {
       return true;
     }
-    const botDecision = options.decideBotAction?.(snapshot, playerId, validActions) ?? room.aiDecisionService.decideAction(snapshot, playerId, validActions);
-    const success = executeAction(room, playerId, botDecision.action, botDecision.amount ?? 0);
-    if (success) {
-      return true;
-    }
-    const fallback = validActions.includes("check") ? "check" : validActions.includes("call") ? "call" : "fold";
-    return executeAction(room, playerId, fallback, 0);
+    const botProfile = getBotProfileForPlayer(room, playerId);
+    service.setProfile(getRuleProfileId(botProfile));
+    const botDecision = options.decideBotAction?.(snapshot, playerId, validActions) ?? tryBotDecision(() => service.decideAction(snapshot, playerId, validActions));
+    if (botDecision && executeAction(room, playerId, botDecision.action, botDecision.amount ?? 0)) return true;
+    return executeAction(room, playerId, safeBotAction(validActions), 0);
   };
   const executeAction = (room, playerId, action, amount) => {
     if (!room.game) return false;
@@ -2979,6 +3754,65 @@ var createPokerServer = (options = {}) => {
       autoPlayFromCurrentTurn(room);
     }, options.stageTransitionDelayMs ?? 600);
   };
+  const advanceAfterBotAction = (room, game) => {
+    publishHandProgress(room);
+    if (game.isBettingRoundComplete()) {
+      scheduleNextState(room);
+      return false;
+    }
+    game.nextPlayer();
+    broadcastGameState(room);
+    return true;
+  };
+  const scheduleJaxTurn = (room, game, playerId) => {
+    if (room.pendingBotTurn) return;
+    const turn = new AbortController();
+    room.pendingBotTurn = turn;
+    const { handNumber } = room;
+    setImmediate(() => {
+      if (room.pendingBotTurn !== turn) return;
+      room.pendingBotTurn = null;
+      if (rooms.get(room.code) !== room || room.game !== game || room.handNumber !== handNumber || game.getCurrentPlayer()?.id !== playerId || game.isBettingRoundComplete()) return;
+      if (runBotAction(room, playerId) && advanceAfterBotAction(room, game)) autoPlayFromCurrentTurn(room);
+    });
+  };
+  const runTalibusTurn = async (room, game, playerId, validActions) => {
+    const service = room.aiDecisionService;
+    if (!service || room.pendingBotTurn) return;
+    const turn = new AbortController();
+    room.pendingBotTurn = turn;
+    const { handNumber } = room;
+    service.setProfile("jax");
+    const state = game.getSnapshot();
+    const snapshot = {
+      ...state,
+      players: state.players.map((player) => player.id === playerId ? player : { ...player, cards: [] })
+    };
+    const startedAt = performance.now();
+    const decision = await service.decideBotAction(snapshot, playerId, validActions, {
+      infer: talibusRuntime.infer,
+      ...options.talibus,
+      signal: turn.signal
+    }).catch(() => null);
+    if (room.pendingBotTurn !== turn || rooms.get(room.code) !== room || room.game !== game || room.handNumber !== handNumber || game.getState() !== snapshot.state || game.getCurrentPlayer()?.id !== playerId || game.isBettingRoundComplete()) return;
+    room.pendingBotTurn = null;
+    const applied = applyTalibusAction(
+      decision,
+      validActions,
+      (action2, amount2) => executeAction(room, playerId, action2, amount2),
+      () => service.decideAction(snapshot, playerId, validActions),
+      startedAt
+    );
+    if (!applied) return;
+    const { action, amount, durationMs } = applied;
+    const context = { roomCode: room.code, handNumber, playerId, action, amount, durationMs };
+    try {
+      reportTalibusDecision(applied.source === "talibus" ? { ...context, source: applied.source } : { ...context, source: applied.source, reason: applied.reason });
+    } catch {
+      console.warn("[Talibus] Could not report an applied decision");
+    }
+    if (advanceAfterBotAction(room, game)) autoPlayFromCurrentTurn(room);
+  };
   const autoPlayFromCurrentTurn = (room) => {
     if (!room.game) return;
     const state = room.game.getState();
@@ -3008,16 +3842,24 @@ var createPokerServer = (options = {}) => {
       if (!currentPlayer.isAI) {
         return;
       }
+      const botProfile = getBotProfileForPlayer(room, currentPlayer.id);
+      if (botProfile === "talibus" && !options.decideBotAction) {
+        const validActions = room.game.getValidActions(currentPlayer.id);
+        if (validActions.length > 0) {
+          void runTalibusTurn(room, room.game, currentPlayer.id, validActions).catch(() => {
+            console.error("[Talibus] Could not advance the bot turn");
+          });
+          return;
+        }
+      }
+      if (botProfile === "jax" && !options.decideBotAction) {
+        scheduleJaxTurn(room, room.game, currentPlayer.id);
+        return;
+      }
       if (!runBotAction(room, currentPlayer.id)) {
         return;
       }
-      publishHandProgress(room);
-      if (room.game.isBettingRoundComplete()) {
-        scheduleNextState(room);
-        return;
-      }
-      room.game.nextPlayer();
-      broadcastGameState(room);
+      if (!advanceAfterBotAction(room, room.game)) return;
       autoActionCount += 1;
     }
   };
@@ -3044,7 +3886,9 @@ var createPokerServer = (options = {}) => {
       if (!availability.canStartHand) throw new Error(availability.startHandBlockedReason);
     }
     clearNextHandCountdown(room);
+    clearPendingBotTurn(room);
     room.handNumber = nextHandNumber++;
+    const decisionOptions = { onJaxRangeDecision: options.onJaxRangeDecision };
     room.resolvedShowdownHandNumber = -1;
     room.showdownSummary = null;
     room.publicHandPlayerIds.clear();
@@ -3057,7 +3901,7 @@ var createPokerServer = (options = {}) => {
           player.name = connection.name;
         }
       }
-      room.aiDecisionService = AIDecisionService.fromProfile(room.botProfile, -1);
+      room.aiDecisionService = AIDecisionService.fromProfile("jax", -1, decisionOptions);
       room.aiDecisionService.resetLearning();
       const started2 = room.game.startGame(room.departedPlayerIds);
       if (!started2) {
@@ -3079,7 +3923,7 @@ var createPokerServer = (options = {}) => {
       maxPlayers: room.seatCount,
       startingChips: 1e3
     });
-    room.aiDecisionService = AIDecisionService.fromProfile(room.botProfile, -1);
+    room.aiDecisionService = AIDecisionService.fromProfile("jax", -1, decisionOptions);
     room.aiDecisionService.resetLearning();
     room.seatIndexByPlayerId.clear();
     room.botPlayerIds = [];
@@ -3159,6 +4003,7 @@ var createPokerServer = (options = {}) => {
   const closeRoom = (room, reason) => {
     clearPendingStageTransition(room);
     clearNextHandCountdown(room);
+    clearPendingBotTurn(room);
     const payload = { type: "room_closed", message: reason };
     broadcastRoom(room, payload);
     for (const connection of room.connections.values()) {
@@ -3181,6 +4026,8 @@ var createPokerServer = (options = {}) => {
     }
     const game = room.game;
     const player = game?.getPlayers().find((player2) => player2.id === connection.id);
+    const interruptedBot = room.pendingBotTurn !== null;
+    clearPendingBotTurn(room);
     if (game) room.departedPlayerIds.add(connection.id);
     broadcastRoom(room, buildRoomState(room));
     if (!game) return;
@@ -3193,6 +4040,7 @@ var createPokerServer = (options = {}) => {
       return;
     }
     publishHandProgress(room);
+    if (interruptedBot) autoPlayFromCurrentTurn(room);
   };
   wss.on("connection", (ws) => {
     const connectionId = nextConnectionId++;
@@ -3241,17 +4089,18 @@ var createPokerServer = (options = {}) => {
           }
           const seatCount = normalizeSeatCount(payload.seatCount);
           const botCount = normalizeBotCount(seatCount, payload.botCount);
-          const botProfile = normalizeProfileId(payload.botProfile || DEFAULT_BOT_PROFILE);
+          const botProfiles = normalizeBotProfiles(payload.botProfiles, botCount);
           const room = {
             code,
             hostId: connection.id,
             seatCount,
             botCount,
-            botProfile,
+            botProfiles,
             connections: /* @__PURE__ */ new Map([[connection.id, connection]]),
             joinOrder: [connection.id],
             game: null,
             aiDecisionService: null,
+            pendingBotTurn: null,
             pendingStageTransition: null,
             pendingNextHand: null,
             handNumber: 0,
@@ -3275,7 +4124,7 @@ var createPokerServer = (options = {}) => {
             hostId: room.hostId,
             seatCount: room.seatCount,
             botCount: room.botCount,
-            botProfile: room.botProfile
+            botProfiles: [...room.botProfiles]
           };
           send(ws, joinedPayload);
           broadcastRoom(room, buildRoomState(room));
@@ -3318,7 +4167,7 @@ var createPokerServer = (options = {}) => {
             hostId: room.hostId,
             seatCount: room.seatCount,
             botCount: room.botCount,
-            botProfile: room.botProfile
+            botProfiles: [...room.botProfiles]
           };
           send(ws, joinedPayload);
           broadcastRoom(room, buildRoomState(room));
@@ -3358,10 +4207,17 @@ var createPokerServer = (options = {}) => {
             sendError(ws, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u5EA7\u4F4D\u4E0E\u53C2\u4E0E\u540D\u5355\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
             return;
           }
-          const botProfile = normalizeProfileId(payload.botProfile || room.botProfile);
+          const botProfiles = normalizeBotProfiles(
+            payload.botProfiles !== void 0 ? payload.botProfiles : room.botProfiles,
+            botCount
+          );
+          if (room.game && botProfiles.some((profile, index) => profile !== room.botProfiles[index])) {
+            sendError(ws, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u7535\u8111\u73A9\u5BB6\u6863\u4F4D\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
+            return;
+          }
           room.seatCount = seatCount;
           room.botCount = botCount;
-          room.botProfile = botProfile;
+          room.botProfiles = botProfiles;
           broadcastRoom(room, buildRoomState(room));
           return;
         }
@@ -3438,10 +4294,15 @@ var createPokerServer = (options = {}) => {
       for (const room of rooms.values()) {
         clearPendingStageTransition(room);
         clearNextHandCountdown(room);
+        clearPendingBotTurn(room);
       }
+      rooms.clear();
       for (const connection of connections.values()) connection.ws.terminate();
-      await new Promise((resolve, reject) => wss.close((error) => error ? reject(error) : resolve()));
-      await new Promise((resolve, reject) => server2.close((error) => error ? reject(error) : resolve()));
+      await Promise.all([
+        new Promise((resolve, reject) => wss.close((error) => error ? reject(error) : resolve())),
+        new Promise((resolve, reject) => server2.close((error) => error ? reject(error) : resolve())),
+        talibusRuntime.close()
+      ]);
     }
   };
 };

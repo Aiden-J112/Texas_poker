@@ -12,17 +12,21 @@ const poker = await startWsGame({
 try {
   const host = await GameClient.connect(poker.url);
   const guest = await GameClient.connect(poker.url);
-  host.send({ type: 'create_room', seatCount: 6, botCount: 4 });
+  host.send({ type: 'create_room', seatCount: 6, botCount: 4, botProfile: 'talibus' });
   const joined = await host.waitFor(message => message.type === 'room_joined');
-  assert.equal(joined.botProfile, 'simple', 'legacy requests default to simple');
+  assert.deepEqual(joined.botProfiles, ['simple', 'simple', 'simple', 'simple'], 'legacy botProfile is ignored');
 
-  host.send({ type: 'configure_room', seatCount: 6, botCount: 4, botProfile: 'talibus' });
-  const configured = await host.waitFor(message => message.type === 'room_state' && message.botProfile === 'talibus');
+  host.send({ type: 'configure_room', seatCount: 6, botCount: 4, botProfiles: ['talibus', 'talibus', 'talibus', 'talibus'] });
+  const configured = await host.waitFor(message => message.type === 'room_state' && message.botProfiles.every(profile => profile === 'talibus'));
   assert.equal(configured.code, joined.code);
+  assert.deepEqual(
+    configured.players.filter(player => player.isAI).map(player => player.botProfile),
+    ['talibus', 'talibus', 'talibus', 'talibus']
+  );
 
   guest.send({ type: 'join_room', code: joined.code });
   const guestJoined = await guest.waitFor(message => message.type === 'room_joined');
-  assert.equal(guestJoined.botProfile, 'talibus');
+  assert.deepEqual(guestJoined.botProfiles, ['talibus', 'talibus', 'talibus', 'talibus']);
 
   const clients = [host, guest];
   const viewerIds = [joined.playerId, guestJoined.playerId];
@@ -42,8 +46,9 @@ try {
         const state = states[0];
         assert.ok(lastHand === undefined || state.handNumber > lastHand);
         for (const [index, view] of states.entries()) {
-          assert.equal(messages[index].botProfile, 'talibus');
-          assert.equal(view.botProfile, 'talibus');
+          assert.deepEqual(messages[index].botProfiles, ['talibus', 'talibus', 'talibus', 'talibus']);
+          assert.deepEqual(view.botProfiles, ['talibus', 'talibus', 'talibus', 'talibus']);
+          assert.equal(view.players.filter((player: any) => player.isAI).every((player: any) => player.botProfile === 'talibus'), true);
           assert.equal(view.players.length, 6);
           assert.equal(view.pot + view.players.reduce((sum: number, player: any) => sum + player.chips, 0), 6000);
           const hasLiveAllIn = view.players.some((player: any) => player.isActive && !player.isSittingOut && player.chips === 0);

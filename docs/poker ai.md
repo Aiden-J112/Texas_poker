@@ -1,6 +1,6 @@
 # 德州扑克 AI 架构概览（当前实现）
 
-> 更新日期：2026-11-10
+> 更新日期：2026-11-12
 > 用途：说明 AI 模块边界、策略档位、决策顺序与联机/单机接线，作为 AI 开发入口。
 
 ## 1. 入口与数据流
@@ -57,17 +57,18 @@
 ## 5. 单机/联机接线
 ### 5.1 单机（SimpleGameAdapter + SoloPokerGame）
 - `SimpleGameAdapter` 拆分两套服务：
-  - `botDecisionService`：按 `botProfileId`（simple/jax）
-  - `suggestionDecisionService`：与 `botDecisionService` 同档位（simple/jax 同步）
-- `configurePlayers` 扩展：`botProfileId`（保留 `aiConfig` 兼容）
-- `SoloPokerGame` 新增 Bot 策略下拉（简单/Jax），AI 建议窗口支持三层解释信息：
+  - `botDecisionService`：每桌只保留一个实例，行动前切换到当前电脑玩家的槽位档位；Talibus 槽位使用 Jax 作为回退
+  - `suggestionDecisionService`：取本桌最强档位且不低于 Jax（全简单桌也返回 Jax 建议）
+- `configurePlayers` 扩展：`botProfiles: BotProfileId[]`，按槽位保存简单／Jax／Talibus（保留 `aiConfig` 兼容）
+- `SoloPokerGame` 大厅按 Bot 槽位逐个提供档位下拉和「全部设为」，默认全部 Talibus；新增槽位继承当前最强，第一个 Bot 默认 Talibus。AI 建议窗口支持三层解释信息：
   - 风格参数：攻击性/诈唬率/半诈唬率/松动度/下注尺度（显示自适应值与偏移量）
   - 局面信号：权益/底池赔率/SPR/牌面湿度/手牌分类
   - 策略输出：合法动作概率分布 + 策略规则开关
 
 ### 5.2 联机（server + IntegratedPokerGame）
-- `create_room` / `configure_room` 的 `botProfile` 支持简单、Jax、Talibus。省略档位时，新房间默认简单，已有房间保留其配置。
-- `room_joined` / `room_state` 回传配置档位，`game_state` 回传本手启用的档位。新配置在下一手应用。详见 [Talibus 联机策略](#9-talibus-联机策略)。
+- `create_room` / `configure_room` 使用 `botProfiles` 数组逐槽位指定简单、Jax、Talibus；协议缺失或长度不足时按 simple 补齐，旧字段 `botProfile` 忽略。
+- `room_joined` / `room_state` / `game_state` 回传 `botProfiles`，电脑玩家的 `players[].botProfile` 供座位标签使用。
+- 有对局后档位与座位、参与名单一起锁定；修改请求返回明确错误，后续手牌沿用原档位。详见 [Talibus 联机策略](#9-talibus-联机策略)。
 
 ## 6. 测试入口（本次新增）
 - `src/app/__tests__/OutsAnalyzer.test.ts`
@@ -87,7 +88,7 @@
 
 ## 8. Talibus 单机策略
 
-运行 `npm run dev:solo`，打开终端给出的本机地址。在单机设置选择 6 座、5 个电脑玩家、Talibus，点击 **Start Game**。起始筹码为 1000、盲注为 5／10。结算后可点 **下一手**，当前行动者下方显示本桌模型动作和回退次数。建议面板同样使用 Talibus，加载中不阻塞出牌，并展示动作分布、所选动作概率与具体加注尺度；回退时标注原因并改用 Jax 建议。安装依赖后，启动和推理均使用本机资源。
+运行 `npm run dev:solo`，打开终端给出的本机地址。在单机设置选择 6 座、5 个电脑玩家，用「全部设为」选择 Talibus，点击 **Start Game**。起始筹码为 1000、盲注为 5／10。结算后可点 **下一手**，当前行动者下方显示本桌模型动作和回退次数。建议面板同样使用 Talibus，加载中不阻塞出牌，并展示动作分布、所选动作概率与具体加注尺度；回退时标注原因并改用 Jax 建议。混合档位时仅 Talibus 槽位调用模型，建议按最强档位计算。安装依赖后，启动和推理均使用本机资源。
 
 - 规则引擎只记录成功提交的公开行动，按实际顺序保存街、行动者、实际投入及该街总投入，下一手重新记录。决策服务只读取行动者底牌、公共牌、公开座位与行动历史。编码保留上游最近 24 个行动槽。
 - 浏览器 Worker 执行 ONNX Runtime Web 1.22.0 的单线程 WASM 推理。服务依据引擎的合法动作、筹码上限和上游下注尺度构建动作掩码。重复的下注总额沿用上游槽位规则，非预设历史尺度映射至最近的抽象尺度，实际金额仍进入状态特征。返回的加注总额换算为 `raiseSize` 增量。

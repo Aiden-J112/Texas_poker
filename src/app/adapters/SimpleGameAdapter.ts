@@ -8,7 +8,7 @@ import {
 } from '../ai/engine/AIDecisionService';
 import { applyTalibusAction, safeBotAction, tryBotDecision } from '../ai/engine/botAction';
 import { AIConfig } from '../ai/config/aiConfig';
-import { type BotProfileId, normalizeBotProfileId } from '../ai/config/aiProfiles';
+import { type BotProfileId, getRuleProfileId, getSuggestionProfileId, normalizeBotProfileId, resizeBotProfiles } from '../ai/config/aiProfiles';
 import { GameStateManager } from '../services/GameStateManager';
 import type { LocalGameOptions } from '../types/localGameOptions';
 import pokersolver from 'pokersolver';
@@ -71,6 +71,7 @@ interface AdapterState {
     isDealer: boolean;
     isAI: boolean;
     position: string;
+    botProfile?: BotProfileId;
   }>;
   communityCards: Array<{ suit: string; rank: string; id?: string }>;
   pot: number;
@@ -85,7 +86,7 @@ interface AdapterState {
   canHumanAct: boolean;
   humanValidActions: string[];
   humanSuggestion: HumanSuggestion | null;
-  botProfileId: BotProfileId;
+  botProfiles: BotProfileId[];
   talibusStats: TalibusStats | null;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
@@ -95,7 +96,7 @@ interface PlayerSetup {
   seatCount: number;
   botCount: number;
   aiConfig?: AIConfig;
-  botProfileId?: BotProfileId;
+  botProfiles?: BotProfileId[];
 }
 
 export class SimpleGameAdapter {
@@ -115,7 +116,11 @@ export class SimpleGameAdapter {
   private showdownSummary: ShowdownSummary | null = null;
   private handCounter = 0;
   private resolvedShowdownHandCounter = -1;
-  private currentSetup: PlayerSetup = { seatCount: 3, botCount: 2, botProfileId: 'simple' };
+  private currentSetup: PlayerSetup = {
+    seatCount: 3,
+    botCount: 2,
+    botProfiles: resizeBotProfiles(undefined, 2)
+  };
 
   constructor(private readonly options: LocalGameOptions = {}) {
     this.gameStateManager = new GameStateManager({
@@ -260,7 +265,8 @@ export class SimpleGameAdapter {
         chipsInPot: player.chipsInPot,
         isDealer: player.isDealer || false,
         isAI: player.isAI ?? player.id !== this.humanPlayerId,
-        position: player.position || 'Unknown'
+        position: player.position || 'Unknown',
+        botProfile: player.isAI ? this.getBotProfileForPlayer(player.id) : undefined
       })),
       communityCards: snapshot.communityCards,
       pot: snapshot.pot,
@@ -275,8 +281,8 @@ export class SimpleGameAdapter {
       canHumanAct,
       humanValidActions,
       humanSuggestion,
-      botProfileId: this.currentSetup.botProfileId || 'simple',
-      talibusStats: this.currentSetup.botProfileId === 'talibus' ? { ...this.talibusStats } : null,
+      botProfiles: [...(this.currentSetup.botProfiles ?? [])],
+      talibusStats: this.currentSetup.botProfiles?.includes('talibus') ? { ...this.talibusStats } : null,
       showdownWinnerId,
       showdownReason
     };
@@ -331,12 +337,13 @@ export class SimpleGameAdapter {
         return;
       }
 
-      if (this.currentSetup.botProfileId === 'talibus' && !this.options.decideBotAction) {
+      const botProfile = this.getBotProfileForPlayer(currentPlayer.id);
+      if (botProfile === 'talibus' && !this.options.decideBotAction) {
         void this.runTalibusAction(currentPlayer.id);
         return;
       }
 
-      if (this.currentSetup.botProfileId === 'jax' && !this.options.decideBotAction) {
+      if (botProfile === 'jax' && !this.options.decideBotAction) {
         this.scheduleJaxAction(currentPlayer.id);
         return;
       }
@@ -404,6 +411,10 @@ export class SimpleGameAdapter {
       return true;
     }
 
+    const profileId = this.getBotProfileForPlayer(playerId);
+    if (!this.currentSetup.aiConfig) {
+      this.botDecisionService.setProfile(getRuleProfileId(profileId));
+    }
     const decision = this.options.decideBotAction?.(snapshot, playerId, validActions)
       ?? tryBotDecision(() => this.botDecisionService.decideAction(snapshot, playerId, validActions));
     if (decision && this.executeAction(playerId, decision.action, decision.amount ?? 0)) return true;
@@ -437,6 +448,9 @@ export class SimpleGameAdapter {
     const turn = new AbortController();
     this.pendingBotTurn = turn;
     try {
+      if (!this.currentSetup.aiConfig) {
+        this.botDecisionService.setProfile('jax');
+      }
       const startedAt = performance.now();
       const proposed = await this.botDecisionService.decideBotAction(snapshot, playerId, validActions, {
         ...this.options.talibus,
@@ -526,12 +540,15 @@ export class SimpleGameAdapter {
       return null;
     }
 
-    const profileId = this.currentSetup.botProfileId || 'simple';
+    const profileId = getSuggestionProfileId(this.currentSetup.botProfiles ?? []);
     if (profileId !== 'talibus') {
+      if (!this.currentSetup.aiConfig) {
+        this.suggestionDecisionService.setProfile(getRuleProfileId(profileId));
+      }
       const decision = this.suggestionDecisionService.decideAction(snapshot, this.humanPlayerId, validActions);
       return {
         status: 'ready',
-        source: profileId,
+        source: 'jax',
         action: decision.action,
         amount: decision.amount,
         confidence: decision.confidence,
@@ -696,15 +713,19 @@ export class SimpleGameAdapter {
     const normalized = this.normalizeSetup(setup);
     this.currentSetup = normalized;
 
-    if (normalized.aiConfig && normalized.botProfileId !== 'talibus') {
+    if (normalized.aiConfig) {
       this.botDecisionService = new AIDecisionService(normalized.aiConfig, this.humanPlayerId);
       this.suggestionDecisionService = new AIDecisionService(normalized.aiConfig, this.humanPlayerId);
     } else {
-      const profileId = normalized.botProfileId === 'talibus' ? 'jax' : normalized.botProfileId || 'simple';
-      this.botDecisionService = AIDecisionService.fromProfile(profileId, this.humanPlayerId, {
+      // Every bot keeps its own profile, so the shared service switches per turn.
+      this.botDecisionService = AIDecisionService.fromProfile('jax', this.humanPlayerId, {
         onJaxRangeDecision: this.options.onJaxRangeDecision
       });
-      this.suggestionDecisionService = AIDecisionService.fromProfile(profileId, this.humanPlayerId);
+      const suggestionProfileId = getSuggestionProfileId(normalized.botProfiles ?? []);
+      this.suggestionDecisionService = AIDecisionService.fromProfile(
+        getRuleProfileId(suggestionProfileId),
+        this.humanPlayerId
+      );
     }
     this.botDecisionService.resetLearning();
     this.suggestionDecisionService.resetLearning();
@@ -728,10 +749,15 @@ export class SimpleGameAdapter {
     const rawSeatCount = Number.isFinite(setup.seatCount) ? setup.seatCount : 2;
     const rawBotCount = Number.isFinite(setup.botCount) ? setup.botCount : 1;
     const seatCount = Math.min(6, Math.max(2, Math.floor(rawSeatCount)));
-    const maxBots = Math.max(1, seatCount - 1);
-    const botCount = Math.min(maxBots, Math.max(1, Math.floor(rawBotCount)));
-    const botProfileId = normalizeBotProfileId(setup.botProfileId);
-    return { seatCount, botCount, aiConfig: setup.aiConfig, botProfileId };
+    const maxBots = seatCount - 1;
+    const botCount = Math.min(maxBots, Math.max(0, Math.floor(rawBotCount)));
+    const botProfiles = resizeBotProfiles(setup.botProfiles, botCount);
+    return { seatCount, botCount, aiConfig: setup.aiConfig, botProfiles };
+  }
+
+  private getBotProfileForPlayer(playerId: number): BotProfileId {
+    const profiles = this.currentSetup.botProfiles ?? [];
+    return normalizeBotProfileId(profiles[playerId - 1]);
   }
 
   private seedPlayers(setup: PlayerSetup) {
