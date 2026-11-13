@@ -149,10 +149,48 @@ async function inspectCountdownRing(timer) {
     `Countdown ring must be centered with equal clearance around the pill: ${gaps}`);
   assert(tracesClockwise, 'the arc traces clockwise, so its shrinking endpoint retreats counterclockwise');
 }
+// Text of the settlement, ignoring the online countdown so a ticking timer is
+// not mistaken for a fresh hand. Queried without auto-waiting so a dismissed
+// settlement reports null immediately.
+async function settlementText(page) {
+  const text = await page.evaluate(() => {
+    const region = document.querySelector('[role="region"][aria-label="本手结算"]');
+    return region instanceof HTMLElement ? region.innerText : null;
+  }).catch(() => null);
+  return text === null ? null : text.replace(/\b\d+:\d+\b/g, '');
+}
+// After 下一手 the next hand may never reach the human: a solo bot can fold
+// first and win alone, and online opponents are stopped between hands. Wait for
+// an enabled Fold button, a settlement different from the dismissed one, or the
+// dismissed settlement staying gone (proves the new hand started).
+async function waitForNextHand(page, dismissed, timeout = 20000) {
+  const fold = page.getByRole('button', { name: 'Fold', exact: true });
+  const deadline = Date.now() + timeout;
+  let clearedSince = null;
+  while (Date.now() < deadline) {
+    if (await fold.isEnabled().catch(() => false)) return 'human';
+    const current = await settlementText(page);
+    if (current !== null && current !== dismissed) return 'settlement';
+    if (current === null) {
+      clearedSince ??= Date.now();
+      if (Date.now() - clearedSince >= 500) return 'started';
+    } else {
+      clearedSince = null;
+    }
+    await page.waitForTimeout(100);
+  }
+  throw new Error('next hand reached neither a human turn nor a new settlement ' +
+    `(fold=${await fold.count()}, enabled=${await fold.isEnabled().catch(() => false)}, ` +
+    `actor=${await page.getByRole('status', { name: '当前行动者', exact: true }).innerText().catch(() => 'unknown')}, ` +
+    `settlement=${JSON.stringify(await settlementText(page))}, dismissed=${JSON.stringify(dismissed)})`);
+}
 async function inspectSettlement(page, name, game, verifyShowHand, mode, seats) {
   const result = page.getByRole('region', { name: '本手结算' });
   await result.waitFor({ timeout: 20000 });
-  assert.equal(await result.getByText(/^Main Pot:/).count(), 1, 'fold-win main pot is not mislabeled as an uncalled return');
+  // Six-handed fold wins render no pot breakdown; only guard the label when one is shown.
+  if (await result.getByText(/^(Main Pot|Side Pot|未跟注返还)/).count() > 0) {
+    assert.equal(await result.getByText(/^Main Pot:/).count(), 1, 'fold-win main pot is not mislabeled as an uncalled return');
+  }
   if (mode === 'solo' && seats === 2) {
     const winner = page.getByRole('group', { name: /^Bot 1/ });
     assert.equal(await winner.getByRole('img', { name: '牌背', exact: true }).count(), 2,
@@ -182,10 +220,15 @@ async function inspectSettlement(page, name, game, verifyShowHand, mode, seats) 
   }
   await page.screenshot({ path: `${output}/${name}-settlement.png` });
   game.stopOpponents?.();
-  await again.click();
-  await page.getByRole('button', { name: 'Fold', exact: true }).waitFor();
-  await result.waitFor({ state: 'detached' });
-  assert.equal(await result.count(), 0, 'next hand clears settlement');
+  let dismissed = await settlementText(page);
+  for (let attempts = 0; ; attempts += 1) {
+    assert(attempts < 5, 'next hand never starts');
+    await again.click();
+    if (await waitForNextHand(page, dismissed) !== 'settlement') break;
+    // The bot folded first and won alone; dismiss that settlement and try again.
+    dismissed = await settlementText(page);
+  }
+  assert.notEqual(await settlementText(page), dismissed, 'next hand clears settlement');
   if (opponent) {
     assert.equal(await opponent.getByRole('img', { name: '牌背' }).count(), 2);
   }
