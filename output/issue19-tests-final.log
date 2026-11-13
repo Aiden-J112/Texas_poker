@@ -1,0 +1,344 @@
+﻿
+> @figma/my-make-file@0.0.1 test
+> node scripts/run-tests.mjs
+
+
+[测试] src\app\__tests__\AIDecisionService.jaxRange.test.ts
+PASS Jax changes equity and action distribution with the same random seed and a different public line
+PASS fixed public state produces identical strategy with changed or absent private opponent cards
+PASS a known-card collision safely skips the sampler
+PASS older snapshots without public hand history use uniform sampling
+PASS three exact split shares with a capped short all-in, folded chips and an excluded uncalled layer
+PASS unacted short stack remains a contender up to its affordable layer
+PASS an empty matched layer after two departures inherits the live contenders below it
+PASS bounded range collisions fall back to unique unused cards across three opponents
+PASS explicitly selected legacy Jax preserves its fixed uniform baseline
+PASS long public histories stay inside the range budget and use the uniform fallback
+
+[测试] src\app\__tests__\AIDecisionService.talibus.test.ts
+
+[测试] src\app\__tests__\AIDecisionService.test.ts
+Running test suite: AIDecisionService
+  Running test: falls back to check when only check is valid
+  ✓ falls back to check when only check is valid
+  Running test: decision action is constrained to valid action set
+  ✓ decision action is constrained to valid action set
+
+[测试] src\app\__tests__\AIStateMapper.test.ts
+Running test suite: AIStateMapper
+  Running test: maps snapshot to AI state with stage conversion
+  ✓ maps snapshot to AI state with stage conversion
+  Running test: hides opponent hole cards for the viewer player
+  ✓ hides opponent hole cards for the viewer player
+
+[测试] src\app\__tests__\ActionSampler.test.ts
+Running test suite: ActionSampler
+  Running test: produces a raise amount within limits
+  ? produces a raise amount within limits
+  Running test: prefers a 3BB preflop raise when available
+  ? prefers a 3BB preflop raise when available
+  Running test: uses check when no call amount and distribution prefers check
+  ? uses check when no call amount and distribution prefers check
+  Running test: falls back to call when distribution is empty and call is required
+  ? falls back to call when distribution is empty and call is required
+  Running test: jax profile enforces >= 0.5 pot raise sizing postflop
+  ? jax profile enforces >= 0.5 pot raise sizing postflop
+
+[测试] src\app\__tests__\GameStateManager.allIn.test.ts
+PASS: all-in waits for an outstanding call
+PASS: a covering player cannot raise into all-in opponents
+
+[测试] src\app\__tests__\GameStateManager.communityCards.test.ts
+Running test suite: GameStateManager community cards
+  Running test: deals community cards across streets from core manager
+  ✓ deals community cards across streets from core manager
+
+[测试] src\app\__tests__\GameStateManager.publicHistory.test.ts
+
+[测试] src\app\__tests__\GameStateManager.raiseRights.test.ts
+PASS short all-in requires a response without reopening the raise
+PASS fold stays available when a check is legal
+PASS invalid values and direct bet bypass leave the complete snapshot unchanged
+PASS checked-player cumulative opening bets miss BB threshold
+PASS checked-player cumulative opening bets meet BB threshold
+PASS cumulative reopening is computed per player from the latest completed action
+PASS short opening all-in preserves checked-player restriction and unacted minimum
+PASS next street restores rights and permits a side pot excluding the all-in player
+PASS cumulative short all-ins miss the full raise threshold
+PASS cumulative short all-ins meet the full raise threshold
+PASS simple and jax obey and display only the current legal actions
+PASS full raise by unacted player reopens the original raiser
+
+[测试] src\app\__tests__\GameStateManager.test.ts
+▶ GameStateManager 公开规则入口
+  ▶ 玩家管理
+    ✔ 添加玩家保留身份和筹码 (0.8029ms)
+    ✔ 重复 ID 不增加玩家 (0.732ms)
+    ✔ 移除存在的玩家 (0.7108ms)
+    ✔ 移除不存在的玩家保留本例独立的名单 (0.2242ms)
+  ✔ 玩家管理 (3.2077ms)
+  ▶ 初始化与按钮位
+    ✔ 双人按钮位兼小盲并先行动 (0.8816ms)
+    ✔ 每位参与者获发两张手牌 (0.231ms)
+    ✔ 完成并结算一手后按钮和盲注顺时针轮转 (0.4842ms)
+    ✔ 不足两人时拒绝开手且没有合法动作 (0.1624ms)
+  ✔ 初始化与按钮位 (2.0304ms)
+  ▶ 下注操作
+    ✔ 投入 50 只在已有盲注 15 上累加一次 (0.4347ms)
+    ✔ 弃牌退出本手并标记已行动 (0.2426ms)
+    ✔ 小盲跟齐后大盲可以过牌 (0.2453ms)
+    ✔ 面对加注时只补齐差额 (0.3263ms)
+    ✔ 再加注使用跟注额加 raiseSize 增量 (0.1971ms)
+    ✔ 小盲翻前最小加注总额为 20 (0.1424ms)
+    ✔ 不足最小增量的非全下加注被拒绝且不扣款 (0.24ms)
+  ✔ 下注操作 (2.0161ms)
+  ▶ 下注轮管理
+    ✔ 全部回应且大盲过牌后完成 (0.2896ms)
+    ✔ 弃牌者不阻塞其余玩家完成 (0.8579ms)
+    ✔ 仍有玩家欠注时未完成 (0.1358ms)
+    ✔ 仅剩有筹码玩家已跟齐全下时完成 (0.2173ms)
+  ✔ 下注轮管理 (1.6541ms)
+  ▶ 边界条件
+    ✔ 超额下注只投入扣盲后剩余筹码 (0.2073ms)
+    ✔ 公开下注中的浮点微差不阻塞轮结束 (0.3696ms)
+    ✔ 不存在的玩家不能操作 (0.1009ms)
+    ✔ 全下玩家不再有可行动作 (0.2058ms)
+  ✔ 边界条件 (1.0246ms)
+  ✔ 完整翻前回应后进入翻牌并增加轮次 (0.2669ms)
+  ✔ 查询当前玩家 (0.0628ms)
+  ✔ 成功开手后查询实际行动者的合法动作 (0.0884ms)
+  ✔ 快照提供公开状态与筹码字段 (0.0641ms)
+✔ GameStateManager 公开规则入口 (11.2832ms)
+ℹ tests 27
+ℹ suites 6
+ℹ pass 27
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 19.2437
+
+[测试] src\app\__tests__\GameStateManager.turnOrder.test.ts
+Running test suite: GameStateManager turn order
+  Running test: 4-player game rotates dealer/blinds and first-to-act correctly
+  PASS 4-player game rotates dealer/blinds and first-to-act correctly
+  Running test: heads-up uses dealer as small blind and big blind acts first postflop
+  PASS heads-up uses dealer as small blind and big blind acts first postflop
+
+[测试] src\app\__tests__\OutsAnalyzer.test.ts
+Running test suite: OutsAnalyzer
+  Running test: calculates flop flush draw hit rate with exact formula
+  ✓ calculates flop flush draw hit rate with exact formula
+  Running test: calculates turn gutshot as outs / unseen
+  ✓ calculates turn gutshot as outs / unseen
+  Running test: applies complex-board correction clamp in multiway pots
+  ✓ applies complex-board correction clamp in multiway pots
+
+[测试] src\app\__tests__\ShowdownUtils.test.ts
+Running test suite: showdownUtils
+  Running test: settlement groups layers from a folded contribution while keeping the return separate
+  PASS settlement groups layers from a folded contribution while keeping the return separate
+  Running test: single contested winner should not be marked as split when another uncontested pot exists
+  PASS single contested winner should not be marked as split when another uncontested pot exists
+  Running test: tied contested pot should be marked as split
+  PASS tied contested pot should be marked as split
+  Running test: different contested pots can have different winners without split
+  PASS different contested pots can have different winners without split
+  Running test: falls back to payouts when no pots are present
+  PASS falls back to payouts when no pots are present
+  Running test: fold winner excludes a departed player who only receives an uncalled return
+  PASS fold winner excludes a departed player who only receives an uncalled return
+  Running test: a pure uncalled return never creates a displayed or hand-result winner
+  PASS a pure uncalled return never creates a displayed or hand-result winner
+
+[测试] src\app\__tests__\SimpleGameAdapter.allIn.test.ts
+PASS: single-player adapter preserves the call/fold decision
+PASS: single-player adapter rejects repeats and automatically settles once
+PASS: full and short all-in calls conserve the main pot and unmatched return
+PASS: folding and no-action blind all-ins both settle correctly
+PASS: two players with chips keep betting with the all-in player eligible
+
+[测试] src\app\__tests__\SimpleGameAdapter.profile.test.ts
+Running test suite: SimpleGameAdapter per-slot bot profiles
+  Running test: defaults every bot slot to Talibus and exposes seat mappings
+  ✓ defaults every bot slot to Talibus and exposes seat mappings
+  Running test: keeps mixed per-slot profiles for the table
+  ✓ keeps mixed per-slot profiles for the table
+  Running test: first bot from an empty table defaults to Talibus and later slots inherit the strongest
+  ✓ first bot from an empty table defaults to Talibus and later slots inherit the strongest
+  Running test: reconfiguring without profiles restores the default all-Talibus slots
+  ✓ reconfiguring without profiles restores the default all-Talibus slots
+  Running test: new slots after shrinking inherit the strongest remaining profile
+  ✓ new slots after shrinking inherit the strongest remaining profile
+
+[测试] src\app\__tests__\SimpleGameAdapter.suggestion.test.ts
+PASS solo suggestion tracks the Talibus bot profile without blocking play
+
+[测试] src\app\__tests__\SimpleGameAdapter.talibus.test.ts
+PASS solo publishes the committed safe action when the Talibus or Jax decision fails
+
+[测试] src\app\__tests__\StrategyEngine.jax.test.ts
+Running test suite: StrategyEngine(Jax)
+  Running test: folds trash hand against preflop raise
+  ✓ folds trash hand against preflop raise
+  Running test: prefers call over raise for medium hand versus 3BB open
+  ✓ prefers call over raise for medium hand versus 3BB open
+  Running test: uses 50/50 check-raise mix postflop for medium/draw when no call required
+  ✓ uses 50/50 check-raise mix postflop for medium/draw when no call required
+  Running test: seed 82 reproducibly crosses into strongMade without changing the Jax style
+  ✓ seed 82 reproducibly crosses into strongMade without changing the Jax style
+  Running test: enforces high fold floor when outs gate fails
+  ✓ enforces high fold floor when outs gate fails
+
+[测试] tests\allIn.ws.test.ts
+PASS: real WebSocket all-in response, privacy, repeat rejection, automatic runout and settlement
+PASS: real WebSocket full/short calls, unmatched return and fold conserve chips
+PASS: real WebSocket multiway all-in preserves later betting and pot eligibility
+PASS: real WebSocket all-in reveals every live main/side pot hand before the runout
+PASS: real WebSocket no-action blind all-ins automatically settle
+
+[测试] tests\botBenchmark.test.ts
+✓ Bot 对照使用主池、边池和未跟注返还结算固定三人手牌
+
+[测试] tests\botProfiles.adapter.test.ts
+PASS mixed solo table keeps per-slot profiles and settles
+
+[测试] tests\botProfiles.ws.test.ts
+PASS per-slot profiles stay mapped to their bots, only Talibus seats call the model, and started rooms lock profiles
+
+[测试] tests\continuousGame.adapter.test.ts
+PASS solo same table: normal hand -> short all-in/side pot -> bust skips next hand -> final all-in stops dealing; repeats conserve 2150
+
+[测试] tests\continuousGame.ws.test.ts
+PASS three real WS clients on one table: normal hand -> short all-in/side pot -> bust spectator -> final stop; all broadcasts agree, cards private, repeats inert, 2150 conserved
+
+[测试] tests\jaxRange.game.test.ts
+{"mode":"solo-adapter","decisions":24,"weighted":18,"p50Ms":11.311999999999898,"p95Ms":22.48149999999987,"fallbackReasons":{"no-range-evidence":6},"collisionFallbacks":0}
+{"mode":"websocket","decisions":23,"weighted":17,"p50Ms":13.053800000000138,"p95Ms":21.461199999999735,"fallbackReasons":{"no-range-evidence":6},"collisionFallbacks":0}
+PASS three consecutive six-seat Jax hands in solo adapter and real two-client WebSocket room
+
+[测试] tests\leaveRoom.ws.test.ts
+✔ a non-host busts, leaves the settled hand and the two funded seats continue (248.6256ms)
+✔ the current player leaves and the following player acts before a single settlement (135.0453ms)
+✔ a departed All-in player wins the main pot and their former seat is empty next hand (274.6749ms)
+✔ an old leave request cannot leave a new membership in the same waiting room (89.9983ms)
+✔ leaving after All-in has closed betting cannot fold a hand already exposed for runout (246.6481ms)
+✔ matched chips remain in play when both contributors to the highest layer leave (259.7378ms)
+✔ heads-up guest-leaves preserves the corresponding room and hand rules (76.2261ms)
+✔ heads-up guest-disconnects preserves the corresponding room and hand rules (75.6551ms)
+✔ heads-up host-leaves preserves the corresponding room and hand rules (76.1774ms)
+✔ heads-up host-disconnects preserves the corresponding room and hand rules (76.7268ms)
+✔ a funded host and existing bot continue without filling the departed seat (169.8727ms)
+✔ three players can finish the hand and start heads-up after a guest disconnects (123.9331ms)
+✔ an unresponsive current guest is dropped by the heartbeat and the action moves on (1038.2194ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2898.3033
+
+[测试] tests\nextHand.ws.test.ts
+✔ timer wins at the deadline boundary and a stale request cannot advance the following settlement (201.3688ms)
+✔ host wins at the deadline boundary and a stale request cannot advance the following settlement (167.9181ms)
+✔ a departed guest keeps the original deadline when the host and a bot can play (122.681ms)
+✔ a departure just before expiry cancels automatic dealing and retains the result (106.0347ms)
+✔ closing a room during the countdown leaves no state broadcasts after expiry (107.4184ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 710.4678
+
+[测试] tests\privacy.ws.test.ts
+PASS real WS fold privacy, voluntary reveal for both players, duplicate/forged/stale requests and next-hand reset
+
+[测试] tests\raiseRights.adapter.test.ts
+PASS solo simple: reject short-all-in reraise, restore next street and create side pot
+PASS solo jax: reject short-all-in reraise, restore next street and create side pot
+PASS solo cumulative 189: raise right restricted
+PASS solo cumulative 190: raise right restored
+PASS solo unacted opponent full raise to 240 reopens the human raise
+
+[测试] tests\raiseRights.ws.test.ts
+PASS real WS: short-all-in rejection leaves chips unchanged; next street permits side pot
+PASS real WS cumulative 189: reject renewed raise
+PASS real WS cumulative 190: accept renewed raise
+PASS real WS unacted full raise to 240 restores an accepted raise to 330
+
+[测试] tests\shortBlind.adapter.test.ts
+PASS solo short BB 7: Call 2 deducts 2, contests 14 without an artificial return
+PASS solo short BB 5: covered blind runs out with no human action
+PASS solo short BB 3: covered blind runs out with no human action
+PASS solo two funded players retain nominal BB bring-in
+PASS solo folded funded opponent: AI snapshot switches from nominal 10 to actual 7, SB calls only 2
+
+[测试] tests\shortBlind.ws.test.ts
+PASS real WS 100/7: Call 2 deducts 2 and contests 14 without return
+PASS real WS 100/100/7: after funded opponent folds, Call 2 deducts 2 and contests 14 without return
+PASS real WS 100/5: actual short-blind coverage and nominal multiway bring-in
+PASS real WS 100/3: actual short-blind coverage and nominal multiway bring-in
+PASS real WS 100/100/3: actual short-blind coverage and nominal multiway bring-in
+
+[测试] tests\tablePot.test.ts
+PASS live pots: pending calls, multiple all-in levels, matched folded chips and ordinary betting
+
+[测试] tests\talibus.ws.test.ts
+{"model":27,"fallback":0,"coldMs":249.34310000000005,"warmP50Ms":1.9411999999997533,"warmP95Ms":3.4347999999999956,"rssBefore":77180928,"rssAfter":208588800}
+PASS real WebSocket six-seat Talibus game, three hands, private opening cards and conserved chips
+
+[测试] tests\talibusTurn.ws.test.ts
+PASS Talibus WS timeout, late reply, duplicate start, guest leave, room close, short all-in, side pot and seated spectator
+PASS WS default simple, explicit simple/Jax profiles and the started-room profile lock
+
+[测试] tests\talibus\parity.test.ts
+PASS 8 upstream Talibus decisions across four streets, ONNX/WASM cold load 195.6 ms
+
+[测试] tests\talibus\tables.test.ts
+{"seats":2,"startingStacks":[1000,175],"model":4,"fallback":0}
+{"seats":3,"startingStacks":[1000,7,875],"model":5,"fallback":0}
+{"seats":4,"startingStacks":[1000,75,875,1200],"model":6,"fallback":0}
+{"seats":5,"startingStacks":[1000,75,875,1200,550],"model":7,"fallback":0}
+{"seats":6,"startingStacks":[1000,75,875,1200,550,725],"model":11,"fallback":0}
+{"host":"v24.19.0","rssBefore":88059904,"rssAfter":184152064}
+
+[测试] tests\talibus\workerRecovery.test.ts
+PASS the same Talibus Node Worker recovers when a missing model becomes available
+
+[测试] tests\uncalledReturn.ws.test.ts
+✔ real WS returns departed BB's uncalled 3 after SB call (245.1299ms)
+✔ real WS returns departed BB's uncalled 3 after SB fold (136.1124ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 384.8446
+
+[测试] tests\zeroChips.adapter.test.ts
+PASS solo multiple busts stop dealing and repeated starts retain the full result
+PASS solo human bust remains seated as a spectator while the two bots continue
+PASS solo explicit zero stacks retain seats and skip cards, blinds and actions
+PASS solo settled bust retains identity; heads-up rotation and street order skip the empty seat
+PASS solo 100/0/0: reject insufficient funded seats without adding chips
+PASS solo 0/0/0: reject insufficient funded seats without adding chips
+PASS solo repeated start preserves the active hand
+
+[测试] tests\zeroChips.ws.test.ts
+PASS real WS settled departure keeps the remaining stacks, physical seats and button rotation
+PASS real WS 100/0/0: insufficient funded seats never start or gain chips
+PASS real WS 0/0/0: insufficient funded seats never start or gain chips
+PASS real WS settled bust skips its physical seat through heads-up preflop/postflop and another rotation
+PASS real WS multiple busts stop dealing and preserve the full settlement on repeated starts
+PASS real WS busted host remains seated, connected and able to start/manage the table
+PASS real WS repeated start is rejected without replacing the active hand
+PASS real WS explicit zero seats retain connections and cannot receive cards, blinds or actions
+
+测试文件：41；通过：41；失败：0
