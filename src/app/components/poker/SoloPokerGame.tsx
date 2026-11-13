@@ -87,6 +87,7 @@ interface GameStateData {
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
   publicHandPlayerIds: number[];
+  godViewEnabled: boolean;
 }
 
 type SeatPosition = PlayerState['position'];
@@ -188,7 +189,8 @@ const initialGameState: GameStateData = {
   talibusStats: null,
   showdownWinnerId: null,
   showdownReason: null,
-  publicHandPlayerIds: []
+  publicHandPlayerIds: [],
+  godViewEnabled: false
 };
 
 const clampBots = (bots: number, seats: number) => {
@@ -358,6 +360,12 @@ export const SoloPokerGame: React.FC = () => {
     adapterRef.current?.playerAction('raise', amount);
   }, []);
 
+  const handleGodViewToggle = useCallback(() => {
+    const adapter = adapterRef.current;
+    if (!adapter) return;
+    adapter.setGodView(!gameState.godViewEnabled);
+  }, [gameState.godViewEnabled]);
+
   const displayPlayers = useMemo(() => {
     return gameState.players || [];
   }, [gameState.players]);
@@ -418,6 +426,12 @@ export const SoloPokerGame: React.FC = () => {
   const showdownDisplayPots = getShowdownDisplayPots(gameState.showdownSummary?.pots);
   const isFoldWin = gameState.showdownSummary?.reason === 'fold';
   const publicHandPlayerIds = new Set(gameState.publicHandPlayerIds);
+  // God view reveals every bot, including folded ones; the human and the #24 reveal rules are unchanged.
+  const getShowCards = (playerId: number) => {
+    if (gameState.godViewEnabled && playerId !== 0) return true;
+    if (isFoldWin) return false;
+    return publicHandPlayerIds.has(playerId) ? true : undefined;
+  };
   const shouldShowSplitDetails = showdownDisplayPots.length > 1 || showdownDisplayPots.some(pot => pot.isUncalled);
   const seatPositions = getSeatPositions(seatCount);
   const playersBySeat = new Map(legacyPlayers.map(player => [player.seatIndex, player]));
@@ -466,6 +480,24 @@ export const SoloPokerGame: React.FC = () => {
   return (
     <div className="poker-game" data-stage={gameState.stage}>
       <div className="poker-stage" aria-label="牌桌区域">
+      {gameState.stage !== 'idle' && (
+        <div className="poker-god-view">
+          <button
+            type="button"
+            data-testid="god-view-toggle"
+            aria-pressed={gameState.godViewEnabled}
+            className="poker-god-view-toggle"
+            onClick={handleGodViewToggle}
+          >
+            {gameState.godViewEnabled ? '关闭上帝视角' : '上帝视角'}
+          </button>
+          {gameState.godViewEnabled && (
+            <span className="poker-god-view-badge" data-testid="god-view-badge" role="status">
+              上帝视角中
+            </span>
+          )}
+        </div>
+      )}
       <div className="poker-table" data-seat-count={seatCount}>
         <div className="poker-felt">
           <div className="poker-table-logo absolute top-1/4 left-1/2 -translate-x-1/2 opacity-10 text-white font-serif text-4xl md:text-6xl font-bold select-none pointer-events-none whitespace-nowrap">
@@ -537,7 +569,7 @@ export const SoloPokerGame: React.FC = () => {
                   isSittingOut={player.isSittingOut}
                   isCurrentTurn={gameState.currentPlayerId === player.id && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
                   isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
-                  showCards={isFoldWin ? false : publicHandPlayerIds.has(player.id) ? true : undefined}
+                  showCards={getShowCards(player.id)}
                   handDescription={handResults.find(r => r.playerId === player.id)?.handName}
                   isMe={player.id === 0}
                   isDealer={player.isDealer || false}

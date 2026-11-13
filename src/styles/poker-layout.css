@@ -152,6 +152,45 @@
 .poker-settlement svg { flex-shrink: 0; }
 .poker-settlement button { white-space: normal; }
 
+/* Solo god view: a compact control pinned above the table so the action zone stays clear. */
+.poker-god-view {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 2px 4px 6px;
+  pointer-events: none;
+}
+.poker-god-view > * { pointer-events: auto; }
+.poker-god-view-toggle {
+  padding: 6px 12px;
+  border: 1px solid #64748b;
+  border-radius: 9999px;
+  background: #1e293b;
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.poker-god-view-toggle[aria-pressed='true'] {
+  border-color: #facc15;
+  background: #422006;
+  color: #fde68a;
+}
+.poker-god-view-badge {
+  padding: 3px 8px;
+  border-radius: 9999px;
+  background: #facc15;
+  color: #111827;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .poker-next-hand-progress {
     animation-name: poker-next-hand-deplete;

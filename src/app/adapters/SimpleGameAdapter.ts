@@ -91,6 +91,7 @@ interface AdapterState {
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
   publicHandPlayerIds: number[];
+  godViewEnabled: boolean;
 }
 
 interface PlayerSetup {
@@ -115,6 +116,7 @@ export class SimpleGameAdapter {
   private suggestionEpoch = 0;
   private onUpdate: ((data: AdapterState) => void) | null = null;
   private showdownSummary: ShowdownSummary | null = null;
+  private godViewEnabled = false;
   private handCounter = 0;
   private resolvedShowdownHandCounter = -1;
   private currentSetup: PlayerSetup = {
@@ -139,8 +141,15 @@ export class SimpleGameAdapter {
     this.onUpdate = callback;
   }
 
+  /** Reveals bot hole cards; the cached suggestion is reused so the toggle never reruns the AI. */
+  setGodView(enabled: boolean) {
+    this.godViewEnabled = enabled;
+    this.notifyUpdate();
+  }
+
   dispose(): void {
     this.onUpdate = null;
+    this.godViewEnabled = false;
     this.invalidateSuggestion();
     this.clearPendingStageTransition();
     this.cancelBotTurn();
@@ -157,6 +166,7 @@ export class SimpleGameAdapter {
       if (result) {
         this.clearPendingStageTransition();
         this.invalidateSuggestion();
+        this.godViewEnabled = false;
         this.showdownSummary = null;
         this.handCounter += 1;
         this.resolvedShowdownHandCounter = -1;
@@ -298,7 +308,8 @@ export class SimpleGameAdapter {
       talibusStats: this.currentSetup.botProfiles?.includes('talibus') ? { ...this.talibusStats } : null,
       showdownWinnerId,
       showdownReason,
-      publicHandPlayerIds
+      publicHandPlayerIds,
+      godViewEnabled: this.godViewEnabled
     };
   }
 
@@ -555,12 +566,17 @@ export class SimpleGameAdapter {
     }
 
     const profileId = getSuggestionProfileId(this.currentSetup.botProfiles ?? []);
+    const signature = this.buildSuggestionSignature(snapshot, validActions);
+    if (this.suggestion && this.suggestionSignature === signature) {
+      return this.suggestion;
+    }
+
     if (profileId !== 'talibus') {
       if (!this.currentSetup.aiConfig) {
         this.suggestionDecisionService.setProfile(getRuleProfileId(profileId));
       }
       const decision = this.suggestionDecisionService.decideAction(snapshot, this.humanPlayerId, validActions);
-      return {
+      this.suggestion = {
         status: 'ready',
         source: 'jax',
         action: decision.action,
@@ -568,12 +584,10 @@ export class SimpleGameAdapter {
         confidence: decision.confidence,
         insights: decision.insights
       };
-    }
-
-    const signature = this.buildSuggestionSignature(snapshot, validActions);
-    if (this.suggestion && this.suggestionSignature === signature) {
+      this.suggestionSignature = signature;
       return this.suggestion;
     }
+
     if (this.pendingSuggestion?.signature !== signature) {
       this.startTalibusSuggestion(snapshot, validActions, signature);
     }
@@ -747,6 +761,7 @@ export class SimpleGameAdapter {
     this.clearPendingStageTransition();
     this.cancelBotTurn();
     this.invalidateSuggestion();
+    this.godViewEnabled = false;
     this.talibusStats = { model: 0, fallback: 0, last: null };
     this.gameStateManager.reset();
     this.showdownSummary = null;
