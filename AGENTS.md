@@ -2,10 +2,11 @@
 
 <INSTRUCTIONS>
 每次新对话或接手任务前，先阅读 `docs/入口记忆.md`，再进行代码/文档操作。
+更新 `docs/入口记忆.md` 时，按其第 4 节「维护约定」精简；已关闭 Issue 不保留历史条目。
 用中文回答
 </INSTRUCTIONS>
 
-实施或审查改动前，阅读 `AI_DEV_RULES.md`；按任务选读文档见 `docs/README.md`。
+实施或审查改动前，阅读 `AI_DEV_RULES.md`；按任务选读文档见 `docs/READIT.md`。
 
 ## Agent skills
 
