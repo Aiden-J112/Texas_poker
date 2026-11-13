@@ -1,4 +1,4 @@
-import type { AIAction, TalibusDecision } from './AIDecisionService';
+import type { AIAction, AIActionDecision, TalibusDecision } from './AIDecisionService';
 
 export function safeBotAction(validActions: readonly string[]): AIAction {
   if (validActions.includes('check')) return 'check';
@@ -17,7 +17,7 @@ export function applyTalibusAction(
   proposed: TalibusDecision | null,
   validActions: readonly string[],
   execute: (action: AIAction, amount: number) => boolean,
-  decideJax: () => { action: AIAction; amount: number },
+  decideJax: () => AIActionDecision,
   startedAt: number
 ): TalibusDecision | undefined {
   if (proposed && execute(proposed.action, proposed.amount)) return proposed;
@@ -25,7 +25,16 @@ export function applyTalibusAction(
   if (proposed?.source === 'talibus') {
     const jax = tryBotDecision(decideJax);
     if (jax && execute(jax.action, jax.amount)) {
-      return { action: jax.action, amount: jax.amount, source: 'jax-fallback', reason: 'engine-rejected', durationMs: performance.now() - startedAt };
+      return {
+        action: jax.action,
+        amount: jax.amount,
+        source: 'jax-fallback',
+        reason: 'engine-rejected',
+        durationMs: performance.now() - startedAt,
+        insights: jax.insights,
+        reasoning: jax.reasoning,
+        confidence: jax.confidence
+      };
     }
   }
 

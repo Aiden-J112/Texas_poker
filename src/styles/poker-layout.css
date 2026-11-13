@@ -191,6 +191,80 @@
   white-space: nowrap;
 }
 
+/* Solo god view: the latest bot decision sits under the seat and opens a read-only panel. */
+.poker-seat-clickable { cursor: pointer; }
+.poker-game .poker-decision-badge {
+  display: block;
+  min-height: 22px;
+  max-width: 100%;
+  margin: 2px auto 0;
+  padding: 3px 8px;
+  border: 1px solid #facc1566;
+  border-radius: 9999px;
+  background: #422006e6;
+  color: #fde68a;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.poker-decision-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: #000000b3;
+}
+.poker-decision-panel {
+  width: min(420px, 100%);
+  max-height: min(80dvh, 560px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px;
+  border: 1px solid #facc1566;
+  border-radius: 16px;
+  background: #0f172af2;
+  color: #e2e8f0;
+  box-shadow: 0 20px 50px #0008;
+}
+.poker-decision-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.poker-decision-title { color: #fde68a; font-size: 15px; font-weight: 700; }
+.poker-decision-subtitle { margin-top: 2px; color: #94a3b8; font-size: 11px; }
+.poker-decision-close {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border: 1px solid #475569;
+  border-radius: 9999px;
+  background: #1e293b;
+  color: #e2e8f0;
+  font-size: 12px;
+}
+.poker-decision-close-block { width: 100%; margin-top: 12px; }
+.poker-decision-section { margin-top: 12px; padding-top: 10px; border-top: 1px solid #ffffff1a; }
+.poker-decision-section-title { color: #94a3b8; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
+.poker-decision-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.poker-decision-row > span:first-child { flex-shrink: 0; color: #cbd5e1; }
+.poker-decision-value { color: #f8fafc; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+.poker-decision-empty { color: #64748b; font-weight: 400; }
+.poker-decision-muted { color: #94a3b8; font-size: 11px; }
+.poker-decision-reason { margin-top: 6px; font-size: 12px; line-height: 1.5; color: #e2e8f0; overflow-wrap: anywhere; }
+
 @media (prefers-reduced-motion: no-preference) {
   .poker-next-hand-progress {
     animation-name: poker-next-hand-deplete;

@@ -66,7 +66,14 @@ export type TalibusDecision = {
   durationMs: number;
 } & (
   | { source: 'talibus'; distribution: TalibusDistributionEntry[] }
-  | { source: 'jax-fallback' | 'safe-fallback'; reason: TalibusFallbackReason }
+  | {
+      source: 'jax-fallback';
+      reason: TalibusFallbackReason;
+      insights?: AIActionInsights;
+      reasoning?: string;
+      confidence?: number;
+    }
+  | { source: 'safe-fallback'; reason: TalibusFallbackReason }
 );
 
 export type TalibusSuggestionDecision = {
@@ -133,7 +140,16 @@ export class AIDecisionService {
     const fallback = (reason: TalibusFallbackReason): TalibusDecision => {
       const jax = tryBotDecision(() => this.decideAction(snapshot, playerId, validActions));
       return jax
-        ? { action: jax.action, amount: jax.amount, source: 'jax-fallback', reason, durationMs: elapsed() }
+        ? {
+            action: jax.action,
+            amount: jax.amount,
+            source: 'jax-fallback',
+            reason,
+            durationMs: elapsed(),
+            insights: jax.insights,
+            reasoning: jax.reasoning,
+            confidence: jax.confidence
+          }
         : { action: safeBotAction(validActions), amount: 0, source: 'safe-fallback', reason, durationMs: elapsed() };
     };
     const inferred = await this.inferTalibusDistribution(snapshot, playerId, validActions, options);

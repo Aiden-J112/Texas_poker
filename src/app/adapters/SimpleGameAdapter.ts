@@ -56,6 +56,31 @@ export interface HumanSuggestion {
   insights?: AIActionInsights;
 }
 
+export type BotDecisionSource = 'simple' | 'jax' | 'talibus' | 'jax-fallback' | 'safe-fallback';
+
+/** One bot action, captured from the decision that actually produced it. */
+export interface BotDecisionRecord {
+  playerId: number;
+  playerName: string;
+  botProfile: BotProfileId;
+  source: BotDecisionSource;
+  stage: 'betting' | 'flop' | 'turn' | 'river';
+  /** Index of the action this decision produced inside `publicHand.actions`. */
+  actionIndex: number;
+  action: AIAction;
+  amount: number;
+  /** simple/Jax aggregate by action; Talibus keeps its bet-size entries. */
+  distribution?: Array<{ action: AIAction; amount?: number; probability: number }>;
+  equity?: number;
+  potOdds?: number;
+  boardTexture?: string;
+  handCategory?: string;
+  reasoning?: string;
+  confidence?: number;
+  fallbackReason?: TalibusFallbackReason;
+  durationMs?: number;
+}
+
 interface AdapterState {
   canStartHand: boolean;
   startHandBlockedReason: string | null;
@@ -92,6 +117,7 @@ interface AdapterState {
   showdownReason: 'fold' | 'cards' | null;
   publicHandPlayerIds: number[];
   godViewEnabled: boolean;
+  botDecisions: BotDecisionRecord[];
 }
 
 interface PlayerSetup {
@@ -117,6 +143,7 @@ export class SimpleGameAdapter {
   private onUpdate: ((data: AdapterState) => void) | null = null;
   private showdownSummary: ShowdownSummary | null = null;
   private godViewEnabled = false;
+  private botDecisions: BotDecisionRecord[] = [];
   private handCounter = 0;
   private resolvedShowdownHandCounter = -1;
   private currentSetup: PlayerSetup = {
@@ -150,6 +177,7 @@ export class SimpleGameAdapter {
   dispose(): void {
     this.onUpdate = null;
     this.godViewEnabled = false;
+    this.botDecisions = [];
     this.invalidateSuggestion();
     this.clearPendingStageTransition();
     this.cancelBotTurn();
@@ -167,6 +195,7 @@ export class SimpleGameAdapter {
         this.clearPendingStageTransition();
         this.invalidateSuggestion();
         this.godViewEnabled = false;
+        this.botDecisions = [];
         this.showdownSummary = null;
         this.handCounter += 1;
         this.resolvedShowdownHandCounter = -1;
@@ -309,7 +338,8 @@ export class SimpleGameAdapter {
       showdownWinnerId,
       showdownReason,
       publicHandPlayerIds,
-      godViewEnabled: this.godViewEnabled
+      godViewEnabled: this.godViewEnabled,
+      botDecisions: [...this.botDecisions]
     };
   }
 
@@ -440,10 +470,59 @@ export class SimpleGameAdapter {
     if (!this.currentSetup.aiConfig) {
       this.botDecisionService.setProfile(getRuleProfileId(profileId));
     }
-    const decision = this.options.decideBotAction?.(snapshot, playerId, validActions)
-      ?? tryBotDecision(() => this.botDecisionService.decideAction(snapshot, playerId, validActions));
-    if (decision && this.executeAction(playerId, decision.action, decision.amount ?? 0)) return true;
-    return this.executeAction(playerId, safeBotAction(validActions), 0);
+    const context = this.buildDecisionContext(playerId, snapshot);
+
+    const stubDecision = this.options.decideBotAction?.(snapshot, playerId, validActions);
+    if (stubDecision) {
+      const amount = stubDecision.amount ?? 0;
+      if (this.executeAction(playerId, stubDecision.action, amount)) {
+        this.botDecisions.push({
+          ...context,
+          botProfile: profileId,
+          source: profileId,
+          action: stubDecision.action,
+          amount
+        });
+        return true;
+      }
+      const safe = safeBotAction(validActions);
+      if (!this.executeAction(playerId, safe, 0)) return false;
+      this.botDecisions.push({
+        ...context,
+        botProfile: profileId,
+        source: 'safe-fallback',
+        fallbackReason: 'decision-error',
+        action: safe,
+        amount: 0
+      });
+      return true;
+    }
+
+    const decision = tryBotDecision(() => this.botDecisionService.decideAction(snapshot, playerId, validActions));
+    if (decision && this.executeAction(playerId, decision.action, decision.amount ?? 0)) {
+      this.botDecisions.push({
+        ...context,
+        botProfile: profileId,
+        // Talibus seats reach the rule-based service as Jax, never as the model.
+        source: profileId === 'simple' ? 'simple' : 'jax',
+        action: decision.action,
+        amount: decision.amount ?? 0,
+        ...this.buildDecisionExplanation(decision.insights, validActions, decision.reasoning, decision.confidence)
+      });
+      return true;
+    }
+
+    const safe = safeBotAction(validActions);
+    if (!this.executeAction(playerId, safe, 0)) return false;
+    this.botDecisions.push({
+      ...context,
+      botProfile: profileId,
+      source: 'safe-fallback',
+      fallbackReason: 'decision-error',
+      action: safe,
+      amount: 0
+    });
+    return true;
   }
 
   private scheduleJaxAction(playerId: number): void {
@@ -469,6 +548,9 @@ export class SimpleGameAdapter {
     const snapshot = this.gameStateManager.getSnapshot();
     const validActions = this.gameStateManager.getValidActions(playerId);
     if (!validActions.length) return;
+    const handAtStart = this.handCounter;
+    const context = this.buildDecisionContext(playerId, snapshot);
+    const botProfile = this.getBotProfileForPlayer(playerId);
 
     const turn = new AbortController();
     this.pendingBotTurn = turn;
@@ -490,6 +572,9 @@ export class SimpleGameAdapter {
         startedAt
       );
       if (!applied) return;
+      if (this.handCounter === handAtStart) {
+        this.recordTalibusDecision(context, botProfile, applied, validActions);
+      }
       this.talibusStats[applied.source === 'talibus' ? 'model' : 'fallback']++;
       this.talibusStats.last = applied;
       this.notifyUpdate();
@@ -501,6 +586,89 @@ export class SimpleGameAdapter {
     } finally {
       if (this.pendingBotTurn === turn) this.pendingBotTurn = null;
     }
+  }
+
+  /** Snapshot of the hand position an action is about to occupy. */
+  private buildDecisionContext(
+    playerId: number,
+    snapshot: ReturnType<GameStateManager['getSnapshot']>
+  ): Pick<BotDecisionRecord, 'playerId' | 'playerName' | 'stage' | 'actionIndex'> {
+    return {
+      playerId,
+      playerName: snapshot.players.find(player => player.id === playerId)?.name ?? `Bot ${playerId}`,
+      stage: snapshot.state === 'showdown' || snapshot.state === 'waiting' ? 'betting' : snapshot.state,
+      actionIndex: snapshot.publicHand?.actions.length ?? 0
+    };
+  }
+
+  /**
+   * Rule-based decisions expose their aggregate action probabilities; Talibus keeps its
+   * action+size entries so the panel can still show the raise-size breakdown.
+   */
+  private buildDecisionExplanation(
+    insights: AIActionInsights | undefined,
+    validActions: readonly string[],
+    reasoning?: string,
+    confidence?: number
+  ): Pick<
+    BotDecisionRecord,
+    'distribution' | 'equity' | 'potOdds' | 'boardTexture' | 'handCategory' | 'reasoning' | 'confidence'
+  > {
+    const explanation: Pick<
+      BotDecisionRecord,
+      'distribution' | 'equity' | 'potOdds' | 'boardTexture' | 'handCategory' | 'reasoning' | 'confidence'
+    > = { reasoning, confidence };
+    if (!insights) return explanation;
+
+    const distribution = validActions
+      .map(action => ({
+        action: action as AIAction,
+        probability: insights.strategy.distribution[action] ?? 0
+      }))
+      .filter(entry => entry.probability > 0);
+    if (distribution.length > 0) explanation.distribution = distribution;
+
+    explanation.equity = insights.context.equity;
+    explanation.potOdds = insights.context.potOdds;
+    explanation.boardTexture = insights.context.boardTexture;
+    explanation.handCategory = insights.context.handCategory;
+    return explanation;
+  }
+
+  private recordTalibusDecision(
+    context: Pick<BotDecisionRecord, 'playerId' | 'playerName' | 'stage' | 'actionIndex'>,
+    botProfile: BotProfileId,
+    applied: TalibusDecision,
+    validActions: readonly string[]
+  ): void {
+    const record: BotDecisionRecord = {
+      ...context,
+      botProfile,
+      source: applied.source,
+      action: applied.action,
+      amount: applied.amount,
+      durationMs: applied.durationMs
+    };
+
+    if (applied.source === 'talibus') {
+      record.distribution = applied.distribution.map(entry => ({
+        action: entry.action,
+        amount: entry.amount,
+        probability: entry.probability
+      }));
+    } else {
+      record.fallbackReason = applied.reason;
+      if (applied.source === 'jax-fallback') {
+        Object.assign(record, this.buildDecisionExplanation(
+          applied.insights,
+          validActions,
+          applied.reasoning,
+          applied.confidence
+        ));
+      }
+    }
+
+    this.botDecisions.push(record);
   }
 
   private cancelBotTurn(): void {
@@ -762,6 +930,7 @@ export class SimpleGameAdapter {
     this.cancelBotTurn();
     this.invalidateSuggestion();
     this.godViewEnabled = false;
+    this.botDecisions = [];
     this.talibusStats = { model: 0, fallback: 0, last: null };
     this.gameStateManager.reset();
     this.showdownSummary = null;

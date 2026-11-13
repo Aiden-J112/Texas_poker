@@ -4,7 +4,7 @@ import { Controls } from './Controls';
 import { Card } from './Card';
 import { TablePot } from './TablePot';
 import { Card as CardType, HandResult } from './utils';
-import { SimpleGameAdapter, type HumanSuggestion, type TalibusStats } from '@/app/adapters/SimpleGameAdapter';
+import { SimpleGameAdapter, type BotDecisionRecord, type BotDecisionSource, type HumanSuggestion, type TalibusStats } from '@/app/adapters/SimpleGameAdapter';
 import { BOT_PROFILE_LABELS, type BotProfileId, normalizeBotProfileId, resizeBotProfiles } from '@/app/ai/config/aiProfiles';
 import type { TalibusFallbackReason } from '@/app/ai/engine/AIDecisionService';
 import { createTalibusBrowserRuntime } from '@/app/ai/talibus/browserRuntime';
@@ -22,6 +22,21 @@ const TALIBUS_FALLBACK_LABELS: Record<TalibusFallbackReason, string> = {
   'invalid-output': '模型输出无效',
   'engine-rejected': '引擎拒绝动作',
   'decision-error': '策略计算失败'
+};
+
+const BOT_DECISION_SOURCE_LABELS: Record<BotDecisionSource, string> = {
+  simple: '简单策略',
+  jax: 'Jax 策略',
+  talibus: 'Talibus 模型',
+  'jax-fallback': 'Jax 回退',
+  'safe-fallback': '安全回退'
+};
+
+const DECISION_STAGE_LABELS: Record<BotDecisionRecord['stage'], string> = {
+  betting: '翻前',
+  flop: '翻牌',
+  turn: '转牌',
+  river: '河牌'
 };
 
 type GameStage = 'idle' | 'pre-flop' | 'flop' | 'turn' | 'river' | 'showdown';
@@ -88,6 +103,7 @@ interface GameStateData {
   showdownReason: 'fold' | 'cards' | null;
   publicHandPlayerIds: number[];
   godViewEnabled: boolean;
+  botDecisions: BotDecisionRecord[];
 }
 
 type SeatPosition = PlayerState['position'];
@@ -190,7 +206,8 @@ const initialGameState: GameStateData = {
   showdownWinnerId: null,
   showdownReason: null,
   publicHandPlayerIds: [],
-  godViewEnabled: false
+  godViewEnabled: false,
+  botDecisions: []
 };
 
 const clampBots = (bots: number, seats: number) => {
@@ -234,6 +251,22 @@ const formatSignedPercent = (value: number) => {
   return `${sign}${Math.round(safe * 100)}%`;
 };
 
+/** Talibus keeps action+size entries; the badge and headline distribution aggregate them by action. */
+const aggregateDistributionByAction = (record: BotDecisionRecord) => {
+  const totals = new Map<BotDecisionRecord['action'], number>();
+  for (const entry of record.distribution ?? []) {
+    totals.set(entry.action, (totals.get(entry.action) ?? 0) + entry.probability);
+  }
+  return Array.from(totals.entries());
+};
+
+const actionProbability = (record: BotDecisionRecord) => {
+  const total = (record.distribution ?? [])
+    .filter(entry => entry.action === record.action)
+    .reduce((sum, entry) => sum + entry.probability, 0);
+  return total > 0 ? total : null;
+};
+
 const normalizeAdapterState = (state: any): GameStateData => ({
   ...state,
   stage: state.stage as GameStage
@@ -256,6 +289,18 @@ export const SoloPokerGame: React.FC = () => {
   const [isSplitPot, setIsSplitPot] = useState(false);
   const [handResults, setHandResults] = useState<HandResult[]>([]);
   const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
+  const [decisionPlayerId, setDecisionPlayerId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!gameState.godViewEnabled) setDecisionPlayerId(null);
+  }, [gameState.godViewEnabled]);
+
+  useEffect(() => {
+    if (decisionPlayerId === null) return;
+    if (!gameState.botDecisions.some(record => record.playerId === decisionPlayerId)) {
+      setDecisionPlayerId(null);
+    }
+  }, [gameState.botDecisions, decisionPlayerId]);
 
   useEffect(() => {
     if (gameState.stage === 'showdown') {
@@ -426,6 +471,19 @@ export const SoloPokerGame: React.FC = () => {
   const showdownDisplayPots = getShowdownDisplayPots(gameState.showdownSummary?.pots);
   const isFoldWin = gameState.showdownSummary?.reason === 'fold';
   const publicHandPlayerIds = new Set(gameState.publicHandPlayerIds);
+  const latestBotDecisions = useMemo(() => {
+    const latest = new Map<number, BotDecisionRecord>();
+    for (const record of gameState.botDecisions) {
+      const current = latest.get(record.playerId);
+      if (!current || record.actionIndex >= current.actionIndex) {
+        latest.set(record.playerId, record);
+      }
+    }
+    return latest;
+  }, [gameState.botDecisions]);
+  const selectedDecision = gameState.godViewEnabled && decisionPlayerId !== null
+    ? latestBotDecisions.get(decisionPlayerId) ?? null
+    : null;
   // God view reveals every bot, including folded ones; the human and the #24 reveal rules are unchanged.
   const getShowCards = (playerId: number) => {
     if (gameState.godViewEnabled && playerId !== 0) return true;
@@ -553,11 +611,16 @@ export const SoloPokerGame: React.FC = () => {
 
         {seatPositions.map((position, seatId) => {
           const player = playersBySeat.get(seatId);
+          const decision = player && gameState.godViewEnabled && player.id !== 0
+            ? latestBotDecisions.get(player.id)
+            : undefined;
+          const decisionProbability = decision ? actionProbability(decision) : null;
           return (
             <div
               key={`seat-${seatId}`}
               data-position={position}
-              className="poker-seat"
+              className={decision ? 'poker-seat poker-seat-clickable' : 'poker-seat'}
+              onClick={decision ? () => setDecisionPlayerId(decision.playerId) : undefined}
             >
               {player ? (
                 <Player
@@ -586,6 +649,20 @@ export const SoloPokerGame: React.FC = () => {
                     Empty Seat
                   </div>
                 </div>
+              )}
+              {decision && (
+                <button
+                  type="button"
+                  data-testid={`bot-decision-badge-${player?.id}`}
+                  className="poker-decision-badge"
+                  onClick={event => {
+                    event.stopPropagation();
+                    setDecisionPlayerId(decision.playerId);
+                  }}
+                >
+                  {ACTION_LABELS[decision.action]}
+                  {decisionProbability !== null ? ` ${formatPercent(decisionProbability)}` : ''}
+                </button>
               )}
             </div>
           );
@@ -982,6 +1059,129 @@ export const SoloPokerGame: React.FC = () => {
         </details>
       )}
       </div>
+
+      {selectedDecision && (
+        <div className="poker-decision-overlay" onClick={() => setDecisionPlayerId(null)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${selectedDecision.playerName} 决策详情`}
+            data-testid="bot-decision-detail"
+            className="poker-decision-panel"
+            onClick={event => event.stopPropagation()}
+          >
+            <div className="poker-decision-header">
+              <div>
+                <div className="poker-decision-title">{selectedDecision.playerName} 决策详情</div>
+                <div className="poker-decision-subtitle">
+                  {DECISION_STAGE_LABELS[selectedDecision.stage]} · 第 {selectedDecision.actionIndex + 1} 个行动
+                </div>
+              </div>
+              <button
+                type="button"
+                className="poker-decision-close"
+                onClick={() => setDecisionPlayerId(null)}
+              >
+                关闭
+              </button>
+            </div>
+
+            <div className="poker-decision-section">
+              <div className="poker-decision-row">
+                <span>配置档位</span>
+                <span className="poker-decision-value">{BOT_PROFILE_LABELS[selectedDecision.botProfile]}</span>
+              </div>
+              <div className="poker-decision-row">
+                <span>实际来源</span>
+                <span className="poker-decision-value">
+                  {selectedDecision.fallbackReason
+                    ? `${BOT_DECISION_SOURCE_LABELS[selectedDecision.source]}（${TALIBUS_FALLBACK_LABELS[selectedDecision.fallbackReason]}）`
+                    : BOT_DECISION_SOURCE_LABELS[selectedDecision.source]}
+                </span>
+              </div>
+              <div className="poker-decision-row">
+                <span>所选动作</span>
+                <span className="poker-decision-value">{ACTION_LABELS[selectedDecision.action]}</span>
+              </div>
+              <div className="poker-decision-row">
+                <span>金额</span>
+                <span className="poker-decision-value">
+                  {selectedDecision.action === 'raise' ? `$${selectedDecision.amount}` : '无'}
+                </span>
+              </div>
+            </div>
+
+            <div className="poker-decision-section">
+              <div className="poker-decision-section-title">动作分布</div>
+              {aggregateDistributionByAction(selectedDecision).length > 0 ? (
+                <div className="mt-1">
+                  {aggregateDistributionByAction(selectedDecision).map(([action, probability]) => (
+                    <div key={action} className="poker-decision-row">
+                      <span>{ACTION_LABELS[action]}</span>
+                      <span className="poker-decision-value">{formatPercent(probability)}</span>
+                    </div>
+                  ))}
+                  {selectedDecision.source === 'talibus' && selectedDecision.distribution
+                    ?.filter(entry => entry.action === 'raise' && entry.amount !== undefined)
+                    .map(entry => (
+                      <div key={`raise-${entry.amount}`} className="poker-decision-row">
+                        <span className="poker-decision-muted">加注尺度 ${entry.amount}</span>
+                        <span className="poker-decision-value">{formatPercent(entry.probability)}</span>
+                      </div>
+                    ))}
+                </div>
+              ) : (
+                <div className="poker-decision-row"><span>分布</span><span className="poker-decision-value poker-decision-empty">无</span></div>
+              )}
+            </div>
+
+            <div className="poker-decision-section">
+              <div className="poker-decision-section-title">局面信号</div>
+              <div className="poker-decision-row">
+                <span>权益</span>
+                <span className="poker-decision-value">
+                  {selectedDecision.equity === undefined ? '无' : formatPercent(selectedDecision.equity)}
+                </span>
+              </div>
+              <div className="poker-decision-row">
+                <span>底池赔率</span>
+                <span className="poker-decision-value">
+                  {selectedDecision.potOdds === undefined ? '无' : formatPercent(selectedDecision.potOdds)}
+                </span>
+              </div>
+              <div className="poker-decision-row">
+                <span>牌面纹理</span>
+                <span className="poker-decision-value">
+                  {selectedDecision.boardTexture
+                    ? BOARD_TEXTURE_LABELS[selectedDecision.boardTexture] || selectedDecision.boardTexture
+                    : '无'}
+                </span>
+              </div>
+              <div className="poker-decision-row">
+                <span>手牌分类</span>
+                <span className="poker-decision-value">
+                  {selectedDecision.handCategory
+                    ? HAND_CATEGORY_LABELS[selectedDecision.handCategory] || selectedDecision.handCategory
+                    : '无'}
+                </span>
+              </div>
+            </div>
+
+            <div className="poker-decision-section">
+              <div className="poker-decision-section-title">理由</div>
+              <div className="poker-decision-reason">{selectedDecision.reasoning || '无'}</div>
+            </div>
+
+            <button
+              type="button"
+              className="poker-decision-close poker-decision-close-block"
+              onClick={() => setDecisionPlayerId(null)}
+            >
+              关闭
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
