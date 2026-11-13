@@ -82,6 +82,12 @@ export interface BotDecisionRecord {
   durationMs?: number;
 }
 
+type BotDecisionContext = Pick<BotDecisionRecord, 'playerId' | 'playerName' | 'stage' | 'actionIndex'>;
+type BotDecisionExplanation = Pick<
+  BotDecisionRecord,
+  'distribution' | 'equity' | 'potOdds' | 'boardTexture' | 'handCategory' | 'reasoning' | 'confidence'
+>;
+
 interface AdapterState {
   canStartHand: boolean;
   startHandBlockedReason: string | null;
@@ -479,51 +485,52 @@ export class SimpleGameAdapter {
     const stubDecision = this.options.decideBotAction?.(snapshot, playerId, validActions);
     if (stubDecision) {
       const amount = stubDecision.amount ?? 0;
-      if (this.executeAction(playerId, stubDecision.action, amount)) {
-        this.botDecisions.push({
-          ...context,
-          botProfile: profileId,
-          source: profileId,
-          action: stubDecision.action,
-          amount
-        });
-        return true;
+      if (!this.executeAction(playerId, stubDecision.action, amount)) {
+        return this.applySafeFallback(context, profileId, validActions, 'engine-rejected');
       }
-      const safe = safeBotAction(validActions);
-      if (!this.executeAction(playerId, safe, 0)) return false;
       this.botDecisions.push({
         ...context,
         botProfile: profileId,
-        source: 'safe-fallback',
-        fallbackReason: 'decision-error',
-        action: safe,
-        amount: 0
+        source: profileId,
+        action: stubDecision.action,
+        amount
       });
       return true;
     }
 
     const decision = tryBotDecision(() => this.botDecisionService.decideAction(snapshot, playerId, validActions));
-    if (decision && this.executeAction(playerId, decision.action, decision.amount ?? 0)) {
-      this.botDecisions.push({
-        ...context,
-        botProfile: profileId,
-        // Talibus seats reach the rule-based service as Jax, never as the model.
-        source: profileId === 'simple' ? 'simple' : 'jax',
-        action: decision.action,
-        amount: decision.amount ?? 0,
-        ...this.buildDecisionExplanation(decision.insights, validActions, decision.reasoning, decision.confidence)
-      });
-      return true;
+    if (!decision) {
+      return this.applySafeFallback(context, profileId, validActions, 'decision-error');
     }
-
-    const safe = safeBotAction(validActions);
-    if (!this.executeAction(playerId, safe, 0)) return false;
+    if (!this.executeAction(playerId, decision.action, decision.amount ?? 0)) {
+      return this.applySafeFallback(context, profileId, validActions, 'engine-rejected');
+    }
     this.botDecisions.push({
       ...context,
       botProfile: profileId,
+      // Talibus seats reach the rule-based service as Jax, never as the model.
+      source: profileId === 'simple' ? 'simple' : 'jax',
+      action: decision.action,
+      amount: decision.amount ?? 0,
+      ...this.buildDecisionExplanation(decision.insights, validActions, decision.reasoning, decision.confidence)
+    });
+    return true;
+  }
+
+  private applySafeFallback(
+    context: BotDecisionContext,
+    botProfile: BotProfileId,
+    validActions: readonly string[],
+    fallbackReason: TalibusFallbackReason
+  ): boolean {
+    const action = safeBotAction(validActions);
+    if (!this.executeAction(context.playerId, action, 0)) return false;
+    this.botDecisions.push({
+      ...context,
+      botProfile,
       source: 'safe-fallback',
-      fallbackReason: 'decision-error',
-      action: safe,
+      fallbackReason,
+      action,
       amount: 0
     });
     return true;
@@ -596,7 +603,7 @@ export class SimpleGameAdapter {
   private buildDecisionContext(
     playerId: number,
     snapshot: ReturnType<GameStateManager['getSnapshot']>
-  ): Pick<BotDecisionRecord, 'playerId' | 'playerName' | 'stage' | 'actionIndex'> {
+  ): BotDecisionContext {
     return {
       playerId,
       playerName: snapshot.players.find(player => player.id === playerId)?.name ?? `Bot ${playerId}`,
@@ -614,14 +621,8 @@ export class SimpleGameAdapter {
     validActions: readonly string[],
     reasoning?: string,
     confidence?: number
-  ): Pick<
-    BotDecisionRecord,
-    'distribution' | 'equity' | 'potOdds' | 'boardTexture' | 'handCategory' | 'reasoning' | 'confidence'
-  > {
-    const explanation: Pick<
-      BotDecisionRecord,
-      'distribution' | 'equity' | 'potOdds' | 'boardTexture' | 'handCategory' | 'reasoning' | 'confidence'
-    > = { reasoning, confidence };
+  ): BotDecisionExplanation {
+    const explanation: BotDecisionExplanation = { reasoning, confidence };
     if (!insights) return explanation;
 
     const distribution = validActions
@@ -640,7 +641,7 @@ export class SimpleGameAdapter {
   }
 
   private recordTalibusDecision(
-    context: Pick<BotDecisionRecord, 'playerId' | 'playerName' | 'stage' | 'actionIndex'>,
+    context: BotDecisionContext,
     botProfile: BotProfileId,
     applied: TalibusDecision,
     validActions: readonly string[]

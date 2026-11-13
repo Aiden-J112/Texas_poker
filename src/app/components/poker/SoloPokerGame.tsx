@@ -275,6 +275,54 @@ const actionProbability = (record: BotDecisionRecord) => {
 const formatActionAmount = (action: BotDecisionRecord['action'], amount: number) =>
   action === 'raise' || action === 'call' ? ` $${amount}` : '';
 
+/** Profile and real source, shared by the timeline cards and the seat detail panel. */
+const DecisionOriginRows: React.FC<{ record: BotDecisionRecord }> = ({ record }) => (
+  <>
+    <div className="poker-decision-row">
+      <span>配置档位</span>
+      <span className="poker-decision-value">{BOT_PROFILE_LABELS[record.botProfile]}</span>
+    </div>
+    <div className="poker-decision-row">
+      <span>实际来源</span>
+      <span className="poker-decision-value">
+        {record.fallbackReason
+          ? `${BOT_DECISION_SOURCE_LABELS[record.source]}（${TALIBUS_FALLBACK_LABELS[record.fallbackReason]}）`
+          : BOT_DECISION_SOURCE_LABELS[record.source]}
+      </span>
+    </div>
+  </>
+);
+
+/** Situation signals, missing values read as 无 in both places that show them. */
+const DecisionSignalRows: React.FC<{ record: BotDecisionRecord }> = ({ record }) => (
+  <>
+    <div className="poker-decision-row">
+      <span>权益</span>
+      <span className="poker-decision-value">{record.equity === undefined ? '无' : formatPercent(record.equity)}</span>
+    </div>
+    <div className="poker-decision-row">
+      <span>底池赔率</span>
+      <span className="poker-decision-value">{record.potOdds === undefined ? '无' : formatPercent(record.potOdds)}</span>
+    </div>
+    <div className="poker-decision-row">
+      <span>牌面纹理</span>
+      <span className="poker-decision-value">
+        {record.boardTexture
+          ? BOARD_TEXTURE_LABELS[record.boardTexture] || record.boardTexture
+          : '无'}
+      </span>
+    </div>
+    <div className="poker-decision-row">
+      <span>手牌分类</span>
+      <span className="poker-decision-value">
+        {record.handCategory
+          ? HAND_CATEGORY_LABELS[record.handCategory] || record.handCategory
+          : '无'}
+      </span>
+    </div>
+  </>
+);
+
 /** Compact version of the seat detail, used inside the showdown timeline cards. */
 const BotDecisionFacts: React.FC<{ record: BotDecisionRecord }> = ({ record }) => {
   const distribution = aggregateDistributionByAction(record);
@@ -283,18 +331,7 @@ const BotDecisionFacts: React.FC<{ record: BotDecisionRecord }> = ({ record }) =
     : [];
   return (
     <>
-      <div className="poker-decision-row">
-        <span>配置档位</span>
-        <span className="poker-decision-value">{BOT_PROFILE_LABELS[record.botProfile]}</span>
-      </div>
-      <div className="poker-decision-row">
-        <span>实际来源</span>
-        <span className="poker-decision-value">
-          {record.fallbackReason
-            ? `${BOT_DECISION_SOURCE_LABELS[record.source]}（${TALIBUS_FALLBACK_LABELS[record.fallbackReason]}）`
-            : BOT_DECISION_SOURCE_LABELS[record.source]}
-        </span>
-      </div>
+      <DecisionOriginRows record={record} />
       <div className="poker-decision-row">
         <span>动作分布</span>
         <span className="poker-decision-value">
@@ -311,30 +348,7 @@ const BotDecisionFacts: React.FC<{ record: BotDecisionRecord }> = ({ record }) =
           </span>
         </div>
       )}
-      <div className="poker-decision-row">
-        <span>权益</span>
-        <span className="poker-decision-value">{record.equity === undefined ? '无' : formatPercent(record.equity)}</span>
-      </div>
-      <div className="poker-decision-row">
-        <span>底池赔率</span>
-        <span className="poker-decision-value">{record.potOdds === undefined ? '无' : formatPercent(record.potOdds)}</span>
-      </div>
-      <div className="poker-decision-row">
-        <span>牌面纹理</span>
-        <span className="poker-decision-value">
-          {record.boardTexture
-            ? BOARD_TEXTURE_LABELS[record.boardTexture] || record.boardTexture
-            : '无'}
-        </span>
-      </div>
-      <div className="poker-decision-row">
-        <span>手牌分类</span>
-        <span className="poker-decision-value">
-          {record.handCategory
-            ? HAND_CATEGORY_LABELS[record.handCategory] || record.handCategory
-            : '无'}
-        </span>
-      </div>
+      <DecisionSignalRows record={record} />
       <div className="poker-decision-row">
         <span>理由</span>
         <span className="poker-decision-value">{record.reasoning || '无'}</span>
@@ -565,6 +579,7 @@ export const SoloPokerGame: React.FC = () => {
   const selectedDecision = gameState.godViewEnabled && decisionPlayerId !== null
     ? latestBotDecisions.get(decisionPlayerId) ?? null
     : null;
+  const selectedDistribution = selectedDecision ? aggregateDistributionByAction(selectedDecision) : [];
   // The timeline merges the public action log with the records by actionIndex, so an
   // action can never appear twice and every row keeps its own street.
   const handTimeline = useMemo(() => {
@@ -1192,18 +1207,7 @@ export const SoloPokerGame: React.FC = () => {
             </div>
 
             <div className="poker-decision-section">
-              <div className="poker-decision-row">
-                <span>配置档位</span>
-                <span className="poker-decision-value">{BOT_PROFILE_LABELS[selectedDecision.botProfile]}</span>
-              </div>
-              <div className="poker-decision-row">
-                <span>实际来源</span>
-                <span className="poker-decision-value">
-                  {selectedDecision.fallbackReason
-                    ? `${BOT_DECISION_SOURCE_LABELS[selectedDecision.source]}（${TALIBUS_FALLBACK_LABELS[selectedDecision.fallbackReason]}）`
-                    : BOT_DECISION_SOURCE_LABELS[selectedDecision.source]}
-                </span>
-              </div>
+              <DecisionOriginRows record={selectedDecision} />
               <div className="poker-decision-row">
                 <span>所选动作</span>
                 <span className="poker-decision-value">{ACTION_LABELS[selectedDecision.action]}</span>
@@ -1218,9 +1222,9 @@ export const SoloPokerGame: React.FC = () => {
 
             <div className="poker-decision-section">
               <div className="poker-decision-section-title">动作分布</div>
-              {aggregateDistributionByAction(selectedDecision).length > 0 ? (
+              {selectedDistribution.length > 0 ? (
                 <div className="mt-1">
-                  {aggregateDistributionByAction(selectedDecision).map(([action, probability]) => (
+                  {selectedDistribution.map(([action, probability]) => (
                     <div key={action} className="poker-decision-row">
                       <span>{ACTION_LABELS[action]}</span>
                       <span className="poker-decision-value">{formatPercent(probability)}</span>
@@ -1242,34 +1246,7 @@ export const SoloPokerGame: React.FC = () => {
 
             <div className="poker-decision-section">
               <div className="poker-decision-section-title">局面信号</div>
-              <div className="poker-decision-row">
-                <span>权益</span>
-                <span className="poker-decision-value">
-                  {selectedDecision.equity === undefined ? '无' : formatPercent(selectedDecision.equity)}
-                </span>
-              </div>
-              <div className="poker-decision-row">
-                <span>底池赔率</span>
-                <span className="poker-decision-value">
-                  {selectedDecision.potOdds === undefined ? '无' : formatPercent(selectedDecision.potOdds)}
-                </span>
-              </div>
-              <div className="poker-decision-row">
-                <span>牌面纹理</span>
-                <span className="poker-decision-value">
-                  {selectedDecision.boardTexture
-                    ? BOARD_TEXTURE_LABELS[selectedDecision.boardTexture] || selectedDecision.boardTexture
-                    : '无'}
-                </span>
-              </div>
-              <div className="poker-decision-row">
-                <span>手牌分类</span>
-                <span className="poker-decision-value">
-                  {selectedDecision.handCategory
-                    ? HAND_CATEGORY_LABELS[selectedDecision.handCategory] || selectedDecision.handCategory
-                    : '无'}
-                </span>
-              </div>
+              <DecisionSignalRows record={selectedDecision} />
             </div>
 
             <div className="poker-decision-section">
@@ -1352,7 +1329,7 @@ export const SoloPokerGame: React.FC = () => {
                       <span className="poker-timeline-action">
                         {ACTION_LABELS[entry.action.action]}{formatActionAmount(entry.action.action, entry.action.amount)}
                       </span>
-                      <span className="poker-timeline-tag">真人</span>
+                      {entry.action.playerId === 0 && <span className="poker-timeline-tag">真人</span>}
                     </div>
                   ))}
                 </section>

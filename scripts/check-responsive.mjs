@@ -484,14 +484,19 @@ try {
       await card.locator('summary').click();
       await card.getByText('配置档位', { exact: true }).waitFor();
       await card.getByText('实际来源', { exact: true }).waitFor();
-      assert.equal(await settlement.count(), 1, 'the settlement stays behind the drawer');
+      const drawerBox = await drawer.boundingBox();
+      assert(drawerBox, 'the timeline drawer has a measurable box');
+      assert(drawerBox.height < viewport.height, 'the timeline is a panel, not a full-screen takeover');
       await page.screenshot({ path: `${output}/solo-god-view-${viewport.width}x${viewport.height}-timeline.png` });
 
       await drawer.getByRole('button', { name: '关闭', exact: true }).first().click();
       await drawer.waitFor({ state: 'detached' });
+      assert.equal(await settlement.isVisible(), true, 'closing the drawer keeps the showdown result');
       await toggle.click();
       assert.equal(await page.getByTestId('hand-decisions-open').count(), 0,
         'closing god view hides the timeline button');
+      assert.equal(await botSeat.getByRole('img', { name: /[♥♦♣♠]$/ }).count(), 0,
+        'closing god view stops revealing the folded bot hole cards');
       results.push({ name: `solo-god-view-${viewport.width}x${viewport.height}`, cards: 'face-up', badge: true, timeline: true });
       console.log(`PASS solo-god-view-${viewport.width}x${viewport.height}: cards / badge / detail / showdown timeline`);
     } finally { await game?.cleanup(); await page.close(); }
