@@ -149,10 +149,15 @@ async function inspectCountdownRing(timer) {
     `Countdown ring must be centered with equal clearance around the pill: ${gaps}`);
   assert(tracesClockwise, 'the arc traces clockwise, so its shrinking endpoint retreats counterclockwise');
 }
-async function inspectSettlement(page, name, game, verifyShowHand) {
+async function inspectSettlement(page, name, game, verifyShowHand, mode, seats) {
   const result = page.getByRole('region', { name: '本手结算' });
   await result.waitFor({ timeout: 20000 });
   assert.equal(await result.getByText(/^Main Pot:/).count(), 1, 'fold-win main pot is not mislabeled as an uncalled return');
+  if (mode === 'solo' && seats === 2) {
+    const winner = page.getByRole('group', { name: /^Bot 1/ });
+    assert.equal(await winner.getByRole('img', { name: '牌背', exact: true }).count(), 2,
+      'solo fold winner stays face down');
+  }
   for (const item of await result.locator(':scope > div').all()) await reachable(item);
   const again = page.getByRole('button', { name: '下一手', exact: true });
   await reachable(again, true);
@@ -213,7 +218,7 @@ try {
         }
         await page.getByRole('button', { name: 'Fold', exact: true }).click();
         if (mode === 'online') assert(game.sent.some(message => message.type === 'player_action' && message.action === 'fold'), 'button sends actual action');
-        await inspectSettlement(page, name, game, mode === 'online' && seats === 2 && viewport === core[0]);
+        await inspectSettlement(page, name, game, mode === 'online' && seats === 2 && viewport === core[0], mode, seats);
         results.push({ name, action: 'pass', settlement: 'pass', nextHand: 'pass' });
         console.log(`PASS ${name}: lobby / action / settlement / next hand`);
       } finally { await game?.cleanup(); await page.close(); }

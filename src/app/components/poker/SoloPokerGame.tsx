@@ -86,6 +86,7 @@ interface GameStateData {
   talibusStats: TalibusStats | null;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
+  publicHandPlayerIds: number[];
 }
 
 type SeatPosition = PlayerState['position'];
@@ -186,7 +187,8 @@ const initialGameState: GameStateData = {
   botProfiles: resizeBotProfiles(undefined, 2),
   talibusStats: null,
   showdownWinnerId: null,
-  showdownReason: null
+  showdownReason: null,
+  publicHandPlayerIds: []
 };
 
 const clampBots = (bots: number, seats: number) => {
@@ -414,6 +416,8 @@ export const SoloPokerGame: React.FC = () => {
     ? gameState.showdownSummary?.totalPot ?? gameState.pot ?? 0
     : gameState.pot ?? 0;
   const showdownDisplayPots = getShowdownDisplayPots(gameState.showdownSummary?.pots);
+  const isFoldWin = gameState.showdownSummary?.reason === 'fold';
+  const publicHandPlayerIds = new Set(gameState.publicHandPlayerIds);
   const shouldShowSplitDetails = showdownDisplayPots.length > 1 || showdownDisplayPots.some(pot => pot.isUncalled);
   const seatPositions = getSeatPositions(seatCount);
   const playersBySeat = new Map(legacyPlayers.map(player => [player.seatIndex, player]));
@@ -533,6 +537,7 @@ export const SoloPokerGame: React.FC = () => {
                   isSittingOut={player.isSittingOut}
                   isCurrentTurn={gameState.currentPlayerId === player.id && gameState.stage !== 'showdown' && gameState.stage !== 'idle'}
                   isWinner={handResults.find(r => r.playerId === player.id)?.isWinner}
+                  showCards={isFoldWin ? false : publicHandPlayerIds.has(player.id) ? true : undefined}
                   handDescription={handResults.find(r => r.playerId === player.id)?.handName}
                   isMe={player.id === 0}
                   isDealer={player.isDealer || false}

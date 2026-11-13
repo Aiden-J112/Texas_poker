@@ -5,6 +5,15 @@
 > 补充日期：2026-11-06（#6 综合自动回归；下文保留各历史记录原日期）
 > 审查收尾：2026-11-07（本节使用独立证据，以下历史记录原日期不变）
 
+## 单机摊牌亮牌口径（弃牌获胜 / All-in / 普通摊牌）
+
+> 2026-11-13 · [#24](https://github.com/Aiden-J112/Texas_poker/issues/24)
+
+- 现象：单机一手牌因其他玩家全部弃牌结束（`showdownSummary.reason === 'fold'`）时，`handResults` 仍把唯一剩余玩家标成 `isWinner: true`（`Fold Win`），`Player` 的 `showCards ?? isWinner` 据此在摊牌阶段翻开该玩家底牌。人类弃牌后泄露的通常是电脑玩家底牌。另一处缺失：双方 All-in 比牌时只亮赢家，All-in 败方保持牌背；联机按规则 9.2 会在下注结束后公开全部在局手牌。联机由服务端 `canSeeHand` 过滤，不受上述问题影响。
+- 根因：赢家亮牌自 2026-03-07 的 `Player` 初始实现即存在；`71d91a6` 的弃牌获胜分支沿用 `isWinner: true`，`7fa46ce`（#11）只增加了 `showCards` 覆盖，未区分弃牌获胜、普通摊牌与 All-in 比牌。
+- 修复：`SoloPokerGame` 在 `reason === 'fold'` 时向座位传 `showCards={false}`；适配器新增 `publicHandPlayerIds`，按联机相同条件在全部下注结束且存在 All-in 时公开全部在局手牌，UI 对这些座位传 `showCards={true}`；普通摊牌仍回落到 `isWinner`。赢家高亮、`Fold Win` 手牌描述、结算浮层与联机协议均未改。
+- 验证：`npm run check` 通过 42 个测试文件、TypeScript 检查、前后端构建与全部响应式场景（含 solo／online 单 All-in 边池场景）。新增 `tests/allInReveal.adapter.test.ts`，断言 All-in 在下注结束后、摊牌前公开双方手牌，且弃牌获胜的公开集合为空。未执行安卓／iOS 真机复测。
+
 ## 电脑玩家最终审查修复
 
 > 2026-11-10 · [#12](https://github.com/Aiden-J112/Texas_poker/issues/12)

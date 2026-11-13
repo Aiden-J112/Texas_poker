@@ -90,6 +90,7 @@ interface AdapterState {
   talibusStats: TalibusStats | null;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
+  publicHandPlayerIds: number[];
 }
 
 interface PlayerSetup {
@@ -251,6 +252,18 @@ export class SimpleGameAdapter {
       snapshot.state !== 'showdown'
         ? null
         : this.showdownSummary?.reason ?? (showdownWinnerId !== null ? 'fold' : 'cards');
+    const allInPlayerIds = this.showdownSummary?.allInPlayerIds ?? [];
+    const publicHandPlayerIds =
+      snapshot.state === 'showdown'
+        ? this.showdownSummary?.reason === 'cards' && allInPlayerIds.length > 0
+          ? activePlayers.map(player => player.id)
+          : []
+        : activePlayers.length >= 2 &&
+            activePlayers.some(player => player.chips === 0) &&
+            (snapshot.state === 'river' || activePlayers.filter(player => player.chips > 0).length <= 1) &&
+            this.gameStateManager.isBettingRoundComplete()
+          ? activePlayers.map(player => player.id)
+          : [];
 
     return {
       ...this.gameStateManager.getHandStartAvailability(),
@@ -284,7 +297,8 @@ export class SimpleGameAdapter {
       botProfiles: [...(this.currentSetup.botProfiles ?? [])],
       talibusStats: this.currentSetup.botProfiles?.includes('talibus') ? { ...this.talibusStats } : null,
       showdownWinnerId,
-      showdownReason
+      showdownReason,
+      publicHandPlayerIds
     };
   }
 
