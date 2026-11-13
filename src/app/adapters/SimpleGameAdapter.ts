@@ -11,6 +11,7 @@ import { AIConfig } from '../ai/config/aiConfig';
 import { type BotProfileId, getRuleProfileId, getSuggestionProfileId, normalizeBotProfileId, resizeBotProfiles } from '../ai/config/aiProfiles';
 import { GameStateManager } from '../services/GameStateManager';
 import type { LocalGameOptions } from '../types/localGameOptions';
+import type { PublicHandAction } from '../types/gameTypes';
 import pokersolver from 'pokersolver';
 import { HandResult } from '../components/poker/utils';
 import {
@@ -118,6 +119,8 @@ interface AdapterState {
   publicHandPlayerIds: number[];
   godViewEnabled: boolean;
   botDecisions: BotDecisionRecord[];
+  /** The current hand's public action log, the same source `actionIndex` points into. */
+  handActions: PublicHandAction[];
 }
 
 interface PlayerSetup {
@@ -339,7 +342,8 @@ export class SimpleGameAdapter {
       showdownReason,
       publicHandPlayerIds,
       godViewEnabled: this.godViewEnabled,
-      botDecisions: [...this.botDecisions]
+      botDecisions: [...this.botDecisions],
+      handActions: [...(snapshot.publicHand?.actions ?? [])]
     };
   }
 

@@ -7,6 +7,7 @@ import { Card as CardType, HandResult } from './utils';
 import { SimpleGameAdapter, type BotDecisionRecord, type BotDecisionSource, type HumanSuggestion, type TalibusStats } from '@/app/adapters/SimpleGameAdapter';
 import { BOT_PROFILE_LABELS, type BotProfileId, normalizeBotProfileId, resizeBotProfiles } from '@/app/ai/config/aiProfiles';
 import type { TalibusFallbackReason } from '@/app/ai/engine/AIDecisionService';
+import type { PublicHandAction } from '@/app/types/gameTypes';
 import { createTalibusBrowserRuntime } from '@/app/ai/talibus/browserRuntime';
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
 import pokersolver from 'pokersolver';
@@ -38,6 +39,8 @@ const DECISION_STAGE_LABELS: Record<BotDecisionRecord['stage'], string> = {
   turn: '转牌',
   river: '河牌'
 };
+
+const HAND_STAGE_ORDER: Array<BotDecisionRecord['stage']> = ['betting', 'flop', 'turn', 'river'];
 
 type GameStage = 'idle' | 'pre-flop' | 'flop' | 'turn' | 'river' | 'showdown';
 
@@ -104,6 +107,7 @@ interface GameStateData {
   publicHandPlayerIds: number[];
   godViewEnabled: boolean;
   botDecisions: BotDecisionRecord[];
+  handActions: PublicHandAction[];
 }
 
 type SeatPosition = PlayerState['position'];
@@ -207,7 +211,8 @@ const initialGameState: GameStateData = {
   showdownReason: null,
   publicHandPlayerIds: [],
   godViewEnabled: false,
-  botDecisions: []
+  botDecisions: [],
+  handActions: []
 };
 
 const clampBots = (bots: number, seats: number) => {
@@ -267,6 +272,77 @@ const actionProbability = (record: BotDecisionRecord) => {
   return total > 0 ? total : null;
 };
 
+const formatActionAmount = (action: BotDecisionRecord['action'], amount: number) =>
+  action === 'raise' || action === 'call' ? ` $${amount}` : '';
+
+/** Compact version of the seat detail, used inside the showdown timeline cards. */
+const BotDecisionFacts: React.FC<{ record: BotDecisionRecord }> = ({ record }) => {
+  const distribution = aggregateDistributionByAction(record);
+  const raiseSizes = record.source === 'talibus'
+    ? (record.distribution ?? []).filter(entry => entry.action === 'raise' && entry.amount !== undefined)
+    : [];
+  return (
+    <>
+      <div className="poker-decision-row">
+        <span>配置档位</span>
+        <span className="poker-decision-value">{BOT_PROFILE_LABELS[record.botProfile]}</span>
+      </div>
+      <div className="poker-decision-row">
+        <span>实际来源</span>
+        <span className="poker-decision-value">
+          {record.fallbackReason
+            ? `${BOT_DECISION_SOURCE_LABELS[record.source]}（${TALIBUS_FALLBACK_LABELS[record.fallbackReason]}）`
+            : BOT_DECISION_SOURCE_LABELS[record.source]}
+        </span>
+      </div>
+      <div className="poker-decision-row">
+        <span>动作分布</span>
+        <span className="poker-decision-value">
+          {distribution.length > 0
+            ? distribution.map(([action, probability]) => `${ACTION_LABELS[action]} ${formatPercent(probability)}`).join(' / ')
+            : '无'}
+        </span>
+      </div>
+      {raiseSizes.length > 0 && (
+        <div className="poker-decision-row">
+          <span>加注尺度</span>
+          <span className="poker-decision-value">
+            {raiseSizes.map(entry => `$${entry.amount} ${formatPercent(entry.probability)}`).join(' / ')}
+          </span>
+        </div>
+      )}
+      <div className="poker-decision-row">
+        <span>权益</span>
+        <span className="poker-decision-value">{record.equity === undefined ? '无' : formatPercent(record.equity)}</span>
+      </div>
+      <div className="poker-decision-row">
+        <span>底池赔率</span>
+        <span className="poker-decision-value">{record.potOdds === undefined ? '无' : formatPercent(record.potOdds)}</span>
+      </div>
+      <div className="poker-decision-row">
+        <span>牌面纹理</span>
+        <span className="poker-decision-value">
+          {record.boardTexture
+            ? BOARD_TEXTURE_LABELS[record.boardTexture] || record.boardTexture
+            : '无'}
+        </span>
+      </div>
+      <div className="poker-decision-row">
+        <span>手牌分类</span>
+        <span className="poker-decision-value">
+          {record.handCategory
+            ? HAND_CATEGORY_LABELS[record.handCategory] || record.handCategory
+            : '无'}
+        </span>
+      </div>
+      <div className="poker-decision-row">
+        <span>理由</span>
+        <span className="poker-decision-value">{record.reasoning || '无'}</span>
+      </div>
+    </>
+  );
+};
+
 const normalizeAdapterState = (state: any): GameStateData => ({
   ...state,
   stage: state.stage as GameStage
@@ -290,6 +366,11 @@ export const SoloPokerGame: React.FC = () => {
   const [handResults, setHandResults] = useState<HandResult[]>([]);
   const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
   const [decisionPlayerId, setDecisionPlayerId] = useState<number | null>(null);
+  const [handDecisionsOpen, setHandDecisionsOpen] = useState(false);
+
+  useEffect(() => {
+    if (!gameState.godViewEnabled || gameState.stage !== 'showdown') setHandDecisionsOpen(false);
+  }, [gameState.godViewEnabled, gameState.stage]);
 
   useEffect(() => {
     if (!gameState.godViewEnabled) setDecisionPlayerId(null);
@@ -484,6 +565,20 @@ export const SoloPokerGame: React.FC = () => {
   const selectedDecision = gameState.godViewEnabled && decisionPlayerId !== null
     ? latestBotDecisions.get(decisionPlayerId) ?? null
     : null;
+  // The timeline merges the public action log with the records by actionIndex, so an
+  // action can never appear twice and every row keeps its own street.
+  const handTimeline = useMemo(() => {
+    const recordsByIndex = new Map<number, BotDecisionRecord>();
+    for (const record of gameState.botDecisions) recordsByIndex.set(record.actionIndex, record);
+    return HAND_STAGE_ORDER
+      .map(stage => ({
+        stage,
+        entries: gameState.handActions
+          .map((action, index) => ({ action, index, record: recordsByIndex.get(index) }))
+          .filter(entry => entry.action.stage === stage)
+      }))
+      .filter(group => group.entries.length > 0);
+  }, [gameState.handActions, gameState.botDecisions]);
   // God view reveals every bot, including folded ones; the human and the #24 reveal rules are unchanged.
   const getShowCards = (playerId: number) => {
     if (gameState.godViewEnabled && playerId !== 0) return true;
@@ -553,6 +648,16 @@ export const SoloPokerGame: React.FC = () => {
             <span className="poker-god-view-badge" data-testid="god-view-badge" role="status">
               上帝视角中
             </span>
+          )}
+          {gameState.stage === 'showdown' && gameState.godViewEnabled && (
+            <button
+              type="button"
+              data-testid="hand-decisions-open"
+              className="poker-god-view-toggle poker-hand-decisions-open"
+              onClick={() => setHandDecisionsOpen(true)}
+            >
+              本手决策记录
+            </button>
           )}
         </div>
       )}
@@ -1176,6 +1281,88 @@ export const SoloPokerGame: React.FC = () => {
               type="button"
               className="poker-decision-close poker-decision-close-block"
               onClick={() => setDecisionPlayerId(null)}
+            >
+              关闭
+            </button>
+          </div>
+        </div>
+      )}
+
+      {gameState.stage === 'showdown' && gameState.godViewEnabled && handDecisionsOpen && (
+        <div className="poker-decision-overlay poker-timeline-overlay" onClick={() => setHandDecisionsOpen(false)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="本手决策记录"
+            data-testid="hand-decisions-drawer"
+            className="poker-decision-panel poker-timeline-panel"
+            onClick={event => event.stopPropagation()}
+          >
+            <div className="poker-decision-header">
+              <div>
+                <div className="poker-decision-title">本手决策记录</div>
+                <div className="poker-decision-subtitle">按街回看本手全部电脑玩家决策</div>
+              </div>
+              <button
+                type="button"
+                className="poker-decision-close"
+                onClick={() => setHandDecisionsOpen(false)}
+              >
+                关闭
+              </button>
+            </div>
+
+            <div className="poker-timeline">
+              {handTimeline.length === 0 ? (
+                <p className="poker-timeline-empty" data-testid="hand-decisions-empty">
+                  本手暂无决策记录。
+                </p>
+              ) : handTimeline.map(group => (
+                <section
+                  key={group.stage}
+                  className="poker-timeline-group"
+                  data-testid={`hand-decisions-stage-${group.stage}`}
+                >
+                  <div className="poker-timeline-stage">{DECISION_STAGE_LABELS[group.stage]}</div>
+                  {group.entries.map(entry => entry.record ? (
+                    <details
+                      key={`action-${entry.index}`}
+                      className="poker-timeline-card"
+                      data-testid="hand-decision-card"
+                    >
+                      <summary>
+                        <span className="poker-timeline-actor">{entry.record.playerName}</span>
+                        <span className="poker-timeline-action">
+                          {ACTION_LABELS[entry.action.action]}{formatActionAmount(entry.action.action, entry.action.amount)}
+                        </span>
+                      </summary>
+                      <div className="poker-timeline-facts">
+                        <BotDecisionFacts record={entry.record} />
+                      </div>
+                    </details>
+                  ) : (
+                    <div
+                      key={`action-${entry.index}`}
+                      className="poker-timeline-context"
+                      data-testid="hand-decision-context"
+                    >
+                      <span className="poker-timeline-actor">
+                        {legacyPlayers.find(player => player.id === entry.action.playerId)?.name ?? `玩家 ${entry.action.playerId}`}
+                      </span>
+                      <span className="poker-timeline-action">
+                        {ACTION_LABELS[entry.action.action]}{formatActionAmount(entry.action.action, entry.action.amount)}
+                      </span>
+                      <span className="poker-timeline-tag">真人</span>
+                    </div>
+                  ))}
+                </section>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              className="poker-decision-close poker-decision-close-block"
+              onClick={() => setHandDecisionsOpen(false)}
             >
               关闭
             </button>

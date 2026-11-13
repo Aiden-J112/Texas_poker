@@ -265,6 +265,48 @@
 .poker-decision-muted { color: #94a3b8; font-size: 11px; }
 .poker-decision-reason { margin-top: 6px; font-size: 12px; line-height: 1.5; color: #e2e8f0; overflow-wrap: anywhere; }
 
+/* Solo god view: the showdown timeline slides in from the right and keeps the table readable. */
+.poker-hand-decisions-open { border-color: #facc15; background: #422006; color: #fde68a; }
+.poker-timeline-overlay { justify-content: flex-end; align-items: stretch; background: #00000080; }
+.poker-timeline-panel { width: min(480px, 100%); max-height: calc(100dvh - 24px); }
+.poker-timeline { margin-top: 10px; min-width: 0; }
+.poker-timeline-group { margin-top: 12px; }
+.poker-timeline-group:first-child { margin-top: 4px; }
+.poker-timeline-stage { color: #fde68a; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; }
+.poker-timeline-card { margin-top: 6px; }
+.poker-timeline-card > summary,
+.poker-timeline-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid #ffffff14;
+  border-radius: 8px;
+  background: #1e293b80;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.poker-timeline-card > summary { cursor: pointer; list-style: none; }
+.poker-timeline-card > summary::-webkit-details-marker { display: none; }
+.poker-timeline-card[open] > summary { border-color: #facc1566; }
+.poker-timeline-actor { color: #f8fafc; font-weight: 700; }
+.poker-timeline-action { margin-left: auto; color: #fde68a; font-weight: 600; }
+.poker-timeline-tag {
+  padding: 1px 6px;
+  border: 1px solid #475569;
+  border-radius: 9999px;
+  color: #94a3b8;
+  font-size: 10px;
+}
+.poker-timeline-facts { padding: 2px 10px 8px; border-top: 1px solid #ffffff14; }
+.poker-timeline-empty { margin-top: 12px; color: #94a3b8; font-size: 12px; }
+@media (max-width: 600px) {
+  .poker-timeline-overlay { align-items: flex-end; padding: 8px; }
+  .poker-timeline-panel { width: 100%; max-height: 72dvh; }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .poker-next-hand-progress {
     animation-name: poker-next-hand-deplete;

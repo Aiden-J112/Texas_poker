@@ -433,6 +433,69 @@ try {
       await Promise.all([host, smallBlind, bigBlind].filter(page => !page.isClosed()).map(page => page.close()));
     }
   }
+  // Solo god view: hole cards, seat badges, the seat detail panel and the showdown timeline.
+  for (const viewport of [{ width: 375, height: 667 }, { width: 1366, height: 768 }]) {
+    const page = await newPage(viewport);
+    let game;
+    try {
+      game = await soloSetup(page, 3);
+      const toggle = page.getByTestId('god-view-toggle');
+      await reachable(toggle, true); await toggle.click();
+      const botSeat = page.getByRole('group', { name: /^Bot 1，筹码/ });
+      await botSeat.getByRole('img', { name: /[♥♦♣♠]$/ }).first().waitFor();
+      assert.equal(await botSeat.getByRole('img', { name: /[♥♦♣♠]$/ }).count(), 2,
+        'god view turns both bot hole cards face up');
+      assert.equal(await page.getByTestId('hand-decisions-open').count(), 0,
+        'the timeline button is hidden before showdown');
+
+      const fold = page.getByRole('button', { name: 'Fold', exact: true });
+      await reachable(fold, true); await fold.click();
+
+      const badge = page.getByTestId('bot-decision-badge-1');
+      await badge.waitFor({ timeout: 10000 });
+      await reachable(badge);
+      await badge.click();
+      const detail = page.getByTestId('bot-decision-detail');
+      await detail.waitFor();
+      await reachable(detail);
+      await detail.getByText('配置档位', { exact: true }).waitFor();
+      await page.screenshot({ path: `${output}/solo-god-view-${viewport.width}x${viewport.height}-detail.png` });
+      await detail.getByRole('button', { name: '关闭', exact: true }).first().click();
+      await detail.waitFor({ state: 'detached' });
+
+      const settlement = page.getByRole('region', { name: '本手结算' });
+      await settlement.waitFor({ timeout: 20000 });
+      const open = page.getByTestId('hand-decisions-open');
+      await open.waitFor();
+      assert.equal(await page.getByTestId('hand-decisions-drawer').count(), 0,
+        'the showdown timeline never opens by itself');
+      await reachable(open, true);
+      await open.click();
+
+      const drawer = page.getByTestId('hand-decisions-drawer');
+      await drawer.waitFor();
+      await reachable(drawer);
+      await drawer.getByTestId('hand-decisions-stage-betting').waitFor();
+      const contextRows = drawer.getByTestId('hand-decision-context');
+      assert((await contextRows.count()) >= 1, 'the human action stays in the timeline as context');
+      assert.match(await contextRows.first().innerText(), /真人/);
+      const card = drawer.getByTestId('hand-decision-card').first();
+      await card.waitFor();
+      await card.locator('summary').click();
+      await card.getByText('配置档位', { exact: true }).waitFor();
+      await card.getByText('实际来源', { exact: true }).waitFor();
+      assert.equal(await settlement.count(), 1, 'the settlement stays behind the drawer');
+      await page.screenshot({ path: `${output}/solo-god-view-${viewport.width}x${viewport.height}-timeline.png` });
+
+      await drawer.getByRole('button', { name: '关闭', exact: true }).first().click();
+      await drawer.waitFor({ state: 'detached' });
+      await toggle.click();
+      assert.equal(await page.getByTestId('hand-decisions-open').count(), 0,
+        'closing god view hides the timeline button');
+      results.push({ name: `solo-god-view-${viewport.width}x${viewport.height}`, cards: 'face-up', badge: true, timeline: true });
+      console.log(`PASS solo-god-view-${viewport.width}x${viewport.height}: cards / badge / detail / showdown timeline`);
+    } finally { await game?.cleanup(); await page.close(); }
+  }
   assert.deepEqual(errors, [], 'no browser console/runtime errors');
 } finally {
   await fs.writeFile(`${output}/results.json`, JSON.stringify({ results, errors }, null, 2));
