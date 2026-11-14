@@ -31,12 +31,18 @@ export interface TalibusSearchConfig {
 }
 
 /**
- * 河牌首版的保守默认值：只求在固定局面里稳定复现，不做调参结论。
- * #29 用自动对打和单机试玩实测后，再调整轮数、时间上限与改选门槛。
+ * Talibus+ 首版实测参数（2026-11-14，#29 六人桌固定牌序自动对打）：
+ * 目标 32 个完整配对轮次、单次决策硬上限 6 秒、至少 16 轮完整样本；
+ * 平均收益需超过原动作 2 筹码，且按 8 轮分批后 62.5% 批次占优才改选。
+ * 实测（12 组固定牌序 / 24 手）全部搜索都完成 32 轮：p50≈1.03 秒、
+ * p95≈1.97 秒、最大 2.11 秒，2 秒上限会截断约 5% 的搜索并让结果随机器负载漂移；
+ * 6 秒只作安全上限，不削弱样本门槛。详见
+ * docs/bot模型优化/Talibus+首版对打报告_2026-11-14.md。
+ * 这是首版时间预算内的可复现配置，不是长期牌力结论。
  */
 export const DEFAULT_TALIBUS_PLUS_CONFIG: TalibusSearchConfig = {
   rounds: 32,
-  timeLimitMs: 2000,
+  timeLimitMs: 6000,
   maxSimulationActions: 80,
   minSamples: 16,
   batchSize: 8,

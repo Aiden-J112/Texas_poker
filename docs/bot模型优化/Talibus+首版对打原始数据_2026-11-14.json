@@ -1,0 +1,707 @@
+{
+  "seed": "texas-poker-29-talibus-plus-v1",
+  "replaySha256": "f85ad82de06f7691774579e17e1d56b828bf0a8a1f6a8de873f1dad1fa9b7725",
+  "dealtSha256": "8f0be4f08255638fadca012f09418090ef09d7a3a5048facd67dc7953cfbfaf8",
+  "dealsDetail": [
+    {
+      "deal": 1,
+      "dealer": 0,
+      "dealt": [
+        "7h",
+        "6s",
+        "7s",
+        "2d",
+        "Kh",
+        "10s",
+        "4d",
+        "5d",
+        "Ah",
+        "7c",
+        "Ks",
+        "9s"
+      ],
+      "board": []
+    },
+    {
+      "deal": 2,
+      "dealer": 0,
+      "dealt": [
+        "3s",
+        "3d",
+        "10h",
+        "10s",
+        "9h",
+        "4h",
+        "7c",
+        "Jd",
+        "6h",
+        "6s",
+        "5c",
+        "3c"
+      ],
+      "board": [
+        "9c",
+        "Qh",
+        "10c",
+        "7d",
+        "8c"
+      ]
+    },
+    {
+      "deal": 3,
+      "dealer": 0,
+      "dealt": [
+        "10d",
+        "6s",
+        "10s",
+        "Jc",
+        "4c",
+        "3h",
+        "4d",
+        "6h",
+        "4h",
+        "3s",
+        "7d",
+        "8s"
+      ],
+      "board": [
+        "9h",
+        "8d",
+        "8h",
+        "10h"
+      ]
+    },
+    {
+      "deal": 4,
+      "dealer": 0,
+      "dealt": [
+        "Kd",
+        "6d",
+        "5d",
+        "4d",
+        "6c",
+        "Jc",
+        "3d",
+        "10c",
+        "5c",
+        "6s",
+        "7s",
+        "9c"
+      ],
+      "board": [
+        "4s",
+        "Qh",
+        "6h",
+        "Jh",
+        "2s"
+      ]
+    },
+    {
+      "deal": 5,
+      "dealer": 0,
+      "dealt": [
+        "2h",
+        "6h",
+        "Jd",
+        "Qh",
+        "6c",
+        "5s",
+        "8c",
+        "4h",
+        "Ah",
+        "10s",
+        "9c",
+        "Kc"
+      ],
+      "board": [
+        "Ad",
+        "4s",
+        "8d",
+        "Kh",
+        "Jc"
+      ]
+    },
+    {
+      "deal": 6,
+      "dealer": 0,
+      "dealt": [
+        "8h",
+        "Qc",
+        "3s",
+        "7s",
+        "10s",
+        "9h",
+        "3h",
+        "7c",
+        "6h",
+        "Qd",
+        "Qh",
+        "9s"
+      ],
+      "board": []
+    },
+    {
+      "deal": 7,
+      "dealer": 0,
+      "dealt": [
+        "5h",
+        "4h",
+        "Qd",
+        "5d",
+        "8h",
+        "2d",
+        "7h",
+        "5c",
+        "9s",
+        "10d",
+        "Jc",
+        "7c"
+      ],
+      "board": [
+        "9d",
+        "6c",
+        "6d"
+      ]
+    },
+    {
+      "deal": 8,
+      "dealer": 0,
+      "dealt": [
+        "4c",
+        "Jc",
+        "8s",
+        "10s",
+        "10h",
+        "Qc",
+        "5c",
+        "2c",
+        "4h",
+        "9h",
+        "9c",
+        "Ac"
+      ],
+      "board": [
+        "8c",
+        "9s",
+        "8d",
+        "2s",
+        "6s"
+      ]
+    },
+    {
+      "deal": 9,
+      "dealer": 0,
+      "dealt": [
+        "7h",
+        "3d",
+        "Ad",
+        "Qs",
+        "Qh",
+        "8c",
+        "3s",
+        "10c",
+        "As",
+        "10h",
+        "Js",
+        "10s"
+      ],
+      "board": [
+        "7d",
+        "5c",
+        "4d"
+      ]
+    },
+    {
+      "deal": 10,
+      "dealer": 0,
+      "dealt": [
+        "Ks",
+        "Qh",
+        "7c",
+        "5c",
+        "6h",
+        "3c",
+        "4d",
+        "9c",
+        "9h",
+        "3s",
+        "8h",
+        "10s"
+      ],
+      "board": []
+    },
+    {
+      "deal": 11,
+      "dealer": 0,
+      "dealt": [
+        "8s",
+        "5d",
+        "Js",
+        "Qs",
+        "10h",
+        "9c",
+        "10s",
+        "7s",
+        "2h",
+        "7h",
+        "2s",
+        "4d"
+      ],
+      "board": []
+    },
+    {
+      "deal": 12,
+      "dealer": 0,
+      "dealt": [
+        "3h",
+        "5c",
+        "5d",
+        "2s",
+        "3d",
+        "10d",
+        "Ac",
+        "Qh",
+        "8c",
+        "Qs",
+        "6s",
+        "6h"
+      ],
+      "board": []
+    }
+  ],
+  "environment": {
+    "platform": "win32",
+    "release": "10.0.26200",
+    "arch": "x64",
+    "node": "v24.19.0",
+    "cpu": "12th Gen Intel(R) Core(TM) i9-12900H"
+  },
+  "blinds": {
+    "small": 5,
+    "big": 10
+  },
+  "startingChips": 1000,
+  "deals": 12,
+  "completedHands": 24,
+  "tableHands": 24,
+  "lineups": {
+    "A": [
+      "talibus",
+      "talibus",
+      "talibus",
+      "talibus-plus",
+      "talibus-plus",
+      "talibus-plus"
+    ],
+    "B": [
+      "talibus-plus",
+      "talibus-plus",
+      "talibus-plus",
+      "talibus",
+      "talibus",
+      "talibus"
+    ]
+  },
+  "dealer": {
+    "configuredSeat": 5,
+    "observedSeat": 0,
+    "note": "每手新建牌桌并 setDealer(5)，startGame 的 rotateDealer 将按钮转到座位 0；两桌一致"
+  },
+  "searchConfig": {
+    "rounds": 32,
+    "timeLimitMs": 6000,
+    "maxSimulationActions": 80,
+    "minSamples": 16,
+    "batchSize": 8,
+    "advantageThreshold": 2,
+    "batchWinRatio": 0.625,
+    "rangeMode": "jax"
+  },
+  "firstInference": {
+    "ms": 250.92180000000008,
+    "succeeded": true
+  },
+  "policySummaries": {
+    "talibus": {
+      "seatHands": 72,
+      "netChips": 596,
+      "bb100": 82.77777777777777,
+      "sampleSdBB100": 1139.1890464280648,
+      "stats": {
+        "decisions": 106,
+        "byStreet": {
+          "preflop": {
+            "decisions": 96,
+            "searchAttempts": 0,
+            "changed": 0,
+            "kept": 0,
+            "skipped": {},
+            "failed": {},
+            "fallbacks": 0,
+            "searchRate": 0
+          },
+          "flop": {
+            "decisions": 8,
+            "searchAttempts": 0,
+            "changed": 0,
+            "kept": 0,
+            "skipped": {},
+            "failed": {},
+            "fallbacks": 0,
+            "searchRate": 0
+          },
+          "turn": {
+            "decisions": 2,
+            "searchAttempts": 0,
+            "changed": 0,
+            "kept": 0,
+            "skipped": {},
+            "failed": {},
+            "fallbacks": 0,
+            "searchRate": 0
+          },
+          "river": {
+            "decisions": 0,
+            "searchAttempts": 0,
+            "changed": 0,
+            "kept": 0,
+            "skipped": {},
+            "failed": {},
+            "fallbacks": 0,
+            "searchRate": null
+          }
+        },
+        "searchAttempts": 0,
+        "searchDurations": {
+          "p50Ms": null,
+          "p95Ms": null,
+          "maxMs": null
+        },
+        "searchSamples": {
+          "min": null,
+          "p50": null,
+          "max": null
+        },
+        "fallbacks": {},
+        "illegalProposals": 0,
+        "engineRejected": 0,
+        "safeActions": 0,
+        "incomplete": {
+          "timeout": 0,
+          "insufficientSamples": 0,
+          "unsupportedState": 0,
+          "failed": 0
+        }
+      }
+    },
+    "talibus-plus": {
+      "seatHands": 72,
+      "netChips": -596,
+      "bb100": -82.77777777777777,
+      "sampleSdBB100": 1139.1890464280648,
+      "stats": {
+        "decisions": 107,
+        "byStreet": {
+          "preflop": {
+            "decisions": 95,
+            "searchAttempts": 95,
+            "changed": 43,
+            "kept": 52,
+            "skipped": {},
+            "failed": {},
+            "fallbacks": 0,
+            "searchRate": 1
+          },
+          "flop": {
+            "decisions": 11,
+            "searchAttempts": 11,
+            "changed": 5,
+            "kept": 6,
+            "skipped": {},
+            "failed": {},
+            "fallbacks": 0,
+            "searchRate": 1
+          },
+          "turn": {
+            "decisions": 1,
+            "searchAttempts": 1,
+            "changed": 0,
+            "kept": 1,
+            "skipped": {},
+            "failed": {},
+            "fallbacks": 0,
+            "searchRate": 1
+          },
+          "river": {
+            "decisions": 0,
+            "searchAttempts": 0,
+            "changed": 0,
+            "kept": 0,
+            "skipped": {},
+            "failed": {},
+            "fallbacks": 0,
+            "searchRate": null
+          }
+        },
+        "searchAttempts": 107,
+        "searchDurations": {
+          "p50Ms": 1044.9472999999998,
+          "p95Ms": 1803.4296999999933,
+          "maxMs": 2204.7765
+        },
+        "searchSamples": {
+          "min": 32,
+          "p50": 32,
+          "max": 32
+        },
+        "fallbacks": {},
+        "illegalProposals": 0,
+        "engineRejected": 0,
+        "safeActions": 0,
+        "incomplete": {
+          "timeout": 0,
+          "insufficientSamples": 0,
+          "unsupportedState": 0,
+          "failed": 0
+        }
+      }
+    }
+  },
+  "netChipsDifference": -1192,
+  "samplesByDeal": [
+    {
+      "talibus": {
+        "seatHands": 6,
+        "netChips": -30
+      },
+      "talibus-plus": {
+        "seatHands": 6,
+        "netChips": 30
+      }
+    },
+    {
+      "talibus": {
+        "seatHands": 6,
+        "netChips": -104
+      },
+      "talibus-plus": {
+        "seatHands": 6,
+        "netChips": 104
+      }
+    },
+    {
+      "talibus": {
+        "seatHands": 6,
+        "netChips": -40
+      },
+      "talibus-plus": {
+        "seatHands": 6,
+        "netChips": 40
+      }
+    },
+    {
+      "talibus": {
+        "seatHands": 6,
+        "netChips": -1038
+      },
+      "talibus-plus": {
+        "seatHands": 6,
+        "netChips": 1038
+      }
+    },
+    {
+      "talibus": {
+        "seatHands": 6,
+        "netChips": 1990
+      },
+      "talibus-plus": {
+        "seatHands": 6,
+        "netChips": -1990
+      }
+    },
+    {
+      "talibus": {
+        "seatHands": 6,
+        "netChips": -34
+      },
+      "talibus-plus": {
+        "seatHands": 6,
+        "netChips": 34
+      }
+    },
+    {
+      "talibus": {
+        "seatHands": 6,
+        "netChips": -60
+      },
+      "talibus-plus": {
+        "seatHands": 6,
+        "netChips": 60
+      }
+    },
+    {
+      "talibus": {
+        "seatHands": 6,
+        "netChips": -88
+      },
+      "talibus-plus": {
+        "seatHands": 6,
+        "netChips": 88
+      }
+    },
+    {
+      "talibus": {
+        "seatHands": 6,
+        "netChips": 252
+      },
+      "talibus-plus": {
+        "seatHands": 6,
+        "netChips": -252
+      }
+    },
+    {
+      "talibus": {
+        "seatHands": 6,
+        "netChips": -197
+      },
+      "talibus-plus": {
+        "seatHands": 6,
+        "netChips": 197
+      }
+    },
+    {
+      "talibus": {
+        "seatHands": 6,
+        "netChips": 0
+      },
+      "talibus-plus": {
+        "seatHands": 6,
+        "netChips": 0
+      }
+    },
+    {
+      "talibus": {
+        "seatHands": 6,
+        "netChips": -55
+      },
+      "talibus-plus": {
+        "seatHands": 6,
+        "netChips": 55
+      }
+    }
+  ],
+  "rangeSensitivity": [
+    {
+      "deal": 1,
+      "lineup": "A",
+      "street": "preflop",
+      "seat": 4,
+      "original": {
+        "action": "raise",
+        "amount": 17
+      },
+      "jaxAction": {
+        "action": "raise",
+        "amount": 30
+      },
+      "uniformAction": {
+        "action": "raise",
+        "amount": 30
+      },
+      "uniformStatus": "changed",
+      "uniformReason": null,
+      "uniformSamples": 32,
+      "actionChanged": false
+    },
+    {
+      "deal": 2,
+      "lineup": "A",
+      "street": "preflop",
+      "seat": 4,
+      "original": {
+        "action": "fold",
+        "amount": 0
+      },
+      "jaxAction": {
+        "action": "raise",
+        "amount": 105
+      },
+      "uniformAction": {
+        "action": "call",
+        "amount": 0
+      },
+      "uniformStatus": "changed",
+      "uniformReason": null,
+      "uniformSamples": 32,
+      "actionChanged": true
+    },
+    {
+      "deal": 2,
+      "lineup": "B",
+      "street": "preflop",
+      "seat": 0,
+      "original": {
+        "action": "raise",
+        "amount": 35
+      },
+      "jaxAction": {
+        "action": "raise",
+        "amount": 81
+      },
+      "uniformAction": {
+        "action": "raise",
+        "amount": 59
+      },
+      "uniformStatus": "changed",
+      "uniformReason": null,
+      "uniformSamples": 32,
+      "actionChanged": true
+    },
+    {
+      "deal": 2,
+      "lineup": "B",
+      "street": "preflop",
+      "seat": 1,
+      "original": {
+        "action": "fold",
+        "amount": 0
+      },
+      "jaxAction": {
+        "action": "raise",
+        "amount": 184
+      },
+      "uniformAction": {
+        "action": "raise",
+        "amount": 108
+      },
+      "uniformStatus": "changed",
+      "uniformReason": null,
+      "uniformSamples": 32,
+      "actionChanged": true
+    },
+    {
+      "deal": 2,
+      "lineup": "B",
+      "street": "preflop",
+      "seat": 0,
+      "original": {
+        "action": "raise",
+        "amount": 380
+      },
+      "jaxAction": {
+        "action": "raise",
+        "amount": 708
+      },
+      "uniformAction": {
+        "action": "raise",
+        "amount": 708
+      },
+      "uniformStatus": "changed",
+      "uniformReason": null,
+      "uniformSamples": 32,
+      "actionChanged": false
+    }
+  ],
+  "capturedChanges": 5,
+  "wallClockMs": 115337.04109999999
+}
