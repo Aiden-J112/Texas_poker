@@ -293,6 +293,20 @@
 .poker-timeline-card[open] > summary { border-color: #facc1566; }
 .poker-timeline-actor { color: #f8fafc; font-weight: 700; }
 .poker-timeline-action { margin-left: auto; color: #fde68a; font-weight: 600; }
+.poker-timeline-search-badge {
+  padding: 1px 6px;
+  border: 1px solid #475569;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.poker-timeline-search-changed { border-color: #22c55e80; background: #052e1680; color: #86efac; }
+.poker-timeline-search-kept { border-color: #38bdf880; background: #082f4980; color: #7dd3fc; }
+.poker-timeline-search-incomplete,
+.poker-timeline-search-model-fallback { border-color: #f59e0b80; background: #451a0380; color: #fcd34d; }
 .poker-timeline-tag {
   padding: 1px 6px;
   border: 1px solid #475569;

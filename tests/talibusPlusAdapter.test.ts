@@ -115,6 +115,107 @@ test('换手后过期的 Talibus+ 搜索结果不会提交', async () => {
   adapter.dispose();
 });
 
+test('重配置会中止未完成的搜索，过期结果不写入统计或决策记录', async () => {
+  const pending: Array<{ resolve: (value: Float32Array) => void; reject: (error: Error) => void }> = [];
+  const signals: AbortSignal[] = [];
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: {
+      infer: (_input, signal) => {
+        signals.push(signal);
+        return new Promise((resolve, reject) => {
+          pending.push({ resolve, reject });
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      },
+      random: seededRandom(23)
+    },
+    talibusSearch: fastSearch
+  });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  assert.equal(adapter.startGame(), true);
+  assert.equal(adapter.playerAction('call'), true);
+
+  await waitFor(() => pending.length >= 1);
+  adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfiles: ['talibus-plus', 'talibus'] });
+  assert.equal(signals[0].aborted, true);
+
+  for (const item of pending) item.resolve(foldDistribution());
+  await sleep(30);
+
+  const state = adapter.getCurrentState();
+  assert.equal(state.stage, 'idle');
+  assert.equal(state.botDecisions.length, 0);
+  assert.equal(state.talibusStats?.searchAttempts ?? 0, 0);
+  assert.deepEqual(state.botProfiles, ['talibus-plus', 'talibus']);
+  adapter.dispose();
+});
+
+test('退出牌桌会中止未完成的搜索', async () => {
+  const pending: Array<{ resolve: (value: Float32Array) => void; reject: (error: Error) => void }> = [];
+  const signals: AbortSignal[] = [];
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: {
+      infer: (_input, signal) => {
+        signals.push(signal);
+        return new Promise((resolve, reject) => {
+          pending.push({ resolve, reject });
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      },
+      random: seededRandom(29)
+    },
+    talibusSearch: fastSearch
+  });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  assert.equal(adapter.startGame(), true);
+  assert.equal(adapter.playerAction('call'), true);
+
+  await waitFor(() => pending.length >= 1);
+  adapter.dispose();
+  assert.equal(signals[0].aborted, true);
+  for (const item of pending) item.resolve(foldDistribution());
+  await sleep(30);
+  assert.equal(adapter.getCurrentState().botDecisions.length, 0);
+});
+
+test('新一手开始后上一手决策记录清空，搜索统计保留整桌口径', async () => {
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: passiveInfer(), random: seededRandom(31) },
+    talibusSearch: fastSearch
+  });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  assert.equal(adapter.startGame(), true);
+
+  let firstHand: AdapterState = adapter.getCurrentState();
+  const deadline = Date.now() + 8_000;
+  while (firstHand.stage !== 'showdown' && Date.now() < deadline) {
+    firstHand = adapter.getCurrentState();
+    if (firstHand.canHumanAct) {
+      adapter.playerAction(firstHand.humanValidActions.includes('check') ? 'check' : 'call');
+    }
+    await sleep(5);
+  }
+
+  assert.equal(firstHand.stage, 'showdown');
+  assert.ok(firstHand.botDecisions.length > 0);
+  const attemptsAfterFirstHand = firstHand.talibusStats!.searchAttempts;
+
+  // startGame() 同步清空上一手记录后才自动出牌，因此从首个新一手更新即可验证。
+  let clearedOnStart = false;
+  adapter.setOnUpdate(state => {
+    if (state.stage !== 'idle' && state.botDecisions.length === 0) clearedOnStart = true;
+  });
+  assert.equal(adapter.startGame(), true);
+  assert.equal(clearedOnStart, true);
+  await waitFor(() => adapter.getCurrentState().currentPlayerId === 0);
+  const nextHand = adapter.getCurrentState();
+  assert.equal(nextHand.talibusStats!.searchAttempts >= attemptsAfterFirstHand, true);
+  adapter.dispose();
+});
+
 test('存在 Talibus+ 时 AI 建议仍走普通 Talibus，不触发搜索', async () => {
   let inferCalls = 0;
   const adapter = new SimpleGameAdapter({
