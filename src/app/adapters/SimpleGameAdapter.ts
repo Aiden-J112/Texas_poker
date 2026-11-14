@@ -10,6 +10,7 @@ import {
 import { applyTalibusAction, safeBotAction, tryBotDecision } from '../ai/engine/botAction';
 import { AIConfig } from '../ai/config/aiConfig';
 import { type BotProfileId, getRuleProfileId, getSuggestionProfileId, normalizeBotProfileId, resizeBotProfiles } from '../ai/config/aiProfiles';
+import { OpponentMemory, opponentMemoryStreet } from '../ai/learning/opponentMemory';
 import { GameStateManager } from '../services/GameStateManager';
 import { computeShowdownSettlement, type ShowdownSettlement } from '../services/showdownSettlement';
 import type { LocalGameOptions } from '../types/localGameOptions';
@@ -149,6 +150,8 @@ export class SimpleGameAdapter {
   private showdownSummary: ShowdownSummary | null = null;
   private godViewEnabled = false;
   private botDecisions: BotDecisionRecord[] = [];
+  /** 同桌共享的逐玩家对手记忆；重新开桌时清空。 */
+  private readonly opponentMemory = new OpponentMemory();
   private handCounter = 0;
   private resolvedShowdownHandCounter = -1;
   private currentSetup: PlayerSetup = {
@@ -183,6 +186,7 @@ export class SimpleGameAdapter {
     this.onUpdate = null;
     this.godViewEnabled = false;
     this.botDecisions = [];
+    this.opponentMemory.reset();
     this.invalidateSuggestion();
     this.clearPendingStageTransition();
     this.cancelBotTurn();
@@ -717,6 +721,7 @@ export class SimpleGameAdapter {
   ): boolean {
     let result;
     const snapshot = this.gameStateManager.getSnapshot();
+    const validActions = this.gameStateManager.getValidActions(playerId);
 
     switch (action) {
       case 'fold':
@@ -738,9 +743,40 @@ export class SimpleGameAdapter {
     if (result?.success) {
       this.botDecisionService.recordAction(snapshot, playerId, action);
       this.suggestionDecisionService.recordAction(snapshot, playerId, action);
+      this.recordOpponentMemory(snapshot, validActions, playerId);
     }
 
     return !!result?.success;
+  }
+
+  /**
+   * 只把本次成功执行且真正写入公开行动日志的一手行动记入对手记忆。
+   * 重复提交、失败行动与搜索模拟都不会通过这里。
+   */
+  private recordOpponentMemory(
+    snapshot: ReturnType<GameStateManager['getSnapshot']>,
+    validActions: string[],
+    playerId: number
+  ): void {
+    const street = opponentMemoryStreet(snapshot.state);
+    const player = snapshot.players.find(candidate => candidate.id === playerId);
+    if (!street || !player) return;
+
+    const actionsBefore = snapshot.publicHand?.actions.length ?? 0;
+    const publicActions = this.gameStateManager.getSnapshot().publicHand?.actions ?? [];
+    if (publicActions.length !== actionsBefore + 1) return;
+    const executed = publicActions[publicActions.length - 1];
+
+    this.opponentMemory.record({
+      playerId,
+      hand: this.handCounter,
+      street: snapshot.state,
+      action: executed.action,
+      amountToCall: Math.max(0, snapshot.currentBet - player.chipsInPot),
+      potBeforeAction: snapshot.pot,
+      amount: executed.amount,
+      validActions
+    });
   }
 
   private finalizeHandIfSinglePlayerRemaining(): boolean {
@@ -979,6 +1015,7 @@ export class SimpleGameAdapter {
     this.showdownSummary = null;
     this.resolvedShowdownHandCounter = -1;
     this.handCounter = 0;
+    this.opponentMemory.reset();
     this.seedPlayers(normalized);
 
     if (shouldNotify) {
