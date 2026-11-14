@@ -307,9 +307,11 @@
     "observedSeat": 0,
     "note": "每手新建牌桌并 setDealer(5)，startGame 的 rotateDealer 将按钮转到座位 0；两桌一致"
   },
+  "deterministic": true,
   "searchConfig": {
     "rounds": 32,
-    "timeLimitMs": 6000,
+    "timeLimitMs": null,
+    "inferenceTimeoutMs": null,
     "maxSimulationActions": 80,
     "minSamples": 16,
     "batchSize": 8,
@@ -318,7 +320,7 @@
     "rangeMode": "jax"
   },
   "firstInference": {
-    "ms": 233.91660000000002,
+    "ms": 323.6571,
     "succeeded": true
   },
   "policySummaries": {
@@ -445,9 +447,9 @@
         },
         "searchAttempts": 107,
         "searchDurations": {
-          "p50Ms": 1051.1799000000028,
-          "p95Ms": 1820.9890999999989,
-          "maxMs": 2025.5539000000063
+          "p50Ms": 3485.2345000000205,
+          "p95Ms": 7714.546399999992,
+          "maxMs": 9890.714600000007
         },
         "searchSamples": {
           "min": 32,
@@ -703,5 +705,5 @@
     }
   ],
   "capturedChanges": 5,
-  "wallClockMs": 115764.7576
+  "wallClockMs": 416534.9362
 }

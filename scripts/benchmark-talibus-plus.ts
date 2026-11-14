@@ -88,6 +88,17 @@ function withRandom<T>(random: () => number, run: () => T): T {
   }
 }
 
+/** 异步决策期间保持受控随机流，覆盖原模型、搜索和异步 Jax 回退。 */
+async function withAsyncRandom<T>(random: () => number, run: () => Promise<T>): Promise<T> {
+  const original = Math.random;
+  Math.random = random;
+  try {
+    return await run();
+  } finally {
+    Math.random = original;
+  }
+}
+
 function count(counts: Record<string, number>, reason: string) {
   counts[reason] = (counts[reason] ?? 0) + 1;
 }
@@ -251,14 +262,24 @@ async function playHand(
     const seeds = decisionSeeds(scope, street, player.id, occurrence);
     const random = policy === 'talibus-plus' ? seeds.combined : seeds.action;
     const started = performance.now();
-    // 决策内部（含 Jax 回退）也只读本决策的动作随机流。
-    const decision = await withRandom(seeds.action, () => policy === 'talibus-plus'
+    // 默认对打不设墙钟上限，原模型与搜索都只按固定轮数和种子推进；
+    // 显式 --time-limit 时才恢复 3 秒原模型超时来测量试玩预算。
+    const decisionTimeout = searchConfig.timeLimitMs === undefined
+      ? { timeoutMs: Number.POSITIVE_INFINITY }
+      : {};
+    // 决策内部（含异步 Jax 回退）也只读本决策的动作随机流。
+    const decision = await withAsyncRandom(seeds.action, () => policy === 'talibus-plus'
       ? service.decideTalibusPlusAction(visible, player.id, valid, {
+          ...decisionTimeout,
           infer,
           random,
           search: searchConfig
         })
-      : service.decideBotAction(visible, player.id, valid, { infer, random: seeds.action }));
+      : service.decideBotAction(visible, player.id, valid, {
+          ...decisionTimeout,
+          infer,
+          random: seeds.action
+        }));
     summary.decisions++;
     summary.byStreet[street].decisions++;
 
@@ -421,15 +442,31 @@ function numberOption(name: string, fallback: number): number {
   return value;
 }
 
+function optionalNumberOption(name: string): number | undefined {
+  const argument = process.argv.slice(2).find(value => value.startsWith(`--${name}=`));
+  if (!argument) return undefined;
+  const value = Number(argument.slice(name.length + 3));
+  assert.ok(Number.isFinite(value) && value > 0, `--${name} 必须是正数`);
+  return value;
+}
+
 function stringOption(name: string): string | undefined {
   const argument = process.argv.slice(2).find(value => value.startsWith(`--${name}=`));
   return argument?.slice(name.length + 3);
 }
 
+/**
+ * 默认按固定轮数与种子对打，不设墙钟上限，保证同一配置可逐位复现；
+ * 显式 --time-limit 才启用单机试玩的 6 秒搜索预算（含单次推理上限）。
+ */
 function searchConfigFromArgs(): TalibusSearchConfig {
+  const timeLimitMs = optionalNumberOption('time-limit');
+  const inferenceTimeoutMs = optionalNumberOption('inference-timeout')
+    ?? (timeLimitMs === undefined ? Number.POSITIVE_INFINITY : DEFAULT_TALIBUS_PLUS_CONFIG.inferenceTimeoutMs);
   return {
     rounds: Math.floor(numberOption('rounds', DEFAULT_TALIBUS_PLUS_CONFIG.rounds)),
-    timeLimitMs: numberOption('time-limit', defaultSearchTimeLimitMs),
+    timeLimitMs,
+    inferenceTimeoutMs,
     maxSimulationActions: Math.floor(numberOption('max-simulation-actions', DEFAULT_TALIBUS_PLUS_CONFIG.maxSimulationActions)),
     minSamples: Math.floor(numberOption('min-samples', DEFAULT_TALIBUS_PLUS_CONFIG.minSamples)),
     batchSize: Math.floor(numberOption('batch-size', DEFAULT_TALIBUS_PLUS_CONFIG.batchSize)),
@@ -567,7 +604,14 @@ async function main() {
         observedSeat: observedDealer,
         note: '每手新建牌桌并 setDealer(5)，startGame 的 rotateDealer 将按钮转到座位 0；两桌一致'
       },
-      searchConfig,
+      deterministic: searchConfig.timeLimitMs === undefined,
+      searchConfig: {
+        ...searchConfig,
+        timeLimitMs: searchConfig.timeLimitMs ?? null,
+        inferenceTimeoutMs: Number.isFinite(searchConfig.inferenceTimeoutMs ?? Number.POSITIVE_INFINITY)
+          ? searchConfig.inferenceTimeoutMs
+          : null
+      },
       firstInference,
       policySummaries,
       netChipsDifference: netDiff,
