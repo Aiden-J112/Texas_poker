@@ -16,7 +16,8 @@ import {
   HERO,
   VILLAIN,
   WORLD_VILLAIN,
-  buildHeadsUpTable
+  buildHeadsUpTable,
+  passiveInfer
 } from './helpers/talibusPlusFixtures';
 import type { Card, GameStateSnapshot } from '../src/app/types/gameTypes';
 
@@ -621,6 +622,60 @@ test('已完成足够轮次后超时：仍回退原模型动作并记为搜索�
       performance.now = realNow;
     }
   });
+});
+
+test('最后一轮的最后一次推理越过截止时间时，原动作仍然生效', async t => {
+  const table = buildHeadsUpTable({ street: 'river', hero: HERO, villain: VILLAIN, board: BOARD });
+  const original = { action: 'fold' as const, amount: 0 };
+  const rounds = 17;
+  const run = (config: Partial<TalibusSearchConfig>, infer: TalibusInference) =>
+    searchTalibusAction({
+      snapshot: table.getSnapshot(),
+      playerId: 0,
+      validActions: table.getValidActions(0),
+      original,
+      infer,
+      random: seededRandom(9),
+      config: { ...config, rounds },
+      sampleWorld: () => ({ holeCards: new Map([[1, VILLAIN]]), deck: [] })
+    });
+  const infer = passiveInfer();
+  let totalCalls = 0;
+  const control = await run({ timeLimitMs: undefined, inferenceTimeoutMs: Infinity }, (input, signal) => {
+    totalCalls++;
+    return infer(input, signal);
+  });
+  assert.equal(control.status, 'changed');
+  assert.equal(control.samples, rounds);
+  assert.ok(totalCalls > 0);
+
+  const cases = [
+    { name: '搜索段上限', timeLimitMs: 100, inferenceTimeoutMs: Infinity },
+    { name: '单次模拟推理上限', timeLimitMs: undefined, inferenceTimeoutMs: 100 }
+  ];
+  for (const { name, ...config } of cases) {
+    await t.test(name, async () => {
+      const realNow = performance.now;
+      let now = 0;
+      let calls = 0;
+      performance.now = () => now;
+      try {
+        const result = await run(config, (input, signal) => {
+          // 模拟计时器还没执行，但单调时钟已越过截止时间。
+          if (++calls === totalCalls) now = 101;
+          return infer(input, signal);
+        });
+        assert.equal(calls, totalCalls);
+        assert.equal(result.status, 'skipped');
+        assert.equal(result.reason, 'timeout');
+        assert.deepEqual(result.action, original);
+        assert.equal(result.changed, false);
+        assert.equal(result.samples, rounds - 1);
+      } finally {
+        performance.now = realNow;
+      }
+    });
+  }
 });
 
 test('固定河牌局面：普通 Talibus 与 Talibus+ 对照可重复', async () => {

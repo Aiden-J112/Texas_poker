@@ -604,7 +604,7 @@ async function main() {
         observedSeat: observedDealer,
         note: '每手新建牌桌并 setDealer(5)，startGame 的 rotateDealer 将按钮转到座位 0；两桌一致'
       },
-      deterministic: searchConfig.timeLimitMs === undefined,
+      deterministic: searchConfig.timeLimitMs === undefined && !Number.isFinite(searchConfig.inferenceTimeoutMs),
       searchConfig: {
         ...searchConfig,
         timeLimitMs: searchConfig.timeLimitMs ?? null,

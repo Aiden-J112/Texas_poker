@@ -363,47 +363,49 @@ type SimulationOutcome =
   | { ok: true }
   | { ok: false; reason: 'timeout' | 'decision-error' | 'engine-rejected' | 'unsupported-state' };
 
-function inferDistribution(
+async function inferDistribution(
   encoded: NonNullable<ReturnType<typeof encodeTalibusDecision>>,
   infer: TalibusInference,
   signal: AbortSignal | undefined,
   deadline: number,
   inferenceTimeoutMs: number | undefined
 ): Promise<NonNullable<ReturnType<typeof getTalibusDistribution>> | { reason: 'timeout' | 'decision-error' }> {
+  const startedAt = performance.now();
+  const inferenceTimeout = typeof inferenceTimeoutMs === 'number' && Number.isFinite(inferenceTimeoutMs)
+    ? Math.max(1, inferenceTimeoutMs)
+    : Number.POSITIVE_INFINITY;
+  const inferenceDeadline = Math.min(deadline, startedAt + inferenceTimeout);
+  if (signal?.aborted || startedAt >= inferenceDeadline) return { reason: 'timeout' };
+
   const controller = new AbortController();
   const cancel = () => controller.abort();
   signal?.addEventListener('abort', cancel, { once: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const remaining = deadline - performance.now();
-  if (remaining <= 0) {
-    signal?.removeEventListener('abort', cancel);
-    return Promise.resolve({ reason: 'timeout' });
-  }
-  const remainingTimeout = Number.isFinite(remaining) ? Math.max(1, remaining) : Number.POSITIVE_INFINITY;
-  const inferenceTimeout = typeof inferenceTimeoutMs === 'number' && Number.isFinite(inferenceTimeoutMs)
-    ? Math.max(1, inferenceTimeoutMs)
-    : Number.POSITIVE_INFINITY;
-  const timeout = Math.min(remainingTimeout, inferenceTimeout);
-  const deadlinePromise = Number.isFinite(timeout)
-    ? new Promise<never>((_, reject) => {
-        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
-        timer = setTimeout(() => controller.abort(), timeout);
-      })
-    : undefined;
-  const inference = infer(encoded.input, controller.signal);
-  return (deadlinePromise ? Promise.race([inference, deadlinePromise]) : inference)
-    .then(output => getTalibusDistribution(output, encoded.actions), () => null)
-    .then(distribution => {
-      if (!distribution) {
-        return controller.signal.aborted ? { reason: 'timeout' as const } : { reason: 'decision-error' as const };
-      }
-      return distribution;
-    })
-    .catch(() => ({ reason: 'decision-error' as const }))
-    .finally(() => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', cancel);
+  const expired = () => controller.signal.aborted || performance.now() >= inferenceDeadline;
+  try {
+    const interruption = signal || Number.isFinite(inferenceDeadline)
+      ? new Promise<never>((_, reject) => {
+          controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+          if (Number.isFinite(inferenceDeadline)) {
+            timer = setTimeout(cancel, Math.ceil(inferenceDeadline - startedAt));
+          }
+        })
+      : undefined;
+    // 将同步异常也纳入 race，保证定时器和取消监听始终得到清理。
+    const inference = Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return infer(encoded.input, controller.signal);
     });
+    const output = await (interruption ? Promise.race([inference, interruption]) : inference);
+    // 主线程繁忙时，推理的 Promise 可能先于已到期的定时器执行。
+    if (expired()) return { reason: 'timeout' };
+    return getTalibusDistribution(output, encoded.actions) ?? { reason: 'decision-error' };
+  } catch {
+    return { reason: expired() ? 'timeout' : 'decision-error' };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  }
 }
 
 function pickDistributionAction(
@@ -467,6 +469,7 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
   const deadline = config.timeLimitMs === undefined
     ? Number.POSITIVE_INFINITY
     : startedAt + Math.max(0, config.timeLimitMs);
+  const deadlineReached = () => args.signal?.aborted || performance.now() >= deadline;
   const original = { ...args.original };
   const finish = (
     status: TalibusSearchStatus,
@@ -474,16 +477,24 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
     action: TalibusActionChoice = original,
     samples = 0,
     candidates?: TalibusSearchCandidateSummary[]
-  ): TalibusSearchResult => ({
-    status,
-    ...(reason ? { reason } : {}),
-    action: { ...action },
-    original: { ...original },
-    changed: action.action !== original.action || action.amount !== original.amount,
-    samples,
-    durationMs: performance.now() - startedAt,
-    ...(candidates ? { candidates } : {})
-  });
+  ): TalibusSearchResult => {
+    const finishedAt = performance.now();
+    if (args.signal?.aborted || finishedAt >= deadline) {
+      status = 'skipped';
+      reason = 'timeout';
+      action = original;
+    }
+    return {
+      status,
+      ...(reason ? { reason } : {}),
+      action: { ...action },
+      original: { ...original },
+      changed: action.action !== original.action || action.amount !== original.amount,
+      samples,
+      durationMs: finishedAt - startedAt,
+      ...(candidates ? { candidates } : {})
+    };
+  };
 
   const actor = args.snapshot.players.find(player => player.id === args.playerId);
   if (!actor || actor.cards.length !== 2 || args.snapshot.currentPlayerIndex >= args.snapshot.players.length
@@ -491,7 +502,7 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
     || !['betting', 'flop', 'turn', 'river'].includes(args.snapshot.state)) {
     return finish('skipped', 'unsupported-state');
   }
-  if (args.signal?.aborted || performance.now() >= deadline) {
+  if (deadlineReached()) {
     return finish('skipped', 'timeout');
   }
 
@@ -529,7 +540,7 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
   let timedOut = false;
 
   for (let round = 0; round < Math.max(0, config.rounds); round++) {
-    if (performance.now() >= deadline || args.signal?.aborted) {
+    if (deadlineReached()) {
       timedOut = true;
       break;
     }
@@ -568,7 +579,7 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
     let roundComplete = true;
     try {
       for (const candidate of candidates) {
-        if (performance.now() >= deadline || args.signal?.aborted) {
+        if (deadlineReached()) {
           timedOut = true;
           roundComplete = false;
           break;
@@ -615,6 +626,10 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
       roundComplete = false;
     }
     if (!roundComplete) break;
+    if (deadlineReached()) {
+      timedOut = true;
+      break;
+    }
     for (const [index, gain] of roundProfits.entries()) profits[index].push(gain);
     completed++;
   }
@@ -629,7 +644,7 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
   const summariesOrUndefined = samples > 0 ? summaries : undefined;
 
   // 超时是整段搜索未完成的信号：即使已经攒够完整轮次，也不能拿被截断的样本来改选。
-  if (timedOut || args.signal?.aborted) {
+  if (timedOut || deadlineReached()) {
     return finish('skipped', 'timeout', original, samples, summariesOrUndefined);
   }
   if (failure === 'unsupported-state') return finish('skipped', 'unsupported-state', original, samples);
@@ -660,14 +675,5 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
     changed = ratio >= config.batchWinRatio;
   }
 
-  const action = changed ? candidates[bestIndex] : original;
-  return {
-    status: changed ? 'changed' : 'kept',
-    action: { ...action },
-    original: { ...original },
-    changed,
-    samples,
-    durationMs: performance.now() - startedAt,
-    candidates: summaries
-  };
+  return finish(changed ? 'changed' : 'kept', undefined, changed ? candidates[bestIndex] : original, samples, summaries);
 }

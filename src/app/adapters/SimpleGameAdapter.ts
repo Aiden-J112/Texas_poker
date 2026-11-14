@@ -667,13 +667,14 @@ export class SimpleGameAdapter {
       durationMs: applied.durationMs
     };
 
+    if (applied.search) record.search = applied.search;
+
     if (applied.source === 'talibus') {
       record.distribution = applied.distribution.map(entry => ({
         action: entry.action,
         amount: entry.amount,
         probability: entry.probability
       }));
-      if (applied.search) record.search = applied.search;
     } else {
       record.fallbackReason = applied.reason;
       if (applied.source === 'jax-fallback') {

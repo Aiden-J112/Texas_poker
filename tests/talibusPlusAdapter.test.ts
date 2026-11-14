@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SimpleGameAdapter } from '../src/app/adapters/SimpleGameAdapter';
+import { getTalibusSearchBadge } from '../src/app/components/poker/talibusSearchDisplay';
 import {
   getRuleProfileId,
   getSuggestionProfileId,
@@ -85,44 +86,102 @@ test('Talibus+ 座位记录 search 元数据，最终动作通过真实牌桌', 
   adapter.dispose();
 });
 
-test('换手后过期的 Talibus+ 搜索结果不会提交', async () => {
-  const pending: Array<{ resolve: (value: Float32Array) => void; reject: (error: Error) => void }> = [];
+test('重置牌桌后，迟到的 Talibus+ 模拟推理结果不会提交', async t => {
+  const pending: Array<{ respond: () => Promise<void>; signal: AbortSignal }> = [];
+  const infer = passiveInfer();
   const adapter = new SimpleGameAdapter({
     stageTransitionDelayMs: 0,
     talibus: {
-      infer: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+      infer: (input, signal) => new Promise(resolve => pending.push({
+        respond: async () => resolve(await infer(input, signal)),
+        signal
+      })),
       random: seededRandom(17)
     },
     talibusSearch: fastSearch
   });
+  t.after(() => adapter.dispose());
   adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
   assert.equal(adapter.startGame(), true);
 
-  // 第 1 次推理是真人座位的 AI 建议（由 getCurrentState 触发）；放行后才轮到
-  // 电脑的原模型推理，第 2 次推理放行后出现的第 3 次推理一定进入搜索的假想对局。
+  // 放行真人建议，再用合法动作掩码放行电脑的原模型推理。
   assert.equal(adapter.getCurrentState().currentPlayerId, 0);
   await waitFor(() => pending.length >= 1);
-  pending[0].resolve(foldDistribution());
+  await pending[0].respond();
   await flushAsync();
 
   assert.equal(adapter.playerAction('call'), true);
   await waitFor(() => pending.length >= 2);
   assert.equal(adapter.getCurrentState().currentPlayerId, 1);
-  pending[1].resolve(foldDistribution());
-  await waitFor(() => pending.length >= 3);
+  await pending[1].respond();
+  const simulation = await waitFor(() => pending[2]);
+  assert.equal(simulation.signal.aborted, false);
 
   adapter.resetGame();
+  assert.equal(simulation.signal.aborted, true);
   assert.equal(adapter.getCurrentState().stage, 'idle');
 
-  for (const item of pending.slice(2)) item.resolve(foldDistribution());
-  await flushAsync();
+  await simulation.respond();
   await flushAsync();
 
   const state = adapter.getCurrentState();
   assert.equal(state.stage, 'idle');
   assert.equal(state.botDecisions.length, 0);
   assert.equal(state.talibusStats?.searchAttempts ?? 0, 0);
-  adapter.dispose();
+});
+
+test('改选与原动作均被拒绝时，单机复盘显示实际来源并保留搜索统计', async t => {
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: passiveInfer() }
+  });
+  t.after(() => adapter.dispose());
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+
+  const service = adapter['botDecisionService'];
+  t.mock.method(service, 'decideTalibusPlusAction', async () => ({
+    action: 'raise',
+    amount: 10,
+    source: 'talibus',
+    durationMs: 1,
+    distribution: [],
+    search: {
+      status: 'changed',
+      original: { action: 'fold', amount: 0 },
+      changed: true,
+      durationMs: 1,
+      samples: 32
+    }
+  }));
+  t.mock.method(service, 'decideAction', () => { throw new Error('Jax unavailable'); });
+  const game = adapter['gameStateManager'];
+  const reject = () => ({ success: false, message: 'test rejection' });
+  const rejectedRaise = t.mock.method(game, 'raise', reject);
+  const rejectedFold = t.mock.method(game, 'fold', reject);
+  let firstDecision: { state: AdapterState; raises: number; folds: number } | undefined;
+  adapter.setOnUpdate(state => {
+    if (state.botDecisions.length && !firstDecision) {
+      firstDecision = { state, raises: rejectedRaise.mock.callCount(), folds: rejectedFold.mock.callCount() };
+    }
+  });
+
+  assert.equal(adapter.startGame(), true);
+  assert.equal(adapter.playerAction('call'), true);
+  const { state, raises, folds } = await waitFor(() => firstDecision);
+  const record = state.botDecisions[0];
+  assert.equal(record.source, 'safe-fallback');
+  assert.equal(record.action, 'check');
+  assert.equal(record.fallbackReason, 'engine-rejected');
+  assert.equal(record.search?.changed, false);
+  assert.equal(getTalibusSearchBadge(record)?.label, '搜索未完成（引擎拒绝）');
+  assert.equal(state.talibusStats?.searchAttempts, 1);
+  assert.equal(state.talibusStats?.searchIncomplete, 1);
+  assert.equal(state.talibusStats?.modelFallback, 1);
+  assert.equal(state.talibusStats?.searchChanged, 0);
+  assert.equal(raises, 1);
+  assert.equal(folds, 1);
+  const botActions = state.handActions.filter(action => action.playerId === record.playerId);
+  assert.deepEqual(botActions.map(action => action.action), ['check']);
 });
 
 test('重配置会中止未完成的搜索，过期结果不写入统计或决策记录', async () => {

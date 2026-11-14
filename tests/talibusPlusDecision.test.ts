@@ -247,17 +247,7 @@ test('真实牌桌拒绝搜索改选时，先提交同回合原模型动作且�
   assert.equal(actions[actions.length - 1].action, 'check');
 });
 
-test('原模型动作也无法提交时才降级到 Jax 回退', () => {
-  const table = buildHeadsUpTable({ street: 'river', hero: HERO, villain: VILLAIN, board: BOARD });
-  const before = table.getSnapshot().publicHand?.actions.length ?? 0;
-  const attempts: string[] = [];
-  const responses = [false, false, true];
-  const execute = (action: string) => {
-    const accepted = responses[attempts.length] === true;
-    attempts.push(action);
-    if (!accepted) return false;
-    return action === 'call' ? table.call(0).success : action === 'fold' ? table.fold(0).success : false;
-  };
+test('搜索改选和原模型动作均被拒绝，回退保留搜索失败原因', async t => {
   const jax = {
     action: 'call',
     amount: 0,
@@ -265,24 +255,41 @@ test('原模型动作也无法提交时才降级到 Jax 回退', () => {
     reasoning: 'jax fallback',
     insights: {}
   } as unknown as AIActionDecision;
-  const applied = applyTalibusAction(
-    changedSearchDecision('call', 0, { action: 'fold', amount: 0 }),
-    table.getValidActions(0),
-    execute,
-    () => jax,
-    performance.now()
-  );
+  for (const source of ['jax-fallback', 'safe-fallback'] as const) {
+    await t.test(source, () => {
+      const table = buildHeadsUpTable({ street: 'river', hero: HERO, villain: VILLAIN, board: BOARD });
+      const before = table.getSnapshot().publicHand?.actions.length ?? 0;
+      const attempts: string[] = [];
+      const acceptedAttempt = source === 'jax-fallback' ? 3 : 4;
+      const proposed = changedSearchDecision('call', 0, { action: 'fold', amount: 0 });
+      const applied = applyTalibusAction(
+        proposed,
+        table.getValidActions(0),
+        action => {
+          attempts.push(action);
+          return attempts.length === acceptedAttempt && action === 'call' && table.call(0).success;
+        },
+        () => jax,
+        performance.now()
+      );
 
-  assert.ok(applied);
-  assert.equal(applied!.source, 'jax-fallback');
-  assert.equal(applied!.reason, 'engine-rejected');
-  assert.equal(applied!.search, undefined);
-  assert.deepEqual(attempts, ['call', 'fold', 'call']);
-
-  const actions = table.getSnapshot().publicHand?.actions ?? [];
-  assert.equal(actions.length, before + 1);
-  assert.equal(actions[actions.length - 1].playerId, 0);
-  assert.equal(actions[actions.length - 1].action, 'call');
+      assert.equal(applied?.source, source);
+      assert.equal(applied.reason, 'engine-rejected');
+      assert.deepEqual(applied.search, {
+        ...proposed.search,
+        status: 'failed',
+        reason: 'engine-rejected',
+        changed: false
+      });
+      assert.deepEqual(attempts, source === 'jax-fallback'
+        ? ['call', 'fold', 'call']
+        : ['call', 'fold', 'call', 'call']);
+      const actions = table.getSnapshot().publicHand?.actions ?? [];
+      assert.equal(actions.length, before + 1);
+      assert.equal(actions.at(-1)?.playerId, 0);
+      assert.equal(actions.at(-1)?.action, 'call');
+    });
+  }
 });
 
 test('AI 建议不会触发 Talibus+ 搜索', async () => {

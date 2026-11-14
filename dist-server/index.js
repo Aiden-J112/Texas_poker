@@ -3313,33 +3313,36 @@ function advanceAfterAction(game) {
   if (game.isBettingRoundComplete()) game.nextState();
   else game.nextPlayer();
 }
-function inferDistribution(encoded, infer, signal, deadline, inferenceTimeoutMs) {
+async function inferDistribution(encoded, infer, signal, deadline, inferenceTimeoutMs) {
+  const startedAt = performance.now();
+  const inferenceTimeout = typeof inferenceTimeoutMs === "number" && Number.isFinite(inferenceTimeoutMs) ? Math.max(1, inferenceTimeoutMs) : Number.POSITIVE_INFINITY;
+  const inferenceDeadline = Math.min(deadline, startedAt + inferenceTimeout);
+  if (signal?.aborted || startedAt >= inferenceDeadline) return { reason: "timeout" };
   const controller = new AbortController();
   const cancel = () => controller.abort();
   signal?.addEventListener("abort", cancel, { once: true });
   let timer;
-  const remaining = deadline - performance.now();
-  if (remaining <= 0) {
-    signal?.removeEventListener("abort", cancel);
-    return Promise.resolve({ reason: "timeout" });
-  }
-  const remainingTimeout = Number.isFinite(remaining) ? Math.max(1, remaining) : Number.POSITIVE_INFINITY;
-  const inferenceTimeout = typeof inferenceTimeoutMs === "number" && Number.isFinite(inferenceTimeoutMs) ? Math.max(1, inferenceTimeoutMs) : Number.POSITIVE_INFINITY;
-  const timeout = Math.min(remainingTimeout, inferenceTimeout);
-  const deadlinePromise = Number.isFinite(timeout) ? new Promise((_, reject) => {
-    controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
-    timer = setTimeout(() => controller.abort(), timeout);
-  }) : void 0;
-  const inference = infer(encoded.input, controller.signal);
-  return (deadlinePromise ? Promise.race([inference, deadlinePromise]) : inference).then((output) => getTalibusDistribution(output, encoded.actions), () => null).then((distribution) => {
-    if (!distribution) {
-      return controller.signal.aborted ? { reason: "timeout" } : { reason: "decision-error" };
-    }
-    return distribution;
-  }).catch(() => ({ reason: "decision-error" })).finally(() => {
+  const expired = () => controller.signal.aborted || performance.now() >= inferenceDeadline;
+  try {
+    const interruption = signal || Number.isFinite(inferenceDeadline) ? new Promise((_, reject) => {
+      controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+      if (Number.isFinite(inferenceDeadline)) {
+        timer = setTimeout(cancel, Math.ceil(inferenceDeadline - startedAt));
+      }
+    }) : void 0;
+    const inference = Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return infer(encoded.input, controller.signal);
+    });
+    const output = await (interruption ? Promise.race([inference, interruption]) : inference);
+    if (expired()) return { reason: "timeout" };
+    return getTalibusDistribution(output, encoded.actions) ?? { reason: "decision-error" };
+  } catch {
+    return { reason: expired() ? "timeout" : "decision-error" };
+  } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
-  });
+  }
 }
 function pickDistributionAction(distribution, random) {
   let roll = clampRandom(random);
@@ -3387,33 +3390,42 @@ async function searchTalibusAction(args) {
   const startedAt = performance.now();
   const config = { ...DEFAULT_TALIBUS_PLUS_CONFIG, ...args.config };
   const deadline = config.timeLimitMs === void 0 ? Number.POSITIVE_INFINITY : startedAt + Math.max(0, config.timeLimitMs);
+  const deadlineReached = () => args.signal?.aborted || performance.now() >= deadline;
   const original = { ...args.original };
-  const finish = (status, reason, action2 = original, samples2 = 0, candidates2) => ({
-    status,
-    ...reason ? { reason } : {},
-    action: { ...action2 },
-    original: { ...original },
-    changed: action2.action !== original.action || action2.amount !== original.amount,
-    samples: samples2,
-    durationMs: performance.now() - startedAt,
-    ...candidates2 ? { candidates: candidates2 } : {}
-  });
+  const finish = (status, reason, action = original, samples2 = 0, candidates2) => {
+    const finishedAt = performance.now();
+    if (args.signal?.aborted || finishedAt >= deadline) {
+      status = "skipped";
+      reason = "timeout";
+      action = original;
+    }
+    return {
+      status,
+      ...reason ? { reason } : {},
+      action: { ...action },
+      original: { ...original },
+      changed: action.action !== original.action || action.amount !== original.amount,
+      samples: samples2,
+      durationMs: finishedAt - startedAt,
+      ...candidates2 ? { candidates: candidates2 } : {}
+    };
+  };
   const actor = args.snapshot.players.find((player) => player.id === args.playerId);
   if (!actor || actor.cards.length !== 2 || args.snapshot.currentPlayerIndex >= args.snapshot.players.length || args.snapshot.players[args.snapshot.currentPlayerIndex]?.id !== args.playerId || !["betting", "flop", "turn", "river"].includes(args.snapshot.state)) {
     return finish("skipped", "unsupported-state");
   }
-  if (args.signal?.aborted || performance.now() >= deadline) {
+  if (deadlineReached()) {
     return finish("skipped", "timeout");
   }
   const visible = publicSnapshotOf(args.snapshot, args.playerId);
   const encoded = encodeTalibusDecision(visible, args.playerId, args.validActions);
   if (!encoded || encoded.actions.size === 0) return finish("skipped", "unsupported-state");
   const candidates = [];
-  for (const action2 of encoded.actions.values()) {
-    if (candidates.some((candidate) => candidate.action === action2.action && candidate.amount === action2.amount)) {
+  for (const action of encoded.actions.values()) {
+    if (candidates.some((candidate) => candidate.action === action.action && candidate.amount === action.amount)) {
       continue;
     }
-    candidates.push({ action: action2.action, amount: action2.amount });
+    candidates.push({ action: action.action, amount: action.amount });
   }
   const originalIndex = candidates.findIndex((candidate) => candidate.action === original.action && candidate.amount === original.amount);
   if (originalIndex < 0) return finish("skipped", "unsupported-state");
@@ -3433,7 +3445,7 @@ async function searchTalibusAction(args) {
   let failure = null;
   let timedOut = false;
   for (let round = 0; round < Math.max(0, config.rounds); round++) {
-    if (performance.now() >= deadline || args.signal?.aborted) {
+    if (deadlineReached()) {
       timedOut = true;
       break;
     }
@@ -3469,7 +3481,7 @@ async function searchTalibusAction(args) {
     let roundComplete = true;
     try {
       for (const candidate of candidates) {
-        if (performance.now() >= deadline || args.signal?.aborted) {
+        if (deadlineReached()) {
           timedOut = true;
           roundComplete = false;
           break;
@@ -3516,6 +3528,10 @@ async function searchTalibusAction(args) {
       roundComplete = false;
     }
     if (!roundComplete) break;
+    if (deadlineReached()) {
+      timedOut = true;
+      break;
+    }
     for (const [index, gain] of roundProfits.entries()) profits[index].push(gain);
     completed++;
   }
@@ -3527,7 +3543,7 @@ async function searchTalibusAction(args) {
     samples: profits[index].length
   }));
   const summariesOrUndefined = samples > 0 ? summaries : void 0;
-  if (timedOut || args.signal?.aborted) {
+  if (timedOut || deadlineReached()) {
     return finish("skipped", "timeout", original, samples, summariesOrUndefined);
   }
   if (failure === "unsupported-state") return finish("skipped", "unsupported-state", original, samples);
@@ -3556,16 +3572,7 @@ async function searchTalibusAction(args) {
     const ratio = batches > 0 ? winningBatches / batches : 0;
     changed = ratio >= config.batchWinRatio;
   }
-  const action = changed ? candidates[bestIndex] : original;
-  return {
-    status: changed ? "changed" : "kept",
-    action: { ...action },
-    original: { ...original },
-    changed,
-    samples,
-    durationMs: performance.now() - startedAt,
-    candidates: summaries
-  };
+  return finish(changed ? "changed" : "kept", void 0, changed ? candidates[bestIndex] : original, samples, summaries);
 }
 
 // src/app/ai/engine/botAction.ts
@@ -3582,6 +3589,13 @@ function tryBotDecision(decide) {
 }
 function applyTalibusAction(proposed, validActions, execute, decideJax, startedAt) {
   if (proposed && execute(proposed.action, proposed.amount)) return proposed;
+  const rejectedSearch = proposed?.search && {
+    ...proposed.search,
+    status: "failed",
+    reason: "engine-rejected",
+    changed: false
+  };
+  const searchMetadata = rejectedSearch ? { search: rejectedSearch } : {};
   if (proposed?.source === "talibus" && proposed.search?.changed) {
     const original = proposed.search.original;
     if ((original.action !== proposed.action || original.amount !== proposed.amount) && execute(original.action, original.amount)) {
@@ -3589,12 +3603,7 @@ function applyTalibusAction(proposed, validActions, execute, decideJax, startedA
         ...proposed,
         action: original.action,
         amount: original.amount,
-        search: {
-          ...proposed.search,
-          status: "failed",
-          reason: "engine-rejected",
-          changed: false
-        }
+        ...searchMetadata
       };
     }
   }
@@ -3607,6 +3616,7 @@ function applyTalibusAction(proposed, validActions, execute, decideJax, startedA
         source: "jax-fallback",
         reason: "engine-rejected",
         durationMs: performance.now() - startedAt,
+        ...searchMetadata,
         insights: jax.insights,
         reasoning: jax.reasoning,
         confidence: jax.confidence
@@ -3616,7 +3626,7 @@ function applyTalibusAction(proposed, validActions, execute, decideJax, startedA
   const action = safeBotAction(validActions);
   if (!execute(action, 0)) return void 0;
   const reason = !proposed ? "decision-error" : proposed.source === "talibus" ? "engine-rejected" : proposed.reason;
-  return { action, amount: 0, source: "safe-fallback", reason, durationMs: performance.now() - startedAt };
+  return { action, amount: 0, source: "safe-fallback", reason, durationMs: performance.now() - startedAt, ...searchMetadata };
 }
 
 // src/app/ai/engine/AIDecisionService.ts
