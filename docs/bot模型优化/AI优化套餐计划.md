@@ -1,7 +1,7 @@
 ﻿# AI 优化路线（精简版）
 
 > 更新日期：2026-03-15
-> 说明：本文件只保留阶段目标与里程碑，细节请见 `docs/poker ai.md` 与 `docs/项目结构与阶段梳理_AI.md`。
+> 说明：本文件只保留阶段目标与里程碑，细节请见 `docs/bot模型优化/poker ai.md` 与 `docs/项目结构与阶段梳理_AI.md`。
 
 ## 阶段 1（近期）
 - 规则一致性：`raiseSize`、`minRaiseTotal`、`validActions` 对齐。

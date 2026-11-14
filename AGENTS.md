@@ -6,7 +6,7 @@
 用中文回答
 </INSTRUCTIONS>
 
-实施或审查改动前，阅读 `AI_DEV_RULES.md`；按任务选读文档见 `docs/READIT.md`。
+实施或审查改动前，阅读 `AI_DEV_RULES.md`；按任务选读文档见 `docs/README.md`。
 
 ## Agent skills
 
