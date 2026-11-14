@@ -12,6 +12,16 @@ import {
 } from '../evaluation/opponentRange';
 import { encodeTalibusDecision, getTalibusDistribution, type TalibusInference } from './policy';
 import type { AIAction } from '../engine/aiTypes';
+import {
+  opponentMemoryPhase,
+  opponentMemoryStreet,
+  type OpponentMemorySnapshot
+} from '../learning/opponentMemory';
+import {
+  adjustOpponentDistribution,
+  DEFAULT_OPPONENT_MEMORY_TUNING,
+  type OpponentMemoryTuning
+} from './memoryAdjustment';
 
 export type TalibusSearchAction = AIAction;
 
@@ -110,6 +120,18 @@ export interface TalibusSearchArgs {
   signal?: AbortSignal;
   config?: Partial<TalibusSearchConfig>;
   sampleWorld?: TalibusWorldSampler;
+  /** 决策时冻结的对手记忆快照；模拟只读，不允许回写。 */
+  opponentMemory?: OpponentMemorySnapshot;
+  /** 当前真实牌桌手牌序号，用于记忆新旧加权。 */
+  currentHand?: number;
+  memoryTuning?: Partial<OpponentMemoryTuning>;
+}
+
+interface OpponentMemorySearchContext {
+  searcherId: number;
+  memory: OpponentMemorySnapshot;
+  currentHand: number;
+  tuning: OpponentMemoryTuning;
 }
 
 const COLLISION_RETRIES = 12;
@@ -421,13 +443,41 @@ function pickDistributionAction(
   return { action: last.action, amount: last.amount };
 }
 
+function adjustForOpponentMemory(
+  game: GameStateManager,
+  distribution: NonNullable<ReturnType<typeof getTalibusDistribution>>,
+  playerId: number,
+  validActions: readonly string[],
+  memory: OpponentMemorySearchContext
+): NonNullable<ReturnType<typeof getTalibusDistribution>> {
+  const street = opponentMemoryStreet(game.getState());
+  if (!street) return distribution;
+  const snapshot = game.getSnapshot();
+  const player = snapshot.players.find(candidate => candidate.id === playerId);
+  if (!player) return distribution;
+  const amountToCall = Math.max(0, snapshot.currentBet - player.chipsInPot);
+  return adjustOpponentDistribution(
+    distribution,
+    memory.memory,
+    {
+      playerId,
+      phase: opponentMemoryPhase(street),
+      pressure: snapshot.pot > 0 ? amountToCall / snapshot.pot : 0,
+      canRaise: validActions.includes('raise'),
+      currentHand: memory.currentHand
+    },
+    memory.tuning
+  );
+}
+
 async function playToSettlement(
   game: GameStateManager,
   infer: TalibusInference,
   random: () => number,
   signal: AbortSignal | undefined,
   config: TalibusSearchConfig,
-  deadline: number
+  deadline: number,
+  memory?: OpponentMemorySearchContext
 ): Promise<SimulationOutcome> {
   let steps = 0;
   while (game.getState() !== 'showdown') {
@@ -450,7 +500,11 @@ async function playToSettlement(
     if (!encoded || encoded.actions.size === 0) return { ok: false, reason: 'decision-error' };
     const distribution = await inferDistribution(encoded, infer, signal, deadline, config.inferenceTimeoutMs);
     if ('reason' in distribution) return { ok: false, reason: distribution.reason };
-    const choice = pickDistributionAction(distribution, random);
+    const adjusted =
+      memory && current.id !== memory.searcherId
+        ? adjustForOpponentMemory(game, distribution, current.id, validActions, memory)
+        : distribution;
+    const choice = pickDistributionAction(adjusted, random);
     if (!applyAction(game, current.id, choice)) return { ok: false, reason: 'engine-rejected' };
     advanceAfterAction(game);
     steps++;
@@ -520,6 +574,16 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
   const originalIndex = candidates.findIndex(candidate =>
     candidate.action === original.action && candidate.amount === original.amount);
   if (originalIndex < 0) return finish('skipped', 'unsupported-state');
+
+  const memory: OpponentMemorySearchContext | undefined =
+    args.opponentMemory && typeof args.currentHand === 'number'
+      ? {
+          searcherId: args.playerId,
+          memory: args.opponentMemory,
+          currentHand: args.currentHand,
+          tuning: { ...DEFAULT_OPPONENT_MEMORY_TUNING, ...args.memoryTuning }
+        }
+      : undefined;
 
   const opponents = activeOpponents(args.snapshot, args.playerId);
   const knownIds = [...actor.cards, ...args.snapshot.communityCards].map(cardId);
@@ -604,7 +668,8 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
           args.random,
           args.signal,
           config,
-          deadline
+          deadline,
+          memory
         );
         if (!outcome.ok) {
           if (outcome.reason === 'timeout') timedOut = true;

@@ -1,0 +1,190 @@
+import type {
+  AggressionStats,
+  OpponentMemoryPhase,
+  OpponentMemorySnapshot,
+  PressureStats
+} from '../learning/opponentMemory';
+
+/**
+ * 把逐玩家对手记忆折算成模拟行动概率的调整。
+ *
+ * 只读取公开行动积累的统计，不接触底牌、亮牌或上帝视角；
+ * 没有适用证据时原样返回路线一的分布。
+ */
+
+export interface MemoryDistributionEntry {
+  action: 'fold' | 'check' | 'call' | 'raise';
+  amount: number;
+  probability: number;
+}
+
+export interface OpponentMemoryTuning {
+  /** 单类倾向一次调整可移动的最大概率质量。 */
+  maxMassShift: number;
+  /** 有效观察的先验强度：越大需要越多证据才能形成明显调整。 */
+  priorStrength: number;
+  /** 下注压力相似度的衰减尺度。 */
+  pressureScale: number;
+  /** 新旧程度半衰期（手）。 */
+  recencyHalfLifeHands: number;
+}
+
+/** 首版参数，供 #34 的完整对局校准；不是长期牌力结论。 */
+export const DEFAULT_OPPONENT_MEMORY_TUNING: OpponentMemoryTuning = {
+  maxMassShift: 0.5,
+  priorStrength: 6,
+  pressureScale: 0.35,
+  recencyHalfLifeHands: 10
+};
+
+export interface OpponentAdjustmentContext {
+  playerId: number;
+  phase: OpponentMemoryPhase;
+  /** 当前决策点的跟注额 / 底池。 */
+  pressure: number;
+  canRaise: boolean;
+  /** 当前真实牌桌手牌序号，用于新旧程度加权。 */
+  currentHand: number;
+}
+
+export interface MemoryEstimate {
+  /** 观察加权的倾向比例。 */
+  rate: number;
+  /** 原始观察条数。 */
+  samples: number;
+  /** 按压力相似度与新旧程度折算后的有效权重。 */
+  weight: number;
+  /** 证据强度（0-1），用于控制调整幅度。 */
+  strength: number;
+}
+
+const clamp = (value: number, minimum: number, maximum: number): number =>
+  Math.min(maximum, Math.max(minimum, value));
+
+function recencyWeight(hand: number, currentHand: number, halfLifeHands: number): number {
+  const age = Math.max(0, currentHand - hand);
+  return Math.pow(0.5, age / Math.max(1, halfLifeHands));
+}
+
+function evidenceStrength(weight: number, priorStrength: number): number {
+  const prior = Math.max(0, priorStrength);
+  return weight <= 0 ? 0 : weight / (weight + prior);
+}
+
+/** 面对压力时弃牌的倾向。 */
+export function estimateFoldTendency(
+  stats: PressureStats,
+  context: Pick<OpponentAdjustmentContext, 'pressure' | 'currentHand'>,
+  tuning: OpponentMemoryTuning = DEFAULT_OPPONENT_MEMORY_TUNING
+): MemoryEstimate | null {
+  const scale = Math.max(0.01, tuning.pressureScale);
+  let weight = 0;
+  let foldWeight = 0;
+  for (const observation of stats.observations) {
+    const distance = (observation.pressure - context.pressure) / scale;
+    const sampleWeight =
+      recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands) /
+      (1 + distance * distance);
+    weight += sampleWeight;
+    if (observation.folded) foldWeight += sampleWeight;
+  }
+  if (weight <= 1e-9) return null;
+  return {
+    rate: foldWeight / weight,
+    samples: stats.observations.length,
+    weight,
+    strength: evidenceStrength(weight, tuning.priorStrength)
+  };
+}
+
+/** 可以主动下注或加注时真正加注的倾向。 */
+export function estimateAggressionTendency(
+  stats: AggressionStats,
+  currentHand: number,
+  tuning: OpponentMemoryTuning = DEFAULT_OPPONENT_MEMORY_TUNING
+): MemoryEstimate | null {
+  let weight = 0;
+  let raiseWeight = 0;
+  for (const observation of stats.observations) {
+    const sampleWeight = recencyWeight(observation.hand, currentHand, tuning.recencyHalfLifeHands);
+    weight += sampleWeight;
+    if (observation.raised) raiseWeight += sampleWeight;
+  }
+  if (weight <= 1e-9) return null;
+  return {
+    rate: raiseWeight / weight,
+    samples: stats.observations.length,
+    weight,
+    strength: evidenceStrength(weight, tuning.priorStrength)
+  };
+}
+
+/**
+ * 按对手倾向调整模拟分布：
+ * 1. 先移动弃牌与继续之间的概率质量；
+ * 2. 再在继续的动作里移动加注与跟注/过牌之间的质量。
+ * 只缩放已存在的合法动作，不新增路线一之外的候选动作。
+ */
+export function adjustOpponentDistribution<T extends MemoryDistributionEntry>(
+  distribution: T[],
+  memory: OpponentMemorySnapshot,
+  context: OpponentAdjustmentContext,
+  tuning: OpponentMemoryTuning = DEFAULT_OPPONENT_MEMORY_TUNING
+): T[] {
+  const player = memory.players.find(entry => entry.playerId === context.playerId);
+  if (!player) return distribution;
+  const phase = player[context.phase];
+  const fold = estimateFoldTendency(phase.pressure, context, tuning);
+  const aggression = context.canRaise
+    ? estimateAggressionTendency(phase.aggression, context.currentHand, tuning)
+    : null;
+  if (!fold && !aggression) return distribution;
+
+  const total = distribution.reduce((sum, entry) => sum + Math.max(0, entry.probability), 0);
+  if (!(total > 1e-9)) return distribution;
+
+  const sumMass = (predicate: (entry: T) => boolean) =>
+    distribution.reduce((sum, entry) => (predicate(entry) ? sum + entry.probability : sum), 0);
+  const foldMass = sumMass(entry => entry.action === 'fold');
+  const raiseMass = sumMass(entry => entry.action === 'raise');
+  const continueMass = total - foldMass;
+
+  let targetFoldMass = foldMass;
+  if (fold && foldMass > 1e-9 && continueMass > 1e-9) {
+    const shift = clamp(
+      (fold.rate - foldMass / total) * fold.strength,
+      -tuning.maxMassShift,
+      tuning.maxMassShift
+    );
+    targetFoldMass = clamp(foldMass + shift * total, 0, total);
+  }
+
+  const remaining = total - targetFoldMass;
+  let targetRaiseMass = continueMass > 1e-9 ? (raiseMass / continueMass) * remaining : 0;
+  if (aggression && raiseMass > 1e-9 && continueMass - raiseMass > 1e-9 && remaining > 1e-9) {
+    const baseRaiseShare = raiseMass / continueMass;
+    const shift = clamp(
+      (aggression.rate - baseRaiseShare) * aggression.strength,
+      -tuning.maxMassShift,
+      tuning.maxMassShift
+    );
+    targetRaiseMass = clamp(remaining * (baseRaiseShare + shift), 0, remaining);
+  }
+
+  const targetOtherMass = remaining - targetRaiseMass;
+  const otherMass = continueMass - raiseMass;
+  const scaleFold = foldMass > 1e-9 ? targetFoldMass / foldMass : 1;
+  const scaleRaise = raiseMass > 1e-9 ? targetRaiseMass / raiseMass : 1;
+  const scaleOther = otherMass > 1e-9 ? targetOtherMass / otherMass : 1;
+
+  const adjusted = distribution.map(entry => ({
+    ...entry,
+    probability:
+      entry.probability *
+      (entry.action === 'fold' ? scaleFold : entry.action === 'raise' ? scaleRaise : scaleOther)
+  }));
+  const adjustedTotal = adjusted.reduce((sum, entry) => sum + entry.probability, 0);
+  return adjustedTotal > 1e-9
+    ? adjusted.map(entry => ({ ...entry, probability: entry.probability / adjustedTotal }))
+    : distribution;
+}

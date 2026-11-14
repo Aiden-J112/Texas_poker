@@ -578,7 +578,9 @@ export class SimpleGameAdapter {
         ? this.botDecisionService.decideTalibusPlusAction(snapshot, playerId, validActions, {
             ...this.options.talibus,
             search: this.options.talibusSearch,
-            signal: turn.signal
+            signal: turn.signal,
+            opponentMemory: this.opponentMemory.getSnapshot(),
+            currentHand: this.handCounter
           })
         : this.botDecisionService.decideBotAction(snapshot, playerId, validActions, {
             ...this.options.talibus,

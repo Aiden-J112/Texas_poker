@@ -7,6 +7,8 @@ import { estimateJaxEquity, type JaxRangeEquityInsights } from '../evaluation/ja
 import { OpponentModel } from '../learning/opponentModel';
 import { AIStyleProfile } from '../strategy/styleProfile';
 import { encodeTalibusDecision, getTalibusDistribution, type TalibusInference } from '../talibus/policy';
+import type { OpponentMemorySnapshot } from '../learning/opponentMemory';
+import type { OpponentMemoryTuning } from '../talibus/memoryAdjustment';
 import {
   searchTalibusAction,
   type TalibusSearchConfig,
@@ -90,6 +92,9 @@ export interface TalibusSearchMetadata {
 export interface TalibusPlusDecisionOptions extends TalibusDecisionOptions {
   search?: Partial<TalibusSearchConfig>;
   sampleWorld?: TalibusWorldSampler;
+  opponentMemory?: OpponentMemorySnapshot;
+  currentHand?: number;
+  memoryTuning?: Partial<OpponentMemoryTuning>;
 }
 
 export type TalibusDecision = {
@@ -228,7 +233,10 @@ export class AIDecisionService {
         random: options.random ?? Math.random,
         signal: options.signal,
         config: options.search,
-        sampleWorld: options.sampleWorld
+        sampleWorld: options.sampleWorld,
+        opponentMemory: options.opponentMemory,
+        currentHand: options.currentHand,
+        memoryTuning: options.memoryTuning
       });
     } catch {
       result = {
