@@ -42,7 +42,7 @@ try {
     });
     const stats = page.getByTestId('talibus-stats');
     const searchStats = page.getByTestId('talibus-search-stats');
-    const run = { hands: 0, attempts: 0, changed: 0, kept: 0, fallback: 0, badges: {}, searchCards: 0 };
+    const run = { hands: 0, attempts: 0, changed: 0, kept: 0, incomplete: 0, modelFallback: 0, badges: {}, searchCards: 0 };
 
     for (let hand = 0; hand < hands; hand++) {
       await page.getByRole('button', { name: hand === 0 ? 'Start Game' : '下一手', exact: true }).click();
@@ -77,12 +77,13 @@ try {
       assert.equal(await talibusPlusSeats.count(), 2);
       await stats.getByText(/Talibus 模型/).waitFor();
       await searchStats.waitFor();
-      assert.match(await searchStats.innerText(), /^搜索 \d+ · 改选 \d+ · 沿用 \d+ · 未完成\/回退 \d+$/);
+      assert.match(await searchStats.innerText(), /^搜索 \d+ · 改选 \d+ · 沿用 \d+ · 未完成 \d+ · 回退 \d+$/);
       run.hands += 1;
       run.attempts = Number(await searchStats.getAttribute('data-search-attempts'));
       run.changed = Number(await searchStats.getAttribute('data-search-changed'));
       run.kept = Number(await searchStats.getAttribute('data-search-kept'));
-      run.fallback = Number(await searchStats.getAttribute('data-search-fallback'));
+      run.incomplete = Number(await searchStats.getAttribute('data-search-incomplete'));
+      run.modelFallback = Number(await searchStats.getAttribute('data-model-fallback'));
 
       await page.getByTestId('god-view-toggle').click();
       await page.getByTestId('hand-decisions-open').click();

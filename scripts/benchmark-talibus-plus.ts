@@ -20,6 +20,8 @@ import { settleShowdownHand } from '../src/app/services/showdownSettlement';
 import type { Card, GameStateSnapshot } from '../src/app/types/gameTypes';
 
 const policies = ['talibus', 'talibus-plus'] as const;
+const defaultSearchTimeLimitMs = DEFAULT_TALIBUS_PLUS_CONFIG.timeLimitMs;
+assert.ok(defaultSearchTimeLimitMs !== undefined, 'DEFAULT_TALIBUS_PLUS_CONFIG.timeLimitMs 必须设置');
 type Policy = typeof policies[number];
 type Move = { action: AIAction; amount: number };
 type Street = 'preflop' | 'flop' | 'turn' | 'river';
@@ -177,7 +179,9 @@ function cardLabels(cards: readonly Card[]): string[] {
   return cards.map(({ rank, suit }) => `${rank}${suit[0]}`);
 }
 
-function applyProposal(game: GameStateManager, playerId: number, snapshot: GameStateSnapshot, move: Move): boolean {
+type ProposalOutcome = 'applied' | 'illegal' | 'engine-rejected';
+
+function applyProposal(game: GameStateManager, playerId: number, snapshot: GameStateSnapshot, move: Move): ProposalOutcome {
   const valid = game.getValidActions(playerId);
   const player = snapshot.players.find(player => player.id === playerId);
   assert.ok(player);
@@ -187,11 +191,11 @@ function applyProposal(game: GameStateManager, playerId: number, snapshot: GameS
     ? Number.isSafeInteger(move.amount) && move.amount >= Math.min(snapshot.lastRaiseSize, maxRaise)
       && move.amount > 0 && move.amount <= maxRaise
     : move.amount === 0;
-  if (!valid.includes(move.action) || !legalSize) return false;
+  if (!valid.includes(move.action) || !legalSize) return 'illegal';
   const result = move.action === 'raise'
     ? game.raise(playerId, move.amount)
     : game[move.action](playerId);
-  return result.success;
+  return result.success ? 'applied' : 'engine-rejected';
 }
 
 interface HandResult {
@@ -261,11 +265,30 @@ async function playHand(
     let proposed: Move = { action: decision.action, amount: decision.amount };
     let applied = proposed;
     let illegal = false;
-    if (!applyProposal(game, player.id, full, proposed)) {
-      summary.illegalProposals++;
-      illegal = true;
+    let outcome: ProposalOutcome;
+    try {
+      outcome = applyProposal(game, player.id, full, proposed);
+    } catch (error) {
+      summary.engineRejected++;
+      throw error;
+    }
+    if (outcome !== 'applied') {
+      if (outcome === 'engine-rejected') {
+        summary.engineRejected++;
+      } else {
+        summary.illegalProposals++;
+        illegal = true;
+      }
       const safe: Move = { action: valid.includes('check') ? 'check' : valid.includes('call') ? 'call' : 'fold', amount: 0 };
-      assert.ok(applyProposal(game, player.id, full, safe), `${scope} 座位 ${player.id} 安全动作被拒绝`);
+      let safeOutcome: ProposalOutcome;
+      try {
+        safeOutcome = applyProposal(game, player.id, full, safe);
+      } catch (error) {
+        summary.engineRejected++;
+        throw error;
+      }
+      if (safeOutcome === 'engine-rejected') summary.engineRejected++;
+      assert.equal(safeOutcome, 'applied', `${scope} 座位 ${player.id} 安全动作被拒绝`);
       summary.safeActions++;
       applied = safe;
     }
@@ -406,7 +429,7 @@ function stringOption(name: string): string | undefined {
 function searchConfigFromArgs(): TalibusSearchConfig {
   return {
     rounds: Math.floor(numberOption('rounds', DEFAULT_TALIBUS_PLUS_CONFIG.rounds)),
-    timeLimitMs: numberOption('time-limit', DEFAULT_TALIBUS_PLUS_CONFIG.timeLimitMs ?? 2000),
+    timeLimitMs: numberOption('time-limit', defaultSearchTimeLimitMs),
     maxSimulationActions: Math.floor(numberOption('max-simulation-actions', DEFAULT_TALIBUS_PLUS_CONFIG.maxSimulationActions)),
     minSamples: Math.floor(numberOption('min-samples', DEFAULT_TALIBUS_PLUS_CONFIG.minSamples)),
     batchSize: Math.floor(numberOption('batch-size', DEFAULT_TALIBUS_PLUS_CONFIG.batchSize)),

@@ -125,7 +125,7 @@ test('多人短码全下：边池收益与直接结算一致', async () => {
 
   assert.notEqual(result.status, 'failed');
   assertLegal(result, validActions);
-  const byAction = new Map(result.candidates?.map(candidate => [candidate.action.action, candidate]));
+  const byAction = new Map(result.candidates?.map(candidate => [candidate.action, candidate]));
   assert.equal(byAction.get('fold')?.averageProfit, 0);
   assert.equal(byAction.get('call')?.averageProfit, -100);
 });
@@ -149,9 +149,10 @@ test('平分底池：跟注收益等于直接结算的一半', async () => {
   });
 
   assert.notEqual(result.status, 'failed');
-  const call = result.candidates?.find(candidate => candidate.action.action === 'call');
+  const call = result.candidates?.find(candidate => candidate.action === 'call');
   assert.ok(call);
-  // 河牌底池 140，双方各 70；决策时英雄 990，跟注后回到 1000。
+  // 河牌开始底池 20，对手下注 60 后底池 80；英雄跟注 60 形成 140，平分各 70。
+  // 决策时英雄剩 990（已投入 10），跟注后投入 70、收回 70，净收益 +10。
   assert.equal(call.averageProfit, 10);
 });
 
@@ -183,7 +184,7 @@ test('未跟注返还：加注后对手弃牌只赢下已有底池', async () =>
   assert.notEqual(result.status, 'failed');
   assert.equal(result.status, 'changed');
   assert.equal(result.action.action, 'raise');
-  const raises = result.candidates?.filter(candidate => candidate.action.action === 'raise') ?? [];
+  const raises = result.candidates?.filter(candidate => candidate.action === 'raise') ?? [];
   assert.ok(raises.length > 0);
   for (const raise of raises) assert.equal(raise.averageProfit, 20);
 });

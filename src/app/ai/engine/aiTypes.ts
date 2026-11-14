@@ -3,6 +3,8 @@ export interface AICard {
   rank: string;
 }
 
+export type AIAction = 'fold' | 'check' | 'call' | 'raise';
+
 export interface AIPlayerState {
   id: number;
   name: string;

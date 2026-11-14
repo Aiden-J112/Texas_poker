@@ -22,15 +22,18 @@ const SEARCH_REASON_LABELS: Record<TalibusSearchReason, string> = {
   'engine-rejected': '引擎拒绝'
 };
 
-const ACTION_LABELS: Record<BotDecisionRecord['action'], string> = {
+export const ACTION_LABELS: Record<BotDecisionRecord['action'], string> = {
   fold: '弃牌',
   check: '过牌',
   call: '跟注',
   raise: '加注'
 };
 
+export const formatActionAmount = (action: BotDecisionRecord['action'], amount: number) =>
+  (action === 'raise' || action === 'call') && amount > 0 ? ` $${amount}` : '';
+
 const formatAction = (action: BotDecisionRecord['action'], amount: number) =>
-  `${ACTION_LABELS[action]}${(action === 'raise' || action === 'call') && amount > 0 ? ` $${amount}` : ''}`;
+  `${ACTION_LABELS[action]}${formatActionAmount(action, amount)}`;
 
 /**
  * Talibus+ 的决策状态：优先看搜索元数据；搜索没跑起来时，若原模型也回退则标为原模型回退。

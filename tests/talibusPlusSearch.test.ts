@@ -321,8 +321,8 @@ test('同一轮候选共用一组假想底牌，且收益按世界计算', async
   assert.equal(result.samples, 8);
   assert.equal(rounds.length, 8);
   assert.deepEqual(rounds, [0, 1, 2, 3, 4, 5, 6, 7]);
-  const fold = result.candidates?.find(candidate => candidate.action.action === 'fold');
-  const call = result.candidates?.find(candidate => candidate.action.action === 'call');
+  const fold = result.candidates?.find(candidate => candidate.action === 'fold');
+  const call = result.candidates?.find(candidate => candidate.action === 'call');
   assert.equal(fold?.averageProfit, 0);
   assert.equal(call?.averageProfit, 80);
 });
@@ -382,6 +382,57 @@ test('同公开局面与随机种子，替换真实对手底牌和余牌不改�
   });
   assert.deepEqual(pick(second), pick(first));
   assert.deepEqual(pick(third), pick(first));
+});
+
+test('上帝视角开关不改变搜索：快照含/不含其他座位底牌时输入、动作与收益一致', async () => {
+  const table = buildRiverTable({
+    hero: heroFlush,
+    villain: [card('Q', 'spades'), card('J', 'spades')],
+    board: boardFlush
+  });
+  const fullSnapshot = table.getSnapshot();
+  const publicSnapshot: GameStateSnapshot = {
+    ...fullSnapshot,
+    players: fullSnapshot.players.map(player =>
+      player.id === 0 ? player : { ...player, cards: [] }
+    )
+  };
+  const worldVillain: [Card, Card] = [card('A', 'diamonds'), card('K', 'diamonds')];
+  const run = async (snapshot: GameStateSnapshot) => {
+    const inputs: Float32Array[] = [];
+    const result = await searchTalibusAction({
+      snapshot,
+      playerId: 0,
+      validActions: ['fold', 'call'],
+      original: { action: 'fold', amount: 0 },
+      infer: async input => {
+        inputs.push(Float32Array.from(input.features));
+        const values = new Float32Array(13);
+        values[input.actionMask[2] ? 2 : 1] = 1;
+        return values;
+      },
+      random: seededRandom(20261114),
+      config: fastConfig,
+      sampleWorld: () => ({ holeCards: new Map([[0, heroFlush], [1, worldVillain]]), deck: [] })
+    });
+    return { result, inputs };
+  };
+
+  const godView = await run(fullSnapshot);
+  const publicView = await run(publicSnapshot);
+  const pick = (result: typeof godView.result) => ({
+    status: result.status,
+    action: result.action,
+    samples: result.samples,
+    candidates: result.candidates
+  });
+  assert.deepEqual(pick(godView.result), pick(publicView.result));
+  assert.deepEqual(godView.inputs, publicView.inputs);
+  // 输入只编码英雄底牌（2 张）与公共牌；上帝视角的对手底牌、真实余牌都不进入特征。
+  for (const features of godView.inputs) {
+    const cardFeatures = features.slice(0, 104).reduce((sum, value) => sum + value, 0);
+    assert.equal(cardFeatures, 2 + boardFlush.length);
+  }
 });
 
 test('搜索不修改真实牌桌快照', async () => {
@@ -500,8 +551,8 @@ test('固定河牌局面：普通 Talibus 与 Talibus+ 对照可重复', async (
     sampleWorld: fixedWorld([card('2', 'diamonds'), card('2', 'clubs')])
   });
 
-  const fold = result.candidates?.find(candidate => candidate.action.action === 'fold');
-  const call = result.candidates?.find(candidate => candidate.action.action === 'call');
+  const fold = result.candidates?.find(candidate => candidate.action === 'fold');
+  const call = result.candidates?.find(candidate => candidate.action === 'call');
   console.log(
     `[河牌对照] 普通Talibus=${normal.action}(${normal.amount}) ` +
     `Talibus+=${result.action.action}(${result.action.amount}) 改选=${result.changed} ` +

@@ -52,6 +52,8 @@
 - 核心规则与状态机：`src/app/services/GameStateManager.ts`
 - 适配层（离线参考）：`src/app/adapters/SimpleGameAdapter.ts`
 - AI 入口：`src/app/ai/engine/AIDecisionService.ts`
+- Talibus+ 搜索与推理：`src/app/ai/talibus/search.ts`, `src/app/ai/talibus/policy.ts`；展示与统计徽标在 `src/app/components/poker/talibusSearchDisplay.ts`
+- 摊牌与底池结算：`src/app/services/showdownSettlement.ts`, `src/app/services/potPayouts.ts`；单机 adapter、搜索和联机共用同一结算口径
 - AI 策略与采样：`src/app/ai/engine/strategyEngine.ts`, `actionSampler.ts`
 - 类型定义：`src/app/types/gameTypes.ts`
 - 联机部署：`docs/联机对战部署指南.md`

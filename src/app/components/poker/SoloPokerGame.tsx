@@ -10,7 +10,7 @@ import type { TalibusFallbackReason } from '@/app/ai/engine/AIDecisionService';
 import type { PublicHandAction } from '@/app/types/gameTypes';
 import { createTalibusBrowserRuntime } from '@/app/ai/talibus/browserRuntime';
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
-import { getTalibusSearchBadge, getTalibusSearchFacts } from './talibusSearchDisplay';
+import { ACTION_LABELS, formatActionAmount, getTalibusSearchBadge, getTalibusSearchFacts } from './talibusSearchDisplay';
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
@@ -221,13 +221,6 @@ const clampBots = (bots: number, seats: number) => {
   return Math.max(0, Math.min(bots, maxBots));
 };
 
-const ACTION_LABELS: Record<'fold' | 'check' | 'call' | 'raise', string> = {
-  fold: '弃牌',
-  check: '过牌',
-  call: '跟注',
-  raise: '加注'
-};
-
 const HAND_CATEGORY_LABELS: Record<string, string> = {
   nuts: '坚果牌',
   strongMade: '强成牌',
@@ -272,9 +265,6 @@ const actionProbability = (record: BotDecisionRecord) => {
     .reduce((sum, entry) => sum + entry.probability, 0);
   return total > 0 ? total : null;
 };
-
-const formatActionAmount = (action: BotDecisionRecord['action'], amount: number) =>
-  action === 'raise' || action === 'call' ? ` $${amount}` : '';
 
 /** Profile and real source, shared by the timeline cards and the seat detail panel. */
 const DecisionOriginRows: React.FC<{ record: BotDecisionRecord }> = ({ record }) => (
@@ -1030,9 +1020,10 @@ export const SoloPokerGame: React.FC = () => {
               data-search-attempts={gameState.talibusStats.searchAttempts}
               data-search-changed={gameState.talibusStats.searchChanged}
               data-search-kept={gameState.talibusStats.searchKept}
-              data-search-fallback={gameState.talibusStats.searchFallback}
+              data-search-incomplete={gameState.talibusStats.searchIncomplete}
+              data-model-fallback={gameState.talibusStats.modelFallback}
             >
-              搜索 {gameState.talibusStats.searchAttempts} · 改选 {gameState.talibusStats.searchChanged} · 沿用 {gameState.talibusStats.searchKept} · 未完成/回退 {gameState.talibusStats.searchFallback}
+              搜索 {gameState.talibusStats.searchAttempts} · 改选 {gameState.talibusStats.searchChanged} · 沿用 {gameState.talibusStats.searchKept} · 未完成 {gameState.talibusStats.searchIncomplete} · 回退 {gameState.talibusStats.modelFallback}
             </span>
           )}
         </div>
