@@ -10,6 +10,7 @@
         "check:responsive": "tsx scripts/run-responsive.ts",
         "check:talibus": "vite build --mode solo && node scripts/check-talibus.mjs",
         "benchmark:bots": "node --import tsx scripts/benchmark-bots.ts",
+        "benchmark:talibus-plus": "node --import tsx scripts/benchmark-talibus-plus.ts",
         "dev": "vite",
         "dev:solo": "vite --mode solo",
         "dev:online": "vite --mode online",
