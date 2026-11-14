@@ -96,6 +96,65 @@ function finishRiverHand(table: GameStateManager, action: 'call' | 'fold'): void
   assert.equal(table.getState(), 'showdown');
 }
 
+/** 三人桌：p1 短码全下进主池，p2 在边池击败 p0。 */
+function buildThreeWaySidePotTable(): GameStateManager {
+  const holes: [Card, Card][] = [
+    [card('A', 'spades'), card('Q', 'diamonds')],
+    [card('K', 'hearts'), card('Q', 'clubs')],
+    [card('K', 'spades'), card('J', 'clubs')]
+  ];
+  const board: [Card, Card, Card, Card, Card] = [
+    card('K', 'clubs'), card('K', 'diamonds'), card('7', 'spades'),
+    card('4', 'hearts'), card('2', 'clubs')
+  ];
+  const burns = defaultBurns([...holes.flat(), ...board]);
+  const game = new GameStateManager();
+  assert.equal(game.addPlayer({ id: 0, name: 'p0', chips: 1000 }), true);
+  assert.equal(game.addPlayer({ id: 1, name: 'p1', chips: 110 }), true);
+  assert.equal(game.addPlayer({ id: 2, name: 'p2', chips: 1000 }), true);
+  assert.equal(fixedMathRandom(() => game.startGame()), true);
+  const table = game.createSimulationCopy({
+    holeCards: new Map([[0, holes[0]], [1, holes[1]], [2, holes[2]]]),
+    deck: [
+      burns[0], board[0], board[1], board[2],
+      burns[1], board[3],
+      burns[2], board[4]
+    ]
+  });
+
+  assert.equal(table.call(0).success, true);
+  table.nextPlayer();
+  assert.equal(table.call(1).success, true);
+  table.nextPlayer();
+  assert.equal(table.check(2).success, true);
+  table.nextState();
+
+  for (const playerId of [1, 2, 0]) {
+    assert.equal(table.check(playerId).success, true);
+    table.nextPlayer();
+  }
+  table.nextState();
+
+  for (const playerId of [1, 2, 0]) {
+    assert.equal(table.check(playerId).success, true);
+    table.nextPlayer();
+  }
+  table.nextState();
+
+  assert.equal(table.check(1).success, true);
+  table.nextPlayer();
+  assert.equal(table.check(2).success, true);
+  table.nextPlayer();
+  assert.equal(table.raise(0, 190).success, true);
+  table.nextPlayer();
+  assert.equal(table.call(1).success, true);
+  table.nextPlayer();
+  assert.equal(table.call(2).success, true);
+  if (table.getState() === 'river') table.nextState();
+  assert.equal(table.getState(), 'showdown');
+  return table;
+}
+
 function heroChips(table: GameStateManager): number {
   return table.getPlayers().find(player => player.id === 0)?.chips ?? Number.NaN;
 }
@@ -200,6 +259,15 @@ test('河牌跟注获胜、弃牌、平分与未跟注返还都按真实牌桌�
     settleShowdownHand(table);
     assert.equal(heroChips(table), 90);
     assert.equal(villainChips(table), 110);
+    assert.equal(table.getPot(), 0);
+  });
+
+  await t.test('主池与边池分别结算', () => {
+    const table = buildThreeWaySidePotTable();
+    settleShowdownHand(table);
+    assert.equal(table.getPlayers().find(player => player.id === 0)?.chips, 800);
+    assert.equal(table.getPlayers().find(player => player.id === 1)?.chips, 330);
+    assert.equal(table.getPlayers().find(player => player.id === 2)?.chips, 980);
     assert.equal(table.getPot(), 0);
   });
 
