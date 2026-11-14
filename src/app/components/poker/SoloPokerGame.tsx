@@ -5,11 +5,12 @@ import { Card } from './Card';
 import { TablePot } from './TablePot';
 import { Card as CardType, HandResult } from './utils';
 import { SimpleGameAdapter, type BotDecisionRecord, type BotDecisionSource, type HumanSuggestion, type TalibusStats } from '@/app/adapters/SimpleGameAdapter';
-import { BOT_PROFILE_LABELS, type BotProfileId, normalizeBotProfileId, resizeBotProfiles } from '@/app/ai/config/aiProfiles';
+import { SOLO_BOT_PROFILE_LABELS, getBotProfileLabel, type BotProfileId, normalizeBotProfileId, resizeBotProfiles } from '@/app/ai/config/aiProfiles';
 import type { TalibusFallbackReason } from '@/app/ai/engine/AIDecisionService';
 import type { PublicHandAction } from '@/app/types/gameTypes';
 import { createTalibusBrowserRuntime } from '@/app/ai/talibus/browserRuntime';
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
+import { ACTION_LABELS, formatActionAmount, getTalibusSearchBadge, getTalibusSearchFacts } from './talibusSearchDisplay';
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
@@ -220,13 +221,6 @@ const clampBots = (bots: number, seats: number) => {
   return Math.max(0, Math.min(bots, maxBots));
 };
 
-const ACTION_LABELS: Record<'fold' | 'check' | 'call' | 'raise', string> = {
-  fold: '弃牌',
-  check: '过牌',
-  call: '跟注',
-  raise: '加注'
-};
-
 const HAND_CATEGORY_LABELS: Record<string, string> = {
   nuts: '坚果牌',
   strongMade: '强成牌',
@@ -272,15 +266,12 @@ const actionProbability = (record: BotDecisionRecord) => {
   return total > 0 ? total : null;
 };
 
-const formatActionAmount = (action: BotDecisionRecord['action'], amount: number) =>
-  action === 'raise' || action === 'call' ? ` $${amount}` : '';
-
 /** Profile and real source, shared by the timeline cards and the seat detail panel. */
 const DecisionOriginRows: React.FC<{ record: BotDecisionRecord }> = ({ record }) => (
   <>
     <div className="poker-decision-row">
       <span>配置档位</span>
-      <span className="poker-decision-value">{BOT_PROFILE_LABELS[record.botProfile]}</span>
+      <span className="poker-decision-value">{getBotProfileLabel(record.botProfile)}</span>
     </div>
     <div className="poker-decision-row">
       <span>实际来源</span>
@@ -292,6 +283,37 @@ const DecisionOriginRows: React.FC<{ record: BotDecisionRecord }> = ({ record })
     </div>
   </>
 );
+
+/** Talibus+ 搜索状态徽标；普通 Talibus 记录没有搜索信息，不渲染。 */
+const TalibusSearchBadgeView: React.FC<{ record: BotDecisionRecord }> = ({ record }) => {
+  const badge = getTalibusSearchBadge(record);
+  if (!badge) return null;
+  return (
+    <span
+      className={`poker-timeline-search-badge poker-timeline-search-${badge.tone}`}
+      data-testid="hand-decision-search-badge"
+      data-search-tone={badge.tone}
+    >
+      {badge.label}
+    </span>
+  );
+};
+
+/** 搜索明细只存在于 Talibus+ 记录；普通 Talibus 不显示这些行。 */
+const TalibusSearchFactsView: React.FC<{ record: BotDecisionRecord }> = ({ record }) => {
+  if (!record.search) return null;
+  return (
+    <div className="poker-decision-section" data-testid="hand-decision-search-facts">
+      <div className="poker-decision-section-title">Talibus+ 搜索</div>
+      {getTalibusSearchFacts(record.search).map(fact => (
+        <div className="poker-decision-row" key={fact.label} data-search-fact={fact.label}>
+          <span>{fact.label}</span>
+          <span className="poker-decision-value">{fact.value}</span>
+        </div>
+      ))}
+    </div>
+  );
+};
 
 /** Situation signals, missing values read as 无 in both places that show them. */
 const DecisionSignalRows: React.FC<{ record: BotDecisionRecord }> = ({ record }) => (
@@ -607,6 +629,7 @@ export const SoloPokerGame: React.FC = () => {
   const handPreview = buildHandPreview(humanPlayer?.cards || [], gameState.communityCards || []);
   const canStartGame = gameState.canStartHand;
   const suggestion = gameState.humanSuggestion;
+  const hasTalibusPlus = (gameState.botProfiles ?? []).includes('talibus-plus');
   const isTalibusSuggestion = suggestion?.source === 'talibus';
   const suggestionActionLabel = suggestion?.action ? ACTION_LABELS[suggestion.action] : '';
   const suggestionRaiseAmount = suggestion?.action === 'raise' ? suggestion.amount : 0;
@@ -911,7 +934,7 @@ export const SoloPokerGame: React.FC = () => {
                       className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-40"
                     >
                       <option value="">选择档位</option>
-                      {Object.entries(BOT_PROFILE_LABELS).map(([value, label]) => (
+                      {Object.entries(SOLO_BOT_PROFILE_LABELS).map(([value, label]) => (
                         <option key={value} value={value}>{label}</option>
                       ))}
                     </select>
@@ -932,7 +955,7 @@ export const SoloPokerGame: React.FC = () => {
                           onChange={event => handleBotProfileChange(index, event.target.value)}
                           className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
                         >
-                          {Object.entries(BOT_PROFILE_LABELS).map(([value, label]) => (
+                          {Object.entries(SOLO_BOT_PROFILE_LABELS).map(([value, label]) => (
                             <option key={value} value={value}>{label}</option>
                           ))}
                         </select>
@@ -988,6 +1011,19 @@ export const SoloPokerGame: React.FC = () => {
               Talibus 模型 {gameState.talibusStats.model} 次 · 回退 {gameState.talibusStats.fallback} 次
               {lastTalibusDecision?.source === 'safe-fallback' && ' · 最近为安全动作'}
               {fallbackReason && `（${TALIBUS_FALLBACK_LABELS[fallbackReason]}）`}
+            </span>
+          )}
+          {gameState.talibusStats && hasTalibusPlus && (
+            <span
+              className="mt-1 block text-xs text-slate-300"
+              data-testid="talibus-search-stats"
+              data-search-attempts={gameState.talibusStats.searchAttempts}
+              data-search-changed={gameState.talibusStats.searchChanged}
+              data-search-kept={gameState.talibusStats.searchKept}
+              data-search-incomplete={gameState.talibusStats.searchIncomplete}
+              data-model-fallback={gameState.talibusStats.modelFallback}
+            >
+              搜索 {gameState.talibusStats.searchAttempts} · 改选 {gameState.talibusStats.searchChanged} · 沿用 {gameState.talibusStats.searchKept} · 未完成 {gameState.talibusStats.searchIncomplete} · 回退 {gameState.talibusStats.modelFallback}
             </span>
           )}
         </div>
@@ -1053,6 +1089,11 @@ export const SoloPokerGame: React.FC = () => {
             {suggestion.status === 'fallback' && `Jax 回退：${suggestion.reason ? TALIBUS_FALLBACK_LABELS[suggestion.reason] : '原因未知'}`}
             {suggestion.status === 'unavailable' && '建议暂不可用，牌桌继续运行。'}
           </div>
+          {hasTalibusPlus && (
+            <div className="mt-1 text-[11px] text-amber-200" data-testid="suggestion-plus-notice">
+              建议使用普通 Talibus（不启用 Talibus+ 搜索）
+            </div>
+          )}
 
           {suggestion.action && (
             <div className="mt-3 space-y-1 text-xs text-slate-200">
@@ -1309,12 +1350,14 @@ export const SoloPokerGame: React.FC = () => {
                     >
                       <summary>
                         <span className="poker-timeline-actor">{entry.record.playerName}</span>
+                        <TalibusSearchBadgeView record={entry.record} />
                         <span className="poker-timeline-action">
                           {ACTION_LABELS[entry.action.action]}{formatActionAmount(entry.action.action, entry.action.amount)}
                         </span>
                       </summary>
                       <div className="poker-timeline-facts">
                         <BotDecisionFacts record={entry.record} />
+                        <TalibusSearchFactsView record={entry.record} />
                       </div>
                     </details>
                   ) : (

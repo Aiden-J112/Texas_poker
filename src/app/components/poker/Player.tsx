@@ -4,7 +4,7 @@ import { Card as CardType } from './utils';
 import { User, Coins, Star } from 'lucide-react';
 import { motion } from 'motion/react';
 import { clsx } from 'clsx';
-import { BOT_PROFILE_LABELS, type BotProfileId } from '../../ai/config/aiProfiles';
+import { getBotProfileLabel, type BotProfileId } from '../../ai/config/aiProfiles';
 
 interface PlayerProps {
   name: string;
@@ -45,7 +45,7 @@ export const Player: React.FC<PlayerProps> = ({
   const missingCardCount = Math.max(0, 2 - cards.length);
 
   return (
-    <div role="group" data-is-me={isMe} aria-label={`${name}，筹码 ${chips}${botProfile ? `，档位 ${BOT_PROFILE_LABELS[botProfile]}` : ''}${isCurrentTurn ? '，当前行动者' : ''}`} className={clsx("poker-player flex flex-col items-center gap-2 transition-all duration-300", !isActive && "opacity-50 grayscale")}>
+    <div role="group" data-is-me={isMe} aria-label={`${name}，筹码 ${chips}${botProfile ? `，档位 ${getBotProfileLabel(botProfile)}` : ''}${isCurrentTurn ? '，当前行动者' : ''}`} className={clsx("poker-player flex flex-col items-center gap-2 transition-all duration-300", !isActive && "opacity-50 grayscale")}>
       
       {/* Cards */}
       <div className="poker-player-cards flex -space-x-4 mb-2">
@@ -99,7 +99,7 @@ export const Player: React.FC<PlayerProps> = ({
             <span className="poker-player-name text-white text-xs font-bold leading-none">{name}</span>
             {botProfile && (
               <span className="mt-0.5 self-start rounded bg-slate-700/80 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-slate-200">
-                {BOT_PROFILE_LABELS[botProfile]}
+                {getBotProfileLabel(botProfile)}
               </span>
             )}
             <div className="flex items-center gap-1 text-yellow-400 text-xs">

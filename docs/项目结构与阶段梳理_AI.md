@@ -1,19 +1,20 @@
 # 项目结构与阶段梳理（AI 维护版）
 
-> 版本：v2.22
-> 更新日期：2026-11-13（#20 单机上帝视角）
+> 版本：v2.23
+> 更新日期：2026-11-14（#26 验收异常路径修复）
 > 目标：在一次对话内让新进入的协作者快速理解“现在做什么、哪里改、要注意什么”。
 > 约定：本文件是当前状态与开发注意事项的“单点来源”，提交重要改动后要同步更新。
 
 ## 1. 当前在做什么（摘要）
+- 2026-11-14 [#26](https://github.com/Aiden-J112/Texas_poker/issues/26)：Talibus+ 完成自动化回归与用户单机试玩，用户反馈打法更灵活，补修版复玩未发现问题。搜索在推理返回和最终改选前复核截止时间，牌桌拒绝改选时优先提交同回合原动作，最终回退保留搜索失败原因。固定牌序对打默认按轮数与种子推进。[报告](bot模型优化/Talibus+首版对打报告_2026-11-14.md) · [BUG 记录](迁移后存在的BUG列表.md#talibus-验收异常路径修复26)
 - 2026-11-13 [#20](https://github.com/Aiden-J112/Texas_poker/issues/20)：单机新增「上帝视角」。牌桌顶部全局开关默认关闭、每手新牌自动关闭、摊牌保持当前状态；开启后翻开全部电脑玩家底牌（含已弃牌者），座位显示最近决策角标并打开详情，摊牌出现「本手决策记录」按街时间轴抽屉。决策记录在每手内始终写入、新一手清空、不写 localStorage，Talibus 回退保留 Jax 解释并标注真实来源；「AI 建议」口径与输出不变，开关切换复用局面签名缓存。`npm test` 45 个文件、类型检查、构建与上帝视角响应式场景通过。
 - 2026-11-13 [#24](https://github.com/Aiden-J112/Texas_poker/issues/24)：修复单机摊牌亮牌口径。弃牌获胜（`Fold Win`）保持牌背；普通摊牌只亮赢家；All-in 比牌在下注结束、发下一张公共牌前公开全部在局手牌（含败方），与联机及规则 9.2 一致。适配器新增 `publicHandPlayerIds`，UI 按公开集合传 `showCards`。`npm run check` 通过 42 个测试文件、类型检查、前后端构建与全部响应式场景。
 - 2026-11-10 [#12](https://github.com/Aiden-J112/Texas_poker/issues/12) 最终审查修复了多人离桌时 Jax 的可争夺底池、模型加载恢复、回退诊断和连续电脑回合调度。联机摊牌和对照脚本共用比牌派彩。真人单机挑战仍待用户执行。[修复与验证](迁移后存在的BUG列表.md#电脑玩家最终审查修复)
 - 2026-11-12 [#19](https://github.com/Aiden-J112/Texas_poker/issues/19)：单机与联机改为逐电脑玩家槽位设置简单／Jax／Talibus，新增槽位继承当前最强，默认开桌全 Talibus，开局后锁定；单机 AI 建议取最强档位且不低于 Jax。协议统一为 `botProfiles`，座位显示档位标签。设计见 [ADR 0001](adr/0001-per-bot-ai-profiles.md)。
-- 2026-11-10 [#16](https://github.com/Aiden-J112/Texas_poker/issues/16)：`npm run benchmark:bots` 通过引擎与真实模型 Worker 对照三档策略。固定牌序为 12 组、六次座位轮换共 72 手，延续桌 100 手覆盖 6 至 3 名有筹码玩家。两组均无非法提议、引擎拒绝或 Talibus 回退。真人试玩由用户执行，安卓真机另行验证。[自动对照与两档单机开桌步骤](电脑玩家自动对照与单机试玩_2026-11-10.md)
-- 2026-11-10 [#15](https://github.com/Aiden-J112/Texas_poker/issues/15)：Jax 使用各对手的公开下注线路更新范围，并按可争夺的底池层估算行动者的权益。单机和真实 WebSocket 六座均完成连续三手。策略入口、旧版基线和耗时见 [AI 架构与验收记录](<poker ai.md#10-jax-对手范围与权益>)。
-- 2026-11-10 [#14](https://github.com/Aiden-J112/Texas_poker/issues/14)：联机可选 Talibus，权威服务器在本地 Worker 推理并按房间、手牌和行动状态复核后提交。真实六座对局、过期处理、规则与运行成本见 [AI 架构与验收记录](<poker ai.md#9-talibus-联机策略>)。
-- 2026-11-09 [#13](https://github.com/Aiden-J112/Texas_poker/issues/13)：单机新增 Talibus 档位，公开行动历史由规则引擎记录，异步决策经共享 AI 服务映射至引擎动作。牌桌显示真实模型与 Jax 回退次数，单机建议标明 Jax 来源。上游对照、Chrome 连续对局和不等筹码覆盖见 [AI 架构与验收记录](<poker ai.md#8-talibus-单机策略>)。
+- 2026-11-10 [#16](https://github.com/Aiden-J112/Texas_poker/issues/16)：`npm run benchmark:bots` 通过引擎与真实模型 Worker 对照三档策略。固定牌序为 12 组、六次座位轮换共 72 手，延续桌 100 手覆盖 6 至 3 名有筹码玩家。两组均无非法提议、引擎拒绝或 Talibus 回退。真人试玩由用户执行，安卓真机另行验证。[自动对照与两档单机开桌步骤](bot模型优化/电脑玩家自动对照与单机试玩_2026-11-10.md)
+- 2026-11-10 [#15](https://github.com/Aiden-J112/Texas_poker/issues/15)：Jax 使用各对手的公开下注线路更新范围，并按可争夺的底池层估算行动者的权益。单机和真实 WebSocket 六座均完成连续三手。策略入口、旧版基线和耗时见 [AI 架构与验收记录](<bot模型优化/poker ai.md#10-jax-对手范围与权益>)。
+- 2026-11-10 [#14](https://github.com/Aiden-J112/Texas_poker/issues/14)：联机可选 Talibus，权威服务器在本地 Worker 推理并按房间、手牌和行动状态复核后提交。真实六座对局、过期处理、规则与运行成本见 [AI 架构与验收记录](<bot模型优化/poker ai.md#9-talibus-联机策略>)。
+- 2026-11-09 [#13](https://github.com/Aiden-J112/Texas_poker/issues/13)：单机新增 Talibus 档位，公开行动历史由规则引擎记录，异步决策经共享 AI 服务映射至引擎动作。牌桌显示真实模型与 Jax 回退次数，单机建议标明 Jax 来源。上游对照、Chrome 连续对局和不等筹码覆盖见 [AI 架构与验收记录](<bot模型优化/poker ai.md#8-talibus-单机策略>)。
 - 2026-11-08 [#10](https://github.com/Aiden-J112/Texas_poker/issues/10)：`createPokerServer` 在结算后发布统一的自动开手截止时刻，联机页面用贴着「下一手」按钮或「自动发牌」标签的金色进度环倒计时。房主提前开手请求携带刚结算的手牌编号。提前发牌、资格不足或关闭房间时清除计时器，浏览结算和亮牌沿用原时刻。[规则第 8 节](德州扑克流程与行为逻辑规范.md#8-连续开手零筹码与留座观看) · [验证记录](迁移后存在的BUG列表.md#联机结算后自动开手)
 - 2026-11-08 [#9](https://github.com/Aiden-J112/Texas_poker/issues/9)：用户用发布版复测后确认，非房主主动返回大厅、关闭页面和中途断线均应允许其余玩家续局。服务端统一处理离桌并用心跳检测未关闭的失联连接。本手按行动资格推进并保留应得派彩与返还，下一手发牌、盲注和庄家轮转跳过离桌座位。房主断线关闭房间。[规则第 8 节](德州扑克流程与行为逻辑规范.md#8-连续开手零筹码与留座观看) · [离桌回归](迁移后存在的BUG列表.md#非房主主动离桌后无法继续联机)
 - 2026-11-08 用户确认 #11 验收通过。`createPokerServer` 在牌局推进时更新本手公开名单，并按接收者过滤手牌与牌型结果。联机页面按收到的手牌渲染，结算后符合资格的玩家可用 `Show Hand`。请求绑定房间、本手与发送连接，只更新可见性。详见 [规则第 9 节](德州扑克流程与行为逻辑规范.md#9-手牌公开与结算展示)。
@@ -29,7 +30,7 @@
 - 2026-11-06 #2：修复仅剩一名有筹码玩家仍欠跟注时提前推进；单机／联机等待其跟注或弃牌，无需回应时自动补牌。阶段等待拒绝重复动作，无有筹码对手时禁止加注。本票引擎、单机适配器和真实 localhost WebSocket 回归通过；手机／真人联机验收仍待执行，操作区合法按钮随 #3 合并验收。
 - 主线目标：稳定下注规则与回合推进，保证行为与德州扑克规则一致。
 - 当前重点：逐槽位档位的体验核对、AI 调优与回归（规则一致性、下注尺度、合法动作兜底）。
-- 2026-11-05 流程初始化完成：GitHub Issues、五个默认 triage 标签、`docs/agents/` 配置、根目录术语表及 ADR 目录已建立；原开发规则已适配本项目。新任务与旧 BUG／历史资料的维护边界见 [文档索引](READIT.md)。尚未拆票或开始 APK 开发。
+- 2026-11-05 流程初始化完成：GitHub Issues、五个默认 triage 标签、`docs/agents/` 配置、根目录术语表及 ADR 目录已建立；原开发规则已适配本项目。新任务与旧 BUG／历史资料的维护边界见 [文档索引](README.md)。尚未拆票或开始 APK 开发。
 - 已完成：联机权威服务器 + 大厅接入，前端以 WebSocket 推送状态为准。
 - 近期新增：联机测试/联机发布一键命令与端口清理脚本（见第 5 节）。
 - 近期修复：联机结算后卡死（结算层残留）与非自己玩家手牌背面显示。
@@ -52,6 +53,8 @@
 - 核心规则与状态机：`src/app/services/GameStateManager.ts`
 - 适配层（离线参考）：`src/app/adapters/SimpleGameAdapter.ts`
 - AI 入口：`src/app/ai/engine/AIDecisionService.ts`
+- Talibus+ 搜索与推理：`src/app/ai/talibus/search.ts`, `src/app/ai/talibus/policy.ts`；展示与统计徽标在 `src/app/components/poker/talibusSearchDisplay.ts`
+- 摊牌与底池结算：`src/app/services/showdownSettlement.ts`, `src/app/services/potPayouts.ts`；单机 adapter、搜索和联机共用同一结算口径
 - AI 策略与采样：`src/app/ai/engine/strategyEngine.ts`, `actionSampler.ts`
 - 类型定义：`src/app/types/gameTypes.ts`
 - 联机部署：`docs/联机对战部署指南.md`
@@ -110,13 +113,13 @@
 - 结算在剩余 1 人时提前触发，不再继续发牌。
 
 ## 6. 文档索引与去重（减少重复写入）
-- 按任务选读与文档状态：`docs/READIT.md`
+- 按任务选读与文档状态：`docs/README.md`
 - 协作流程：`AI_DEV_RULES.md`；工程技能配置：`docs/agents/`
 - 术语：根目录 `GLOSSARY.md`；正式架构决策：`docs/adr/`
 - 总览与阶段：`docs/项目结构与阶段梳理_AI.md`
 - 规则单一事实来源：`docs/德州扑克流程与行为逻辑规范.md`
-- AI 架构概览：`docs/poker ai.md`
-- AI 路线与阶段：`docs/AI优化套餐计划.md`
+- AI 架构概览：`docs/bot模型优化/poker ai.md`
+- AI 路线与阶段：`docs/bot模型优化/AI优化套餐计划.md`
 - 联机部署：`docs/联机对战部署指南.md`
 - BUG 记录：`docs/迁移后存在的BUG列表.md`
 - 综合回归与用户试玩：`docs/综合回归与真机试玩_2026-11-06.md`

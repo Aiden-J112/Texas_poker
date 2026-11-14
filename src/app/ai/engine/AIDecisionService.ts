@@ -7,9 +7,18 @@ import { estimateJaxEquity, type JaxRangeEquityInsights } from '../evaluation/ja
 import { OpponentModel } from '../learning/opponentModel';
 import { AIStyleProfile } from '../strategy/styleProfile';
 import { encodeTalibusDecision, getTalibusDistribution, type TalibusInference } from '../talibus/policy';
+import {
+  searchTalibusAction,
+  type TalibusSearchConfig,
+  type TalibusSearchReason,
+  type TalibusSearchResult,
+  type TalibusSearchStatus,
+  type TalibusWorldSampler
+} from '../talibus/search';
 import { safeBotAction, tryBotDecision } from './botAction';
+import type { AIAction } from './aiTypes';
 
-export type AIAction = 'fold' | 'check' | 'call' | 'raise';
+export type { AIAction };
 
 export interface AIDecisionServiceOptions {
   jaxEquity?: 'legacy' | 'weighted';
@@ -60,10 +69,34 @@ export interface TalibusDistributionEntry {
   probability: number;
 }
 
+export interface TalibusSearchCandidate {
+  action: AIAction;
+  amount: number;
+  averageProfit: number;
+  samples: number;
+}
+
+/** Search bookkeeping for #30's decision records. */
+export interface TalibusSearchMetadata {
+  status: TalibusSearchStatus;
+  reason?: TalibusSearchReason;
+  original: { action: AIAction; amount: number };
+  samples: number;
+  changed: boolean;
+  durationMs: number;
+  candidates?: TalibusSearchCandidate[];
+}
+
+export interface TalibusPlusDecisionOptions extends TalibusDecisionOptions {
+  search?: Partial<TalibusSearchConfig>;
+  sampleWorld?: TalibusWorldSampler;
+}
+
 export type TalibusDecision = {
   action: AIAction;
   amount: number;
   durationMs: number;
+  search?: TalibusSearchMetadata;
 } & (
   | { source: 'talibus'; distribution: TalibusDistributionEntry[] }
   | {
@@ -167,6 +200,99 @@ export class AIDecisionService {
     return { action, amount, source: 'talibus', distribution, durationMs: elapsed() };
   }
 
+  /**
+   * Talibus+：先走原模型决策，只有模型可用时才在同一局面上做多街搜索。
+   * 搜索失败、超时、样本不足或无法还原时，原动作与分布保持不变。
+   */
+  public async decideTalibusPlusAction(
+    snapshot: GameStateSnapshot,
+    playerId: number,
+    validActions: string[],
+    options: TalibusPlusDecisionOptions
+  ): Promise<TalibusDecision> {
+    options.signal?.throwIfAborted();
+    const startedAt = performance.now();
+    const original = await this.decideBotAction(snapshot, playerId, validActions, options);
+    if (original.source !== 'talibus' || !options.infer) return original;
+    if (options.signal?.aborted) return original;
+
+    const originalChoice = { action: original.action, amount: original.amount };
+    let result: TalibusSearchResult;
+    try {
+      result = await searchTalibusAction({
+        snapshot,
+        playerId,
+        validActions,
+        original: originalChoice,
+        infer: options.infer,
+        random: options.random ?? Math.random,
+        signal: options.signal,
+        config: options.search,
+        sampleWorld: options.sampleWorld
+      });
+    } catch {
+      result = {
+        status: 'failed',
+        reason: 'decision-error',
+        action: originalChoice,
+        original: originalChoice,
+        changed: false,
+        samples: 0,
+        durationMs: performance.now() - startedAt
+      };
+    }
+
+    const search = this.buildTalibusSearchMetadata(result);
+    const durationMs = performance.now() - startedAt;
+    if (result.changed && !this.isLegalSearchChoice(result.action, snapshot, playerId, validActions)) {
+      return {
+        ...original,
+        durationMs,
+        search: { ...search, status: 'failed', reason: 'engine-rejected', changed: false }
+      };
+    }
+    if (!result.changed) return { ...original, durationMs, search };
+    return {
+      ...original,
+      action: result.action.action,
+      amount: result.action.amount,
+      durationMs,
+      search
+    };
+  }
+
+  private buildTalibusSearchMetadata(result: TalibusSearchResult): TalibusSearchMetadata {
+    return {
+      status: result.status,
+      reason: result.reason,
+      original: result.original,
+      samples: result.samples,
+      changed: result.changed,
+      durationMs: result.durationMs,
+      candidates: result.candidates?.map(candidate => ({
+        action: candidate.action,
+        amount: candidate.amount,
+        averageProfit: candidate.averageProfit,
+        samples: candidate.samples
+      }))
+    };
+  }
+
+  private isLegalSearchChoice(
+    choice: { action: AIAction; amount: number },
+    snapshot: GameStateSnapshot,
+    playerId: number,
+    validActions: readonly string[]
+  ): boolean {
+    if (!validActions.includes(choice.action)) return false;
+    const player = snapshot.players.find(candidate => candidate.id === playerId);
+    if (!player) return false;
+    if (choice.action !== 'raise') return choice.amount === 0;
+    const maxRaise = Math.max(0, player.chips - (snapshot.currentBet - player.chipsInPot));
+    const minRaise = Math.min(snapshot.lastRaiseSize || snapshot.blinds.big, maxRaise);
+    return choice.amount >= minRaise && choice.amount <= maxRaise;
+  }
+
   /** Read-only suggestion: returns the model's most likely legal action without executing it. */
   public async decideSuggestionAction(
     snapshot: GameStateSnapshot,
@@ -216,11 +342,16 @@ export class AIDecisionService {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let output: Float32Array;
     try {
-      const deadline = new Promise<never>((_, reject) => {
-        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
-        timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 3000);
-      });
-      output = await Promise.race([options.infer(encoded.input, controller.signal), deadline]);
+      // 非有限超时表示只受外部 signal 约束；固定轮数对打用它消除墙钟抖动。
+      const timeoutMs = options.timeoutMs ?? 3000;
+      const deadline = Number.isFinite(timeoutMs)
+        ? new Promise<never>((_, reject) => {
+            controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+            timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
+          })
+        : undefined;
+      const inference = options.infer(encoded.input, controller.signal);
+      output = await (deadline ? Promise.race([inference, deadline]) : inference);
       options.signal?.throwIfAborted();
     } catch {
       options.signal?.throwIfAborted();

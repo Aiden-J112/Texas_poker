@@ -2,22 +2,33 @@ import { AIConfig, defaultConfig } from './aiConfig';
 import { AIStyleProfile } from '../strategy/styleProfile';
 
 export type AIProfileId = 'simple' | 'jax';
-export type BotProfileId = AIProfileId | 'talibus';
+export type BotProfileId = AIProfileId | 'talibus' | 'talibus-plus';
+type SelectableBotProfileId = Exclude<BotProfileId, 'talibus-plus'>;
 
-/** Strength order only: simple < jax < talibus. */
-const BOT_PROFILE_ORDER: readonly BotProfileId[] = ['simple', 'jax', 'talibus'];
+/** Strength order only: simple < jax < talibus < talibus-plus. */
+const BOT_PROFILE_ORDER: readonly BotProfileId[] = ['simple', 'jax', 'talibus', 'talibus-plus'];
 
-export const BOT_PROFILE_LABELS: Record<BotProfileId, string> = {
+/** Online lobby labels; Talibus+ stays out of the remote protocol. */
+export const BOT_PROFILE_LABELS: Record<SelectableBotProfileId, string> = {
   simple: '简单',
   jax: 'Jax',
   talibus: 'Talibus'
 };
 
+/** Solo lobby offers every local profile, including Talibus+. */
+export const SOLO_BOT_PROFILE_LABELS: Record<BotProfileId, string> = {
+  ...BOT_PROFILE_LABELS,
+  'talibus-plus': 'Talibus+'
+};
+
+export const getBotProfileLabel = (profileId: BotProfileId): string =>
+  SOLO_BOT_PROFILE_LABELS[profileId];
+
 const DEFAULT_FIRST_BOT_PROFILE: BotProfileId = 'talibus';
 
 /** Talibus seats keep Jax as the rule-based fallback. */
 export const getRuleProfileId = (profileId: BotProfileId): AIProfileId =>
-  profileId === 'talibus' ? 'jax' : profileId;
+  profileId === 'talibus' || profileId === 'talibus-plus' ? 'jax' : profileId;
 
 export interface AIStrategyRules {
   usePreflopRangeFilter: boolean;
@@ -95,7 +106,7 @@ export const normalizeProfileId = (value?: string): AIProfileId =>
   value === 'jax' ? 'jax' : 'simple';
 
 export const normalizeBotProfileId = (value?: string): BotProfileId =>
-  value === 'talibus' ? 'talibus' : normalizeProfileId(value);
+  value === 'talibus' || value === 'talibus-plus' ? value : normalizeProfileId(value);
 
 const getStrongestBotProfile = (
   profiles: readonly BotProfileId[],
@@ -120,13 +131,17 @@ export const resizeBotProfiles = (profiles: readonly BotProfileId[] | undefined,
 
 /** Protocol fallback only: missing or short remote arrays are padded with simple. */
 export const normalizeBotProfiles = (value: unknown, botCount: number): BotProfileId[] =>
-  Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) =>
-    normalizeBotProfileId(Array.isArray(value) && typeof value[index] === 'string' ? value[index] : undefined));
+  Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) => {
+    const normalized = normalizeBotProfileId(
+      Array.isArray(value) && typeof value[index] === 'string' ? value[index] : undefined);
+    // 联机协议保持原有档位：Talibus+ 只在本地生效。
+    return normalized === 'talibus-plus' ? 'simple' : normalized;
+  });
 
 /** Solo suggestions never drop below Jax, even when every bot is simple. */
 export const getSuggestionProfileId = (profiles: readonly BotProfileId[]): BotProfileId => {
   const strongest = getStrongestBotProfile(profiles, 'simple');
-  return strongest === 'talibus' ? 'talibus' : 'jax';
+  return strongest === 'talibus' || strongest === 'talibus-plus' ? 'talibus' : 'jax';
 };
 
 export const getAIProfile = (profileId: AIProfileId): AIProfile => {

@@ -77,4 +77,4 @@ npm test          # 测试
 npm run check     # 测试 + 类型检查 + 前后端构建 + 浏览器回归
 ```
 
-更多专题文档见 [docs/READIT.md](docs/READIT.md)。
+更多专题文档见 [docs/README.md](docs/README.md)。

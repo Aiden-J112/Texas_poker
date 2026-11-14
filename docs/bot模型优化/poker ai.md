@@ -98,7 +98,7 @@
 
 ### 2026-11-09 工程验收
 
-- `node --import tsx tests/talibus/parity.test.ts` 对照 8 个固定决策，覆盖翻前、翻牌、转牌和河牌。510 个输入值和 13 槽掩码完全一致，真实 WASM 推理与独立上游 CPU 参考概率的误差小于 `1e-5`。参考局面与生成过程见 [上游对照样本](../tests/talibus/README.md)。
+- `node --import tsx tests/talibus/parity.test.ts` 对照 8 个固定决策，覆盖翻前、翻牌、转牌和河牌。510 个输入值和 13 槽掩码完全一致，真实 WASM 推理与独立上游 CPU 参考概率的误差小于 `1e-5`。参考局面与生成过程见 [上游对照样本](../../tests/talibus/README.md)。
 - `npm run check:talibus` 构建并启动单机预览。在 Windows 版 Chrome 156、375×667 视口封锁外部请求，六座、100 BB 起始筹码连续完成三手。累计模型决策 29 次，回退 0 次。另模拟模型文件返回 HTTP 404，单机实际提交 Jax 回退动作并显示原因。开发入口可运行同样的浏览器检查，命令为 `node scripts/check-talibus.mjs --dev`。
 - 单机生产预览的一次样本中，首次模型动作耗时 761 毫秒，后续 28 次的 P50 为 5.9 毫秒、P95 为 26 毫秒。页面 JS 堆从 3.66 MB 变为 11.77 MB，单独的 Worker 和 WASM 内存未计入该值。Node 24.19.0 的不等筹码测试进程在加载前与五组对局后的 RSS 分别约为 106 MB 和 216 MB，包含整个测试进程。
 - 模型文件 16,854,867 字节，浏览器 WASM 11,210,254 字节，WASM 加载模块 20,856 字节，Worker 约 49 KB，总计约 28.13 MB（构建后原始文件大小）。
