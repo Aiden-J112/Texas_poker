@@ -37,7 +37,7 @@ export interface TalibusSearchConfig {
 export const DEFAULT_TALIBUS_PLUS_CONFIG: TalibusSearchConfig = {
   rounds: 32,
   timeLimitMs: 2000,
-  maxSimulationActions: 12,
+  maxSimulationActions: 80,
   minSamples: 16,
   batchSize: 8,
   advantageThreshold: 2,

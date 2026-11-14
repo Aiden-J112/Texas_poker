@@ -5,7 +5,7 @@ import { Card } from './Card';
 import { TablePot } from './TablePot';
 import { Card as CardType, HandResult } from './utils';
 import { SimpleGameAdapter, type BotDecisionRecord, type BotDecisionSource, type HumanSuggestion, type TalibusStats } from '@/app/adapters/SimpleGameAdapter';
-import { BOT_PROFILE_LABELS, type BotProfileId, normalizeBotProfileId, resizeBotProfiles } from '@/app/ai/config/aiProfiles';
+import { BOT_PROFILE_LABELS, getBotProfileLabel, type BotProfileId, normalizeBotProfileId, resizeBotProfiles } from '@/app/ai/config/aiProfiles';
 import type { TalibusFallbackReason } from '@/app/ai/engine/AIDecisionService';
 import type { PublicHandAction } from '@/app/types/gameTypes';
 import { createTalibusBrowserRuntime } from '@/app/ai/talibus/browserRuntime';
@@ -280,7 +280,7 @@ const DecisionOriginRows: React.FC<{ record: BotDecisionRecord }> = ({ record })
   <>
     <div className="poker-decision-row">
       <span>配置档位</span>
-      <span className="poker-decision-value">{BOT_PROFILE_LABELS[record.botProfile]}</span>
+      <span className="poker-decision-value">{getBotProfileLabel(record.botProfile)}</span>
     </div>
     <div className="poker-decision-row">
       <span>实际来源</span>

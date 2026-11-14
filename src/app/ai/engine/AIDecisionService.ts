@@ -7,6 +7,14 @@ import { estimateJaxEquity, type JaxRangeEquityInsights } from '../evaluation/ja
 import { OpponentModel } from '../learning/opponentModel';
 import { AIStyleProfile } from '../strategy/styleProfile';
 import { encodeTalibusDecision, getTalibusDistribution, type TalibusInference } from '../talibus/policy';
+import {
+  searchTalibusAction,
+  type TalibusSearchConfig,
+  type TalibusSearchReason,
+  type TalibusSearchResult,
+  type TalibusSearchStatus,
+  type TalibusWorldSampler
+} from '../talibus/search';
 import { safeBotAction, tryBotDecision } from './botAction';
 
 export type AIAction = 'fold' | 'check' | 'call' | 'raise';
@@ -60,10 +68,34 @@ export interface TalibusDistributionEntry {
   probability: number;
 }
 
+export interface TalibusSearchCandidate {
+  action: AIAction;
+  amount: number;
+  averageProfit: number;
+  samples: number;
+}
+
+/** Search bookkeeping for #30's decision records. */
+export interface TalibusSearchMetadata {
+  status: TalibusSearchStatus;
+  reason?: TalibusSearchReason;
+  original: { action: AIAction; amount: number };
+  samples: number;
+  changed: boolean;
+  durationMs: number;
+  candidates?: TalibusSearchCandidate[];
+}
+
+export interface TalibusPlusDecisionOptions extends TalibusDecisionOptions {
+  search?: Partial<TalibusSearchConfig>;
+  sampleWorld?: TalibusWorldSampler;
+}
+
 export type TalibusDecision = {
   action: AIAction;
   amount: number;
   durationMs: number;
+  search?: TalibusSearchMetadata;
 } & (
   | { source: 'talibus'; distribution: TalibusDistributionEntry[] }
   | {
@@ -165,6 +197,97 @@ export class AIDecisionService {
     }
     const { action, amount } = distribution[distribution.length - 1];
     return { action, amount, source: 'talibus', distribution, durationMs: elapsed() };
+  }
+
+  /**
+   * Talibus+：先走原模型决策，只有模型可用时才在同一局面上做多街搜索。
+   * 搜索失败、超时、样本不足或无法还原时，原动作与分布保持不变。
+   */
+  public async decideTalibusPlusAction(
+    snapshot: GameStateSnapshot,
+    playerId: number,
+    validActions: string[],
+    options: TalibusPlusDecisionOptions
+  ): Promise<TalibusDecision> {
+    options.signal?.throwIfAborted();
+    const startedAt = performance.now();
+    const original = await this.decideBotAction(snapshot, playerId, validActions, options);
+    if (original.source !== 'talibus' || !options.infer) return original;
+    if (options.signal?.aborted) return original;
+
+    const originalChoice = { action: original.action, amount: original.amount };
+    let result: TalibusSearchResult;
+    try {
+      result = await searchTalibusAction({
+        snapshot,
+        playerId,
+        validActions,
+        original: originalChoice,
+        infer: options.infer,
+        random: options.random ?? Math.random,
+        signal: options.signal,
+        config: options.search,
+        sampleWorld: options.sampleWorld
+      });
+    } catch {
+      result = {
+        status: 'failed',
+        reason: 'decision-error',
+        action: originalChoice,
+        original: originalChoice,
+        changed: false,
+        samples: 0,
+        durationMs: performance.now() - startedAt
+      };
+    }
+
+    const search = this.buildTalibusSearchMetadata(result);
+    const durationMs = performance.now() - startedAt;
+    if (result.changed && !this.isLegalSearchChoice(result.action, snapshot, playerId, validActions)) {
+      return {
+        ...original,
+        durationMs,
+        search: { ...search, status: 'failed', reason: 'engine-rejected', changed: false }
+      };
+    }
+    if (!result.changed) return { ...original, durationMs, search };
+    return {
+      ...original,
+      action: result.action.action,
+      amount: result.action.amount,
+      durationMs,
+      search
+    };
+  }
+
+  private buildTalibusSearchMetadata(result: TalibusSearchResult): TalibusSearchMetadata {
+    return {
+      status: result.status,
+      reason: result.reason,
+      original: result.original,
+      samples: result.samples,
+      changed: result.changed,
+      durationMs: result.durationMs,
+      candidates: result.candidates?.map(candidate => ({
+        action: candidate.action.action,
+        amount: candidate.action.amount,
+        averageProfit: candidate.averageProfit,
+        samples: candidate.samples
+      }))
+    };
+  }
+
+  private isLegalSearchChoice(
+    choice: { action: AIAction; amount: number },
+    snapshot: GameStateSnapshot,
+    playerId: number,
+    validActions: readonly string[]
+  ): boolean {
+    if (!validActions.includes(choice.action)) return false;
+    const player = snapshot.players.find(candidate => candidate.id === playerId);
+    if (!player) return false;
+    if (choice.action !== 'raise') return choice.amount === 0;
+    return choice.amount > 0 && choice.amount <= player.chips;
   }
 
   /** Read-only suggestion: returns the model's most likely legal action without executing it. */
