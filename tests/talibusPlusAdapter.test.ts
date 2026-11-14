@@ -256,6 +256,57 @@ test('存在 Talibus+ 时 AI 建议仍走普通 Talibus，不触发搜索', asyn
   adapter.dispose();
 });
 
+test('混搭同桌：原模型回退只统计 Talibus+ 座位，普通 Talibus 回退留在整桌统计', async () => {
+  let failOnce = true;
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: {
+      infer: async input => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('model unavailable');
+        }
+        return passiveInfer()(input);
+      },
+      random: seededRandom(37)
+    },
+    talibusSearch: fastSearch
+  });
+  adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfiles: ['talibus', 'talibus-plus'] });
+  assert.equal(adapter.startGame(), true);
+  // 不先构建界面状态，避免真人 AI 建议消耗掉首次推理失败。
+  assert.equal(adapter.isHumanTurn(), true);
+  assert.equal(adapter.playerAction('call'), true);
+
+  const deadline = Date.now() + 12_000;
+  let state: AdapterState = adapter.getCurrentState();
+  while (state.stage !== 'showdown' && Date.now() < deadline) {
+    state = adapter.getCurrentState();
+    if (state.canHumanAct) {
+      adapter.playerAction(state.humanValidActions.includes('check') ? 'check' : 'fold');
+    }
+    await sleep(5);
+  }
+
+  assert.equal(state.stage, 'showdown');
+  const stats = state.talibusStats;
+  assert.ok(stats);
+  const plainFallbacks = state.botDecisions.filter(
+    record => record.botProfile === 'talibus' && record.source !== 'talibus'
+  ).length;
+  const plusFallbacks = state.botDecisions.filter(
+    record => record.botProfile === 'talibus-plus' && record.source !== 'talibus'
+  ).length;
+  assert.ok(plainFallbacks >= 1, '普通 Talibus 应发生一次原模型回退');
+  // 整桌 fallback 仍包含普通 Talibus；搜索统计行的原模型回退只算 Talibus+ 座位。
+  assert.equal(stats!.fallback, plainFallbacks + plusFallbacks);
+  assert.equal(stats!.modelFallback, plusFallbacks);
+  assert.ok(stats!.modelFallback < stats!.fallback);
+  assert.ok(state.botDecisions.some(record => record.botProfile === 'talibus-plus' && record.search));
+  assert.ok(state.botDecisions.some(record => record.botProfile === 'talibus' && !record.search));
+  adapter.dispose();
+});
+
 test('自动对局能区分搜索尝试/改选/沿用/回退，动作全部经真实牌桌校验', async () => {
   const adapter = new SimpleGameAdapter({
     stageTransitionDelayMs: 0,

@@ -598,7 +598,7 @@ export class SimpleGameAdapter {
       if (!applied) return;
       this.recordTalibusDecision(context, botProfile, applied, validActions);
       this.talibusStats[applied.source === 'talibus' ? 'model' : 'fallback']++;
-      this.recordTalibusSearchStats(applied);
+      this.recordTalibusSearchStats(applied, botProfile);
       this.talibusStats.last = applied;
       this.notifyUpdate();
       if (this.pendingBotTurn !== turn) return;
@@ -689,8 +689,9 @@ export class SimpleGameAdapter {
     this.botDecisions.push(record);
   }
 
-  private recordTalibusSearchStats(applied: TalibusDecision): void {
-    if (applied.source !== 'talibus') this.talibusStats.modelFallback++;
+  private recordTalibusSearchStats(applied: TalibusDecision, botProfile: BotProfileId): void {
+    // 搜索统计行的“原模型回退”只描述 Talibus+ 座位；普通 Talibus 的回退留在整桌 fallback。
+    if (botProfile === 'talibus-plus' && applied.source !== 'talibus') this.talibusStats.modelFallback++;
     const search = applied.search;
     if (!search) return;
     this.talibusStats.searchAttempts++;

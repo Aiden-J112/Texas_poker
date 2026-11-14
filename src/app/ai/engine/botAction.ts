@@ -22,6 +22,26 @@ export function applyTalibusAction(
 ): TalibusDecision | undefined {
   if (proposed && execute(proposed.action, proposed.amount)) return proposed;
 
+  // 真实牌桌拒绝搜索改选时，先退回同一回合原模型抽出的动作；
+  // 只有原动作也无法提交时，才降级到 Jax／安全动作。
+  if (proposed?.source === 'talibus' && proposed.search?.changed) {
+    const original = proposed.search.original;
+    if ((original.action !== proposed.action || original.amount !== proposed.amount)
+      && execute(original.action, original.amount)) {
+      return {
+        ...proposed,
+        action: original.action,
+        amount: original.amount,
+        search: {
+          ...proposed.search,
+          status: 'failed',
+          reason: 'engine-rejected',
+          changed: false
+        }
+      };
+    }
+  }
+
   if (proposed?.source === 'talibus') {
     const jax = tryBotDecision(decideJax);
     if (jax && execute(jax.action, jax.amount)) {

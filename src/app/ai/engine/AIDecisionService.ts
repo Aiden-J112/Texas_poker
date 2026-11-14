@@ -342,11 +342,16 @@ export class AIDecisionService {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let output: Float32Array;
     try {
-      const deadline = new Promise<never>((_, reject) => {
-        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
-        timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 3000);
-      });
-      output = await Promise.race([options.infer(encoded.input, controller.signal), deadline]);
+      // 非有限超时表示只受外部 signal 约束；固定轮数对打用它消除墙钟抖动。
+      const timeoutMs = options.timeoutMs ?? 3000;
+      const deadline = Number.isFinite(timeoutMs)
+        ? new Promise<never>((_, reject) => {
+            controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+            timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
+          })
+        : undefined;
+      const inference = options.infer(encoded.input, controller.signal);
+      output = await (deadline ? Promise.race([inference, deadline]) : inference);
       options.signal?.throwIfAborted();
     } catch {
       options.signal?.throwIfAborted();

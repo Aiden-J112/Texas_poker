@@ -33,7 +33,9 @@ try {
 
     const strategyOptions = await page.getByLabel('Bot 1 策略').locator('option').allInnerTexts();
     assert.deepEqual(strategyOptions, ['简单', 'Jax', 'Talibus', 'Talibus+']);
-    await page.getByLabel('全部设为', { exact: true }).selectOption('talibus-plus');
+    // 默认档位必须还是普通 Talibus，Talibus+ 只能手动选择。
+    assert.equal(await page.getByLabel('Bot 1 策略').inputValue(), 'talibus');
+    assert.equal(await page.getByLabel('Bot 2 策略').inputValue(), 'talibus');
 
     const showdown = page.getByRole('region', { name: '本手结算', exact: true });
     const humanAction = page.getByRole('button', {
@@ -42,13 +44,92 @@ try {
     });
     const stats = page.getByTestId('talibus-stats');
     const searchStats = page.getByTestId('talibus-search-stats');
-    const run = { hands: 0, attempts: 0, changed: 0, kept: 0, incomplete: 0, modelFallback: 0, badges: {}, searchCards: 0 };
+    const plusSeats = page.getByRole('group', { name: /档位 Talibus\+/ });
+    const plainSeats = page.getByRole('group', { name: /档位 Talibus(，|$)/ });
+    const badge = page.getByTestId('hand-decision-search-badge');
+
+    const startHand = async (firstHand) => {
+      await page.getByRole('button', { name: firstHand ? 'Start Game' : '下一手', exact: true }).click();
+      await showdown.waitFor({ state: 'detached' });
+    };
+
+    const finishHand = async () => {
+      for (let step = 0; step < 24; step++) {
+        await humanAction.or(showdown).first().waitFor({ timeout: 20000 });
+        if (await showdown.isVisible()) break;
+        await humanAction.click();
+      }
+      await showdown.waitFor({ timeout: 30000 });
+    };
+
+    const playToShowdown = async (firstHand) => {
+      await startHand(firstHand);
+      await finishHand();
+    };
+
+    const openDrawer = async () => {
+      await page.getByTestId('god-view-toggle').click();
+      await page.getByTestId('hand-decisions-open').click();
+      const drawer = page.getByTestId('hand-decisions-drawer');
+      await drawer.waitFor();
+      return drawer;
+    };
+
+    const assertNoOverflow = async (drawer) => {
+      const drawerOverflow = await drawer.evaluate(element => element.scrollWidth - element.clientWidth);
+      assert(drawerOverflow <= 1, `drawer overflows by ${drawerOverflow}px at ${width}px`);
+      const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert(pageOverflow <= 1, `page overflows by ${pageOverflow}px at ${width}px`);
+    };
+
+    const closeDrawer = async (drawer) => {
+      await drawer.getByRole('button', { name: '关闭', exact: true }).first().click();
+      await page.getByTestId('god-view-toggle').click();
+    };
+
+    // 第一段：默认两档 Talibus 同桌，不应出现任何 Talibus+ 搜索痕迹。
+    await playToShowdown(true);
+    assert.equal(await plusSeats.count(), 0);
+    assert.equal(await plainSeats.count(), 2);
+    await stats.getByText(/Talibus 模型/).waitFor();
+    assert.equal(await searchStats.count(), 0);
+    {
+      const drawer = await openDrawer();
+      const cards = page.getByTestId('hand-decision-card');
+      assert((await cards.count()) > 0);
+      assert.equal(await badge.count(), 0);
+      await cards.first().locator('summary').click();
+      assert.equal(await page.getByTestId('hand-decision-search-facts').count(), 0);
+      const text = await cards.first().innerText();
+      assert(text.includes('Talibus'));
+      assert(!text.includes('Talibus+'));
+      await assertNoOverflow(drawer);
+      await page.screenshot({ path: `${output}/${screenshot}-default-talibus.png` });
+      await closeDrawer(drawer);
+    }
+
+    // 第二段：重新配置回大厅，把 Bot 1 改为 Talibus+，Bot 2 保持普通 Talibus。
+    await page.getByRole('button', { name: '重新配置', exact: true }).click();
+    await page.getByLabel('Bot 1 策略').waitFor();
+    await page.getByLabel('Bot 1 策略').selectOption('talibus-plus');
+    assert.equal(await page.getByLabel('Bot 2 策略').inputValue(), 'talibus');
+    const run = {
+      hands: 0,
+      attempts: 0,
+      changed: 0,
+      kept: 0,
+      incomplete: 0,
+      modelFallback: 0,
+      badges: {},
+      plusCards: 0,
+      plainCards: 0
+    };
 
     for (let hand = 0; hand < hands; hand++) {
-      await page.getByRole('button', { name: hand === 0 ? 'Start Game' : '下一手', exact: true }).click();
-      await showdown.waitFor({ state: 'detached' });
-
       if (hand === 0) {
+        // 两档同桌但轮到真人时，AI 建议仍必须由普通 Talibus 生成。
+        await startHand(true);
+        await humanAction.first().waitFor({ timeout: 30000 });
         await page.getByText('AI 建议', { exact: true }).click();
         const panel = page.getByTestId('suggestion-panel');
         await panel.waitFor();
@@ -56,7 +137,7 @@ try {
         await page.waitForFunction(
           () => document.querySelector('[data-testid="suggestion-status"]')?.getAttribute('data-status') === 'ready',
           undefined,
-          { timeout: 15000 }
+          { timeout: 30000 }
         );
         assert.equal(await page.getByTestId('suggestion-source').innerText(), '来源：Talibus');
         assert.equal(
@@ -64,17 +145,13 @@ try {
           '建议使用普通 Talibus（不启用 Talibus+ 搜索）'
         );
         await page.getByText('AI 建议', { exact: true }).click();
+        await finishHand();
+      } else {
+        await playToShowdown(false);
       }
 
-      for (let step = 0; step < 24; step++) {
-        await humanAction.or(showdown).first().waitFor({ timeout: 20000 });
-        if (await showdown.isVisible()) break;
-        await humanAction.click();
-      }
-      await showdown.waitFor({ timeout: 30000 });
-
-      const talibusPlusSeats = page.getByRole('group', { name: /档位 Talibus\+/ });
-      assert.equal(await talibusPlusSeats.count(), 2);
+      assert.equal(await plusSeats.count(), 1);
+      assert.equal(await plainSeats.count(), 1);
       await stats.getByText(/Talibus 模型/).waitFor();
       await searchStats.waitFor();
       assert.match(await searchStats.innerText(), /^搜索 \d+ · 改选 \d+ · 沿用 \d+ · 未完成 \d+ · 回退 \d+$/);
@@ -85,27 +162,32 @@ try {
       run.incomplete = Number(await searchStats.getAttribute('data-search-incomplete'));
       run.modelFallback = Number(await searchStats.getAttribute('data-model-fallback'));
 
-      await page.getByTestId('god-view-toggle').click();
-      await page.getByTestId('hand-decisions-open').click();
-      const drawer = page.getByTestId('hand-decisions-drawer');
-      await drawer.waitFor();
-      const cards = page.getByTestId('hand-decision-card');
-      assert((await cards.count()) > 0);
-      const badges = page.getByTestId('hand-decision-search-badge');
-      assert.equal(await badges.count(), await cards.count());
+      const drawer = await openDrawer();
+      const plusCards = page.getByTestId('hand-decision-card').filter({ hasText: 'Bot 1' });
+      const plainCards = page.getByTestId('hand-decision-card').filter({ hasText: 'Bot 2' });
+      run.plusCards += await plusCards.count();
+      run.plainCards += await plainCards.count();
+      assert((await plusCards.count()) > 0);
+      assert((await plainCards.count()) > 0);
+      // Talibus+ 每次决策都带搜索徽标；普通 Talibus 一次都不带。
+      assert.equal(await plusCards.getByTestId('hand-decision-search-badge').count(), await plusCards.count());
+      assert.equal(await plainCards.getByTestId('hand-decision-search-badge').count(), 0);
       for (const tone of ['changed', 'kept', 'incomplete', 'model-fallback']) {
         run.badges[tone] = (run.badges[tone] ?? 0) + await page.locator(`[data-search-tone="${tone}"]`).count();
       }
-      await cards.first().locator('summary').click();
-      run.searchCards += await page.getByTestId('hand-decision-search-facts').count();
-      assert((await page.getByTestId('hand-decision-search-facts').first().innerText()).includes('原动作'));
-      const drawerOverflow = await drawer.evaluate(element => element.scrollWidth - element.clientWidth);
-      assert(drawerOverflow <= 1, `drawer overflows by ${drawerOverflow}px at ${width}px`);
-      const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      assert(pageOverflow <= 1, `page overflows by ${pageOverflow}px at ${width}px`);
-      await page.screenshot({ path: `${output}/${screenshot}-hand-${hand + 1}.png` });
-      await drawer.getByRole('button', { name: '关闭', exact: true }).first().click();
-      await page.getByTestId('god-view-toggle').click();
+      await plusCards.first().locator('summary').click();
+      const plusFacts = plusCards.first().getByTestId('hand-decision-search-facts');
+      await plusFacts.waitFor();
+      assert((await plusFacts.innerText()).includes('原动作'));
+      assert((await plusCards.first().innerText()).includes('Talibus+'));
+      await plainCards.first().locator('summary').click();
+      assert.equal(await plainCards.first().getByTestId('hand-decision-search-facts').count(), 0);
+      const plainText = await plainCards.first().innerText();
+      assert(plainText.includes('Talibus'));
+      assert(!plainText.includes('Talibus+'));
+      await assertNoOverflow(drawer);
+      await page.screenshot({ path: `${output}/${screenshot}-mixed-hand-${hand + 1}.png` });
+      await closeDrawer(drawer);
     }
 
     assert.deepEqual(external, []);
@@ -117,7 +199,7 @@ try {
     }
     assert(run.badges.changed + run.badges.kept > 0);
     await page.close();
-    return { width, ...run, screenshot: `${output}/${screenshot}-hand-${hands}.png` };
+    return { width, ...run, screenshot: `${output}/${screenshot}-mixed-hand-${hands}.png` };
   };
 
   const mobile = await playSoloTable({ width: 375, height: 667, hands: 3, screenshot: 'talibus-plus-solo-375' });

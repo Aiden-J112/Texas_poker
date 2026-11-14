@@ -9,6 +9,8 @@ const soloUrl = process.env.SOLO_URL || 'http://127.0.0.1:5175';
 const onlineUrl = process.env.ONLINE_URL || 'http://127.0.0.1:5176';
 const wsUrl = process.env.WS_URL || 'ws://127.0.0.1:3005/ws';
 const output = process.env.RESPONSIVE_OUTPUT || 'output/playwright/responsive';
+// Vite 开发服务器首次加载要现场转换整条模块链，重载机器上可能超过默认 30 秒。
+const navigationTimeout = Number(process.env.RESPONSIVE_NAV_TIMEOUT_MS) || 60_000;
 await fs.mkdir(output, { recursive: true });
 const browser = await chromium.launch({ headless: true, channel: process.env.BROWSER_CHANNEL || 'chrome' });
 const results = [], errors = [];
@@ -28,6 +30,7 @@ async function reachable(locator, touch = false) {
 }
 async function newPage(viewport) {
   const page = await browser.newPage({ viewport });
+  page.setDefaultNavigationTimeout(navigationTimeout);
   page.on('pageerror', error => errors.push(String(error)));
   page.on('console', message => {
     if (message.type() !== 'error') return;

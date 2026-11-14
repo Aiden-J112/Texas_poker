@@ -3106,6 +3106,8 @@ var DEFAULT_TALIBUS_PLUS_CONFIG = {
   rounds: 32,
   /** 仅约束搜索段；整次决策另含原模型调用（默认 3 秒超时）。 */
   timeLimitMs: 6e3,
+  /** 单次模拟推理上限，避免某一轮卡死拖住整段搜索。 */
+  inferenceTimeoutMs: 3e3,
   maxSimulationActions: 80,
   minSamples: 16,
   batchSize: 8,
@@ -3114,7 +3116,6 @@ var DEFAULT_TALIBUS_PLUS_CONFIG = {
   rangeMode: "jax"
 };
 var COLLISION_RETRIES2 = 12;
-var INFERENCE_TIMEOUT_MS = 3e3;
 var ALL_COMBINATIONS = deck.flatMap((_, first) => deck.slice(first + 1).map((__, offset) => combination2(first, first + offset + 1)));
 var cardIdByKey = new Map(deck.map((card, id) => [`${card.rank}:${card.suit}`, id]));
 function cardId(card) {
@@ -3312,7 +3313,7 @@ function advanceAfterAction(game) {
   if (game.isBettingRoundComplete()) game.nextState();
   else game.nextPlayer();
 }
-function inferDistribution(encoded, infer, signal, deadline) {
+function inferDistribution(encoded, infer, signal, deadline, inferenceTimeoutMs) {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   signal?.addEventListener("abort", cancel, { once: true });
@@ -3322,18 +3323,15 @@ function inferDistribution(encoded, infer, signal, deadline) {
     signal?.removeEventListener("abort", cancel);
     return Promise.resolve({ reason: "timeout" });
   }
-  const timeout = Math.min(
-    Number.isFinite(remaining) ? Math.max(1, remaining) : INFERENCE_TIMEOUT_MS,
-    INFERENCE_TIMEOUT_MS
-  );
-  const deadlinePromise = new Promise((_, reject) => {
+  const remainingTimeout = Number.isFinite(remaining) ? Math.max(1, remaining) : Number.POSITIVE_INFINITY;
+  const inferenceTimeout = typeof inferenceTimeoutMs === "number" && Number.isFinite(inferenceTimeoutMs) ? Math.max(1, inferenceTimeoutMs) : Number.POSITIVE_INFINITY;
+  const timeout = Math.min(remainingTimeout, inferenceTimeout);
+  const deadlinePromise = Number.isFinite(timeout) ? new Promise((_, reject) => {
     controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
     timer = setTimeout(() => controller.abort(), timeout);
-  });
-  return Promise.race([
-    infer(encoded.input, controller.signal),
-    deadlinePromise
-  ]).then((output) => getTalibusDistribution(output, encoded.actions), () => null).then((distribution) => {
+  }) : void 0;
+  const inference = infer(encoded.input, controller.signal);
+  return (deadlinePromise ? Promise.race([inference, deadlinePromise]) : inference).then((output) => getTalibusDistribution(output, encoded.actions), () => null).then((distribution) => {
     if (!distribution) {
       return controller.signal.aborted ? { reason: "timeout" } : { reason: "decision-error" };
     }
@@ -3372,7 +3370,7 @@ async function playToSettlement(game, infer, random, signal, config, deadline) {
       validActions
     );
     if (!encoded || encoded.actions.size === 0) return { ok: false, reason: "decision-error" };
-    const distribution = await inferDistribution(encoded, infer, signal, deadline);
+    const distribution = await inferDistribution(encoded, infer, signal, deadline, config.inferenceTimeoutMs);
     if ("reason" in distribution) return { ok: false, reason: distribution.reason };
     const choice = pickDistributionAction(distribution, random);
     if (!applyAction(game, current.id, choice)) return { ok: false, reason: "engine-rejected" };
@@ -3529,13 +3527,13 @@ async function searchTalibusAction(args) {
     samples: profits[index].length
   }));
   const summariesOrUndefined = samples > 0 ? summaries : void 0;
+  if (timedOut || args.signal?.aborted) {
+    return finish("skipped", "timeout", original, samples, summariesOrUndefined);
+  }
   if (failure === "unsupported-state") return finish("skipped", "unsupported-state", original, samples);
   if (failure) return finish("failed", failure, original, samples, summariesOrUndefined);
   if (samples < config.minSamples) {
-    return finish("skipped", timedOut ? "timeout" : "insufficient-samples", original, samples, summariesOrUndefined);
-  }
-  if (args.signal?.aborted) {
-    return finish("skipped", "timeout", original, samples, summariesOrUndefined);
+    return finish("skipped", "insufficient-samples", original, samples, summariesOrUndefined);
   }
   const averages = summaries.map((summary) => summary.averageProfit);
   let bestIndex = 0;
@@ -3584,6 +3582,22 @@ function tryBotDecision(decide) {
 }
 function applyTalibusAction(proposed, validActions, execute, decideJax, startedAt) {
   if (proposed && execute(proposed.action, proposed.amount)) return proposed;
+  if (proposed?.source === "talibus" && proposed.search?.changed) {
+    const original = proposed.search.original;
+    if ((original.action !== proposed.action || original.amount !== proposed.amount) && execute(original.action, original.amount)) {
+      return {
+        ...proposed,
+        action: original.action,
+        amount: original.amount,
+        search: {
+          ...proposed.search,
+          status: "failed",
+          reason: "engine-rejected",
+          changed: false
+        }
+      };
+    }
+  }
   if (proposed?.source === "talibus") {
     const jax = tryBotDecision(decideJax);
     if (jax && execute(jax.action, jax.amount)) {
@@ -3774,11 +3788,13 @@ var AIDecisionService = class _AIDecisionService {
     let timer;
     let output;
     try {
-      const deadline = new Promise((_, reject) => {
+      const timeoutMs = options.timeoutMs ?? 3e3;
+      const deadline = Number.isFinite(timeoutMs) ? new Promise((_, reject) => {
         controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
-        timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 3e3);
-      });
-      output = await Promise.race([options.infer(encoded.input, controller.signal), deadline]);
+        timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
+      }) : void 0;
+      const inference = options.infer(encoded.input, controller.signal);
+      output = await (deadline ? Promise.race([inference, deadline]) : inference);
       options.signal?.throwIfAborted();
     } catch {
       options.signal?.throwIfAborted();

@@ -11,6 +11,13 @@ import {
   type TalibusWorldSampler
 } from '../src/app/ai/talibus/search';
 import { AIDecisionService } from '../src/app/ai/engine/AIDecisionService';
+import {
+  BOARD,
+  HERO,
+  VILLAIN,
+  WORLD_VILLAIN,
+  buildHeadsUpTable
+} from './helpers/talibusPlusFixtures';
 import type { Card, GameStateSnapshot } from '../src/app/types/gameTypes';
 
 type FixtureOptions = {
@@ -521,6 +528,98 @@ test('收益领先时改选，接近门槛或样本不足时保留原动作', as
     assert.equal(result.status, 'skipped');
     assert.equal(result.reason, 'unsupported-state');
     assert.equal(result.action.action, 'fold');
+  });
+});
+
+test('已完成足够轮次后超时：仍回退原模型动作并记为搜索未完成', async t => {
+  const deck = [card('2', 'diamonds'), card('2', 'hearts')];
+  const world = () => ({ holeCards: new Map([[1, WORLD_VILLAIN]]), deck });
+  const config: Partial<TalibusSearchConfig> = {
+    rounds: 32,
+    minSamples: 16,
+    batchSize: 8,
+    advantageThreshold: 1,
+    batchWinRatio: 0.5,
+    maxSimulationActions: 80
+  };
+  const prepare = () => {
+    const table = buildHeadsUpTable({ street: 'turn', hero: HERO, villain: VILLAIN, board: BOARD });
+    const validActions = table.getValidActions(0);
+    assert.ok(validActions.includes('check'));
+    return {
+      snapshot: table.getSnapshot(),
+      validActions,
+      original: { action: 'check' as const, amount: 0 }
+    };
+  };
+  const assertFallback = (result: Awaited<ReturnType<typeof searchTalibusAction>>) => {
+    assert.equal(result.status, 'skipped');
+    assert.equal(result.reason, 'timeout');
+    assert.equal(result.changed, false);
+    assert.equal(result.samples, 16);
+    assert.deepEqual(result.action, { action: 'check', amount: 0 });
+    const check = result.candidates?.find(candidate => candidate.action === 'check');
+    assert.ok(check);
+    assert.ok(
+      (result.candidates ?? []).some(candidate =>
+        candidate.action === 'raise' && candidate.averageProfit > check.averageProfit + 1
+      ),
+      '完整跑完时该局面会改选，超时回退不是因为收益不足'
+    );
+  };
+
+  await t.test('下一轮模拟推理超时', async () => {
+    const { snapshot, validActions, original } = prepare();
+    let hang = false;
+    const infer: TalibusInference = async input => {
+      if (hang) return new Promise<Float32Array>(() => {});
+      const values = new Float32Array(13);
+      values[input.actionMask[1] ? 1 : input.actionMask[2] ? 2 : 0] = 1;
+      return values;
+    };
+    const result = await searchTalibusAction({
+      snapshot,
+      playerId: 0,
+      validActions,
+      original,
+      infer,
+      random: seededRandom(41),
+      config: { ...config, timeLimitMs: 60_000, inferenceTimeoutMs: 20 },
+      sampleWorld: context => {
+        hang = context.round >= 16;
+        return world();
+      }
+    });
+    assertFallback(result);
+  });
+
+  await t.test('整段搜索时间上限到达', async () => {
+    const { snapshot, validActions, original } = prepare();
+    const realNow = performance.now;
+    let now = 0;
+    performance.now = () => now;
+    try {
+      const result = await searchTalibusAction({
+        snapshot,
+        playerId: 0,
+        validActions,
+        original,
+        infer: async input => {
+          const values = new Float32Array(13);
+          values[input.actionMask[1] ? 1 : input.actionMask[2] ? 2 : 0] = 1;
+          return values;
+        },
+        random: seededRandom(43),
+        config: { ...config, timeLimitMs: 1_650, inferenceTimeoutMs: 3_000 },
+        sampleWorld: () => {
+          now += 100;
+          return world();
+        }
+      });
+      assertFallback(result);
+    } finally {
+      performance.now = realNow;
+    }
   });
 });
 

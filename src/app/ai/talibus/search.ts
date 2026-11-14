@@ -23,6 +23,8 @@ export interface TalibusActionChoice {
 export interface TalibusSearchConfig {
   rounds: number;
   timeLimitMs?: number;
+  /** 单次模拟推理上限；与 timeLimitMs 同时为无限值时不做时间截断（固定轮数对打）。 */
+  inferenceTimeoutMs?: number;
   maxSimulationActions: number;
   minSamples: number;
   batchSize: number;
@@ -46,6 +48,8 @@ export const DEFAULT_TALIBUS_PLUS_CONFIG: TalibusSearchConfig = {
   rounds: 32,
   /** 仅约束搜索段；整次决策另含原模型调用（默认 3 秒超时）。 */
   timeLimitMs: 6000,
+  /** 单次模拟推理上限，避免某一轮卡死拖住整段搜索。 */
+  inferenceTimeoutMs: 3000,
   maxSimulationActions: 80,
   minSamples: 16,
   batchSize: 8,
@@ -109,7 +113,6 @@ export interface TalibusSearchArgs {
 }
 
 const COLLISION_RETRIES = 12;
-const INFERENCE_TIMEOUT_MS = 3000;
 const ALL_COMBINATIONS: readonly HoleCombination[] = cardDeck.flatMap((_, first) =>
   cardDeck.slice(first + 1).map((__, offset) => combination(first, first + offset + 1)));
 
@@ -364,7 +367,8 @@ function inferDistribution(
   encoded: NonNullable<ReturnType<typeof encodeTalibusDecision>>,
   infer: TalibusInference,
   signal: AbortSignal | undefined,
-  deadline: number
+  deadline: number,
+  inferenceTimeoutMs: number | undefined
 ): Promise<NonNullable<ReturnType<typeof getTalibusDistribution>> | { reason: 'timeout' | 'decision-error' }> {
   const controller = new AbortController();
   const cancel = () => controller.abort();
@@ -375,16 +379,20 @@ function inferDistribution(
     signal?.removeEventListener('abort', cancel);
     return Promise.resolve({ reason: 'timeout' });
   }
-  const timeout = Math.min(Number.isFinite(remaining) ? Math.max(1, remaining) : INFERENCE_TIMEOUT_MS,
-    INFERENCE_TIMEOUT_MS);
-  const deadlinePromise = new Promise<never>((_, reject) => {
-    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
-    timer = setTimeout(() => controller.abort(), timeout);
-  });
-  return Promise.race([
-    infer(encoded.input, controller.signal),
-    deadlinePromise
-  ]).then(output => getTalibusDistribution(output, encoded.actions), () => null)
+  const remainingTimeout = Number.isFinite(remaining) ? Math.max(1, remaining) : Number.POSITIVE_INFINITY;
+  const inferenceTimeout = typeof inferenceTimeoutMs === 'number' && Number.isFinite(inferenceTimeoutMs)
+    ? Math.max(1, inferenceTimeoutMs)
+    : Number.POSITIVE_INFINITY;
+  const timeout = Math.min(remainingTimeout, inferenceTimeout);
+  const deadlinePromise = Number.isFinite(timeout)
+    ? new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+        timer = setTimeout(() => controller.abort(), timeout);
+      })
+    : undefined;
+  const inference = infer(encoded.input, controller.signal);
+  return (deadlinePromise ? Promise.race([inference, deadlinePromise]) : inference)
+    .then(output => getTalibusDistribution(output, encoded.actions), () => null)
     .then(distribution => {
       if (!distribution) {
         return controller.signal.aborted ? { reason: 'timeout' as const } : { reason: 'decision-error' as const };
@@ -438,7 +446,7 @@ async function playToSettlement(
       validActions
     );
     if (!encoded || encoded.actions.size === 0) return { ok: false, reason: 'decision-error' };
-    const distribution = await inferDistribution(encoded, infer, signal, deadline);
+    const distribution = await inferDistribution(encoded, infer, signal, deadline, config.inferenceTimeoutMs);
     if ('reason' in distribution) return { ok: false, reason: distribution.reason };
     const choice = pickDistributionAction(distribution, random);
     if (!applyAction(game, current.id, choice)) return { ok: false, reason: 'engine-rejected' };
@@ -620,13 +628,14 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
   }));
   const summariesOrUndefined = samples > 0 ? summaries : undefined;
 
+  // 超时是整段搜索未完成的信号：即使已经攒够完整轮次，也不能拿被截断的样本来改选。
+  if (timedOut || args.signal?.aborted) {
+    return finish('skipped', 'timeout', original, samples, summariesOrUndefined);
+  }
   if (failure === 'unsupported-state') return finish('skipped', 'unsupported-state', original, samples);
   if (failure) return finish('failed', failure, original, samples, summariesOrUndefined);
   if (samples < config.minSamples) {
-    return finish('skipped', timedOut ? 'timeout' : 'insufficient-samples', original, samples, summariesOrUndefined);
-  }
-  if (args.signal?.aborted) {
-    return finish('skipped', 'timeout', original, samples, summariesOrUndefined);
+    return finish('skipped', 'insufficient-samples', original, samples, summariesOrUndefined);
   }
 
   const averages = summaries.map(summary => summary.averageProfit);
