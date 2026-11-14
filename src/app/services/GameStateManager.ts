@@ -7,7 +7,8 @@ import {
   BettingActionResult,
   PlayerAction,
   GameConfig,
-  PublicHandAction
+  PublicHandAction,
+  Card
 } from '../types/gameTypes';
 
 /**
@@ -65,6 +66,111 @@ export class GameStateManager {
     this.handSeatIds = [];
     this.publicActions = [];
     this.actionBaselines.clear();
+  }
+
+  /**
+   * 从公开快照重建一张独立牌桌，供搜索等只读场景使用。
+   * 快照不含真实牌堆与其他座位底牌，重建后的牌桌必须先调用
+   * createSimulationCopy 注入假想世界，才能继续发牌或模拟动作。
+   */
+  public static fromSnapshot(snapshot: GameStateSnapshot): GameStateManager {
+    const manager = new GameStateManager({
+      minBet: Math.max(1, snapshot.blinds.big),
+      blinds: { ...snapshot.blinds },
+      maxPlayers: Math.max(2, snapshot.players.length),
+      startingChips: snapshot.publicHand?.startingStack
+        ?? Math.max(1, ...snapshot.players.map(player => player.chips))
+    });
+    manager.state = snapshot.state;
+    manager.players = snapshot.players.map(player => ({
+      ...player,
+      cards: player.cards.map(card => ({ ...card }))
+    }));
+    manager.communityCards = snapshot.communityCards.map(card => ({ ...card }));
+    manager.deck = [];
+    manager.currentPlayerIndex = snapshot.currentPlayerIndex;
+    manager.pot = snapshot.pot;
+    manager.currentBet = snapshot.currentBet;
+    manager.lastRaiseSize = snapshot.lastRaiseSize;
+    manager.minBet = Math.max(1, snapshot.blinds.big);
+    manager.blinds = { ...snapshot.blinds };
+    manager.round = snapshot.round;
+    manager.handSeatIds = snapshot.publicHand?.seats.map(seat => seat.playerId) ?? [];
+    manager.handContributions = new Map(
+      snapshot.publicHand?.seats.map(seat => [seat.playerId, seat.totalContribution]) ?? []
+    );
+    manager.publicActions = snapshot.publicHand?.actions.map(action => ({ ...action })) ?? [];
+    manager.actionBaselines = new Map();
+    if (snapshot.publicHand) {
+      manager.actionBaselines = GameStateManager.baselinesForStreet(
+        manager.publicActions,
+        snapshot.state
+      );
+    }
+    return manager;
+  }
+
+  private static baselinesForStreet(
+    actions: readonly PublicHandAction[],
+    stage: GameStage
+  ): Map<number, { bet: number; minRaiseSize: number }> {
+    const baselines = new Map<number, { bet: number; minRaiseSize: number }>();
+    for (const action of actions) {
+      if (action.stage !== stage) continue;
+      if (action.action === 'raise') {
+        baselines.set(action.playerId, {
+          bet: action.totalTo,
+          minRaiseSize: action.totalTo - action.previousBet
+        });
+      } else {
+        baselines.set(action.playerId, {
+          bet: Math.max(action.previousBet, action.totalTo),
+          minRaiseSize: action.minRaiseSize
+        });
+      }
+    }
+    return baselines;
+  }
+
+  /**
+   * 创建独立模拟牌桌：深拷贝全部私有状态，用 seed 覆盖在局玩家底牌，
+   * 并把 deck 换成“下一次 pop 的顺序”。不会修改当前牌桌。
+   */
+  public createSimulationCopy(seed: {
+    holeCards: ReadonlyMap<number, readonly Card[]>;
+    deck: readonly Card[];
+  }): GameStateManager {
+    const copy = new GameStateManager({ ...this.config, blinds: { ...this.config.blinds } });
+    copy.state = this.state;
+    copy.players = this.players.map(player => ({
+      ...player,
+      cards: (seed.holeCards.get(player.id) ?? []).map((card, index) => ({
+        suit: card.suit,
+        rank: card.rank,
+        id: `sim-hole-${player.id}-${index}-${card.rank}-${card.suit}`
+      }))
+    }));
+    copy.communityCards = this.communityCards.map(card => ({ ...card }));
+    copy.deck = [...seed.deck].reverse().map((card, index) => ({
+      suit: card.suit,
+      rank: card.rank,
+      id: `sim-${index}-${card.rank}-${card.suit}`
+    }));
+    copy.currentPlayerIndex = this.currentPlayerIndex;
+    copy.pot = this.pot;
+    copy.currentBet = this.currentBet;
+    copy.lastRaiseSize = this.lastRaiseSize;
+    copy.minBet = this.minBet;
+    copy.blinds = { ...this.blinds };
+    copy.round = this.round;
+    copy.config = { ...this.config, blinds: { ...this.config.blinds } };
+    copy.handContributions = new Map(this.handContributions);
+    copy.handSeatIds = [...this.handSeatIds];
+    copy.publicActions = this.publicActions.map(action => ({ ...action }));
+    copy.actionBaselines = new Map(
+      [...this.actionBaselines].map(([playerId, baseline]) => [playerId, { ...baseline }])
+    );
+    return copy;
   }
 
   /**
