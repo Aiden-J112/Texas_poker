@@ -4,7 +4,8 @@ import {
   type AIActionInsights,
   type TalibusDecision,
   type TalibusDistributionEntry,
-  type TalibusFallbackReason
+  type TalibusFallbackReason,
+  type TalibusSearchMetadata
 } from '../ai/engine/AIDecisionService';
 import { applyTalibusAction, safeBotAction, tryBotDecision } from '../ai/engine/botAction';
 import { AIConfig } from '../ai/config/aiConfig';
@@ -40,6 +41,10 @@ interface ShowdownSummary {
 export interface TalibusStats {
   model: number;
   fallback: number;
+  searchAttempts: number;
+  searchChanged: number;
+  searchKept: number;
+  searchFallback: number;
   last: TalibusDecision | null;
 }
 
@@ -80,6 +85,7 @@ export interface BotDecisionRecord {
   confidence?: number;
   fallbackReason?: TalibusFallbackReason;
   durationMs?: number;
+  search?: TalibusSearchMetadata;
 }
 
 type BotDecisionContext = Pick<BotDecisionRecord, 'playerId' | 'playerName' | 'stage' | 'actionIndex'>;
@@ -144,7 +150,15 @@ export class SimpleGameAdapter {
   private readonly maxAutoActionsPerTurn = 24;
   private pendingStageTransition: ReturnType<typeof setTimeout> | null = null;
   private pendingBotTurn: AbortController | null = null;
-  private talibusStats: TalibusStats = { model: 0, fallback: 0, last: null };
+  private talibusStats: TalibusStats = {
+    model: 0,
+    fallback: 0,
+    searchAttempts: 0,
+    searchChanged: 0,
+    searchKept: 0,
+    searchFallback: 0,
+    last: null
+  };
   private suggestion: HumanSuggestion | null = null;
   private suggestionSignature: string | null = null;
   private pendingSuggestion: { signature: string; controller: AbortController } | null = null;
@@ -202,6 +216,7 @@ export class SimpleGameAdapter {
       const result = this.gameStateManager.startGame();
       if (result) {
         this.clearPendingStageTransition();
+        this.cancelBotTurn();
         this.invalidateSuggestion();
         this.godViewEnabled = false;
         this.botDecisions = [];
@@ -343,7 +358,9 @@ export class SimpleGameAdapter {
       humanValidActions,
       humanSuggestion,
       botProfiles: [...(this.currentSetup.botProfiles ?? [])],
-      talibusStats: this.currentSetup.botProfiles?.includes('talibus') ? { ...this.talibusStats } : null,
+      talibusStats: this.currentSetup.botProfiles?.some(
+        profile => profile === 'talibus' || profile === 'talibus-plus'
+      ) ? { ...this.talibusStats } : null,
       showdownWinnerId,
       showdownReason,
       publicHandPlayerIds,
@@ -403,7 +420,7 @@ export class SimpleGameAdapter {
       }
 
       const botProfile = this.getBotProfileForPlayer(currentPlayer.id);
-      if (botProfile === 'talibus' && !this.options.decideBotAction) {
+      if ((botProfile === 'talibus' || botProfile === 'talibus-plus') && !this.options.decideBotAction) {
         void this.runTalibusAction(currentPlayer.id);
         return;
       }
@@ -491,7 +508,7 @@ export class SimpleGameAdapter {
       this.botDecisions.push({
         ...context,
         botProfile: profileId,
-        source: profileId,
+        source: profileId === 'talibus-plus' ? 'talibus' : profileId,
         action: stubDecision.action,
         amount
       });
@@ -563,6 +580,7 @@ export class SimpleGameAdapter {
     const context = this.buildDecisionContext(playerId, snapshot);
     const botProfile = this.getBotProfileForPlayer(playerId);
 
+    const isTalibusPlus = botProfile === 'talibus-plus';
     const turn = new AbortController();
     this.pendingBotTurn = turn;
     try {
@@ -570,11 +588,24 @@ export class SimpleGameAdapter {
         this.botDecisionService.setProfile('jax');
       }
       const startedAt = performance.now();
-      const proposed = await this.botDecisionService.decideBotAction(snapshot, playerId, validActions, {
-        ...this.options.talibus,
-        signal: turn.signal
-      }).catch(() => null);
-      if (this.pendingBotTurn !== turn || this.gameStateManager.getCurrentPlayer()?.id !== playerId) return;
+      const proposed = await (isTalibusPlus
+        ? this.botDecisionService.decideTalibusPlusAction(snapshot, playerId, validActions, {
+            ...this.options.talibus,
+            search: this.options.talibusSearch,
+            signal: turn.signal
+          })
+        : this.botDecisionService.decideBotAction(snapshot, playerId, validActions, {
+            ...this.options.talibus,
+            signal: turn.signal
+          })
+      ).catch(() => null);
+
+      // 搜索开始后换手/重置/退出都可能发生：过期结果绝不能再落到牌桌上。
+      if (this.pendingBotTurn !== turn || turn.signal.aborted) return;
+      if (this.handCounter !== handAtStart) return;
+      if (this.gameStateManager.getCurrentPlayer()?.id !== playerId) return;
+      const state = this.gameStateManager.getState();
+      if (state === 'waiting' || state === 'showdown' || this.gameStateManager.isBettingRoundComplete()) return;
 
       const applied = applyTalibusAction(
         proposed, validActions,
@@ -583,10 +614,9 @@ export class SimpleGameAdapter {
         startedAt
       );
       if (!applied) return;
-      if (this.handCounter === handAtStart) {
-        this.recordTalibusDecision(context, botProfile, applied, validActions);
-      }
+      this.recordTalibusDecision(context, botProfile, applied, validActions);
       this.talibusStats[applied.source === 'talibus' ? 'model' : 'fallback']++;
+      this.recordTalibusSearchStats(applied);
       this.talibusStats.last = applied;
       this.notifyUpdate();
       if (this.pendingBotTurn !== turn) return;
@@ -661,6 +691,7 @@ export class SimpleGameAdapter {
         amount: entry.amount,
         probability: entry.probability
       }));
+      if (applied.search) record.search = applied.search;
     } else {
       record.fallbackReason = applied.reason;
       if (applied.source === 'jax-fallback') {
@@ -674,6 +705,19 @@ export class SimpleGameAdapter {
     }
 
     this.botDecisions.push(record);
+  }
+
+  private recordTalibusSearchStats(applied: TalibusDecision): void {
+    const search = applied.search;
+    if (!search) return;
+    this.talibusStats.searchAttempts++;
+    if (search.status === 'changed') {
+      this.talibusStats.searchChanged++;
+    } else if (search.status === 'kept') {
+      this.talibusStats.searchKept++;
+    } else {
+      this.talibusStats.searchFallback++;
+    }
   }
 
   private cancelBotTurn(): void {
@@ -936,7 +980,15 @@ export class SimpleGameAdapter {
     this.invalidateSuggestion();
     this.godViewEnabled = false;
     this.botDecisions = [];
-    this.talibusStats = { model: 0, fallback: 0, last: null };
+    this.talibusStats = {
+      model: 0,
+      fallback: 0,
+      searchAttempts: 0,
+      searchChanged: 0,
+      searchKept: 0,
+      searchFallback: 0,
+      last: null
+    };
     this.gameStateManager.reset();
     this.showdownSummary = null;
     this.resolvedShowdownHandCounter = -1;
