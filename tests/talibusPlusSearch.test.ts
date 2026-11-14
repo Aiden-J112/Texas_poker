@@ -1,0 +1,444 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { GameStateManager } from '../src/app/services/GameStateManager';
+import { settleShowdownHand } from '../src/app/services/showdownSettlement';
+import { deck as fullDeck } from '../src/app/ai/evaluation/opponentRange';
+import {
+  sampleTalibusWorld,
+  searchTalibusAction,
+  type TalibusInference,
+  type TalibusSearchConfig,
+  type TalibusWorldSampler
+} from '../src/app/ai/talibus/search';
+import { AIDecisionService } from '../src/app/ai/engine/AIDecisionService';
+import type { Card, GameStateSnapshot } from '../src/app/types/gameTypes';
+
+type FixtureOptions = {
+  hero: [Card, Card];
+  villain: [Card, Card];
+  board: [Card, Card, Card, Card, Card];
+  riverBet?: number;
+  stacks?: [number, number];
+  burns?: [Card, Card, Card];
+};
+
+const card = (rank: Card['rank'], suit: Card['suit']): Card => ({ rank, suit });
+const cardKey = (value: Card) => `${value.rank}:${value.suit}`;
+
+function fixedMathRandom<T>(fn: () => T): T {
+  const original = Math.random;
+  Math.random = () => 0.999999;
+  try {
+    return fn();
+  } finally {
+    Math.random = original;
+  }
+}
+
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+}
+
+function defaultBurns(cards: readonly Card[]): [Card, Card, Card] {
+  const used = new Set(cards.map(cardKey));
+  const free = fullDeck.filter(value => !used.has(cardKey(value)));
+  return [free[0], free[1], free[2]];
+}
+
+/** 用注入的底牌与牌堆搭出固定河牌局面：hero 在河牌面对 villain 的下注。 */
+function buildRiverTable(options: FixtureOptions): GameStateManager {
+  const stacks = options.stacks ?? [1000, 1000];
+  const riverBet = options.riverBet ?? 60;
+  const burns = options.burns ?? defaultBurns([...options.hero, ...options.villain, ...options.board]);
+  const game = new GameStateManager();
+  assert.equal(game.addPlayer({ id: 0, name: 'hero', chips: stacks[0] }), true);
+  assert.equal(game.addPlayer({ id: 1, name: 'villain', chips: stacks[1] }), true);
+  assert.equal(fixedMathRandom(() => game.startGame()), true);
+
+  const deck = [
+    burns[0], options.board[0], options.board[1], options.board[2],
+    burns[1], options.board[3],
+    burns[2], options.board[4]
+  ];
+  const table = game.createSimulationCopy({
+    holeCards: new Map([[0, options.hero], [1, options.villain]]),
+    deck
+  });
+
+  assert.equal(table.call(0).success, true);
+  table.nextPlayer();
+  assert.equal(table.check(1).success, true);
+  table.nextState();
+
+  assert.equal(table.check(1).success, true);
+  table.nextPlayer();
+  assert.equal(table.check(0).success, true);
+  table.nextState();
+
+  assert.equal(table.check(1).success, true);
+  table.nextPlayer();
+  assert.equal(table.check(0).success, true);
+  table.nextState();
+
+  assert.equal(table.raise(1, riverBet).success, true);
+  table.nextPlayer();
+  assert.equal(table.getCurrentPlayer()?.id, 0);
+  return table;
+}
+
+function finishRiverHand(table: GameStateManager, action: 'call' | 'fold'): void {
+  assert.equal(action === 'call' ? table.call(0).success : table.fold(0).success, true);
+  if (table.getState() === 'river') table.nextState();
+  assert.equal(table.getState(), 'showdown');
+}
+
+function heroChips(table: GameStateManager): number {
+  return table.getPlayers().find(player => player.id === 0)?.chips ?? Number.NaN;
+}
+
+function villainChips(table: GameStateManager): number {
+  return table.getPlayers().find(player => player.id === 1)?.chips ?? Number.NaN;
+}
+
+function fixedInfer(slots: Record<number, number> = { 0: 1 }): TalibusInference {
+  return async () => {
+    const values = new Float32Array(13);
+    for (const [slot, probability] of Object.entries(slots)) values[Number(slot)] = probability;
+    return values;
+  };
+}
+
+function fixedWorld(villainCards: [Card, Card], rounds?: number[]): TalibusWorldSampler {
+  return context => {
+    rounds?.push(context.round);
+    return { holeCards: new Map([[1, villainCards]]), deck: [] };
+  };
+}
+
+const fastConfig: Partial<TalibusSearchConfig> = {
+  rounds: 8,
+  minSamples: 4,
+  batchSize: 2,
+  advantageThreshold: 1,
+  batchWinRatio: 0.6,
+  timeLimitMs: 10_000
+};
+
+const heroFlush: [Card, Card] = [card('A', 'spades'), card('K', 'spades')];
+const boardFlush: [Card, Card, Card, Card, Card] = [
+  card('9', 'spades'), card('8', 'spades'), card('7', 'spades'),
+  card('5', 'spades'), card('3', 'spades')
+];
+
+test('河牌跟注获胜、弃牌、平分与未跟注返还都按真实牌桌结算', async t => {
+  await t.test('跟注获胜', () => {
+    const table = buildRiverTable({ hero: heroFlush, villain: [card('Q', 'spades'), card('J', 'spades')], board: boardFlush });
+    assert.equal(table.getPot(), 80);
+    finishRiverHand(table, 'call');
+    settleShowdownHand(table);
+    assert.equal(heroChips(table), 1070);
+    assert.equal(villainChips(table), 930);
+    assert.equal(table.getPot(), 0);
+  });
+
+  await t.test('跟注失败', () => {
+    const table = buildRiverTable({
+      hero: [card('2', 'hearts'), card('3', 'hearts')],
+      villain: [card('A', 'spades'), card('K', 'spades')],
+      board: boardFlush
+    });
+    finishRiverHand(table, 'call');
+    settleShowdownHand(table);
+    assert.equal(heroChips(table), 930);
+    assert.equal(villainChips(table), 1070);
+    assert.equal(table.getPot(), 0);
+  });
+
+  await t.test('平分底池', () => {
+    const table = buildRiverTable({
+      hero: heroFlush,
+      villain: [card('A', 'diamonds'), card('K', 'diamonds')],
+      board: [
+        card('9', 'spades'), card('8', 'hearts'), card('7', 'diamonds'),
+        card('5', 'clubs'), card('3', 'spades')
+      ]
+    });
+    finishRiverHand(table, 'call');
+    settleShowdownHand(table);
+    assert.equal(heroChips(table), 1000);
+    assert.equal(villainChips(table), 1000);
+    assert.equal(table.getPot(), 0);
+  });
+
+  await t.test('弃牌获胜', () => {
+    const table = buildRiverTable({ hero: heroFlush, villain: [card('Q', 'spades'), card('J', 'spades')], board: boardFlush });
+    finishRiverHand(table, 'fold');
+    settleShowdownHand(table);
+    assert.equal(heroChips(table), 990);
+    assert.equal(villainChips(table), 1010);
+    assert.equal(table.getPot(), 0);
+  });
+
+  await t.test('未跟注部分返还下注者', () => {
+    const table = buildRiverTable({
+      hero: [card('2', 'clubs'), card('2', 'diamonds')],
+      villain: [card('A', 'spades'), card('K', 'spades')],
+      board: [
+        card('9', 'hearts'), card('8', 'hearts'), card('7', 'diamonds'),
+        card('5', 'clubs'), card('3', 'spades')
+      ],
+      riverBet: 90,
+      stacks: [100, 100]
+    });
+    const uncalled = table.getPotBreakdown().find(layer => layer.isUncalled);
+    assert.equal(uncalled?.amount, 90);
+    finishRiverHand(table, 'fold');
+    settleShowdownHand(table);
+    assert.equal(heroChips(table), 90);
+    assert.equal(villainChips(table), 110);
+    assert.equal(table.getPot(), 0);
+  });
+
+  await t.test('重复结算不会重复发筹码', () => {
+    const table = buildRiverTable({ hero: heroFlush, villain: [card('Q', 'spades'), card('J', 'spades')], board: boardFlush });
+    finishRiverHand(table, 'call');
+    settleShowdownHand(table);
+    const once = heroChips(table);
+    settleShowdownHand(table);
+    assert.equal(heroChips(table), once);
+  });
+});
+
+test('createSimulationCopy 深拷贝私有状态且卡牌 id 确定', () => {
+  const game = new GameStateManager();
+  assert.equal(game.addPlayer({ id: 0, name: 'a', chips: 1000 }), true);
+  assert.equal(game.addPlayer({ id: 1, name: 'b', chips: 1000 }), true);
+  assert.equal(fixedMathRandom(() => game.startGame()), true);
+  const snapshotBefore = JSON.stringify(game.getSnapshot());
+  const heroCards = [card('A', 'spades'), card('K', 'spades')];
+  const copy = game.createSimulationCopy({
+    holeCards: new Map([[0, heroCards], [1, [card('Q', 'spades'), card('J', 'spades')]]]),
+    deck: [card('2', 'clubs'), card('3', 'clubs'), card('4', 'clubs'), card('5', 'clubs')]
+  });
+  assert.notEqual(copy, game);
+  assert.ok(copy.getPlayers().find(player => player.id === 0)?.cards.every(value => value.id?.startsWith('sim-hole-')));
+  assert.equal(copy.call(0).success, true);
+  copy.nextPlayer();
+  assert.equal(copy.check(1).success, true);
+  copy.nextState();
+  assert.ok(copy.getSnapshot().communityCards.every(value => value.id?.startsWith('sim-')));
+  assert.equal(game.getSnapshot().communityCards.length, 0);
+  assert.equal(JSON.stringify(game.getSnapshot()), snapshotBefore);
+});
+
+test('同一轮候选共用一组假想底牌，且收益按世界计算', async () => {
+  const table = buildRiverTable({ hero: heroFlush, villain: [card('Q', 'spades'), card('J', 'spades')], board: boardFlush });
+  const rounds: number[] = [];
+  const result = await searchTalibusAction({
+    snapshot: table.getSnapshot(),
+    playerId: 0,
+    validActions: ['fold', 'call'],
+    original: { action: 'fold', amount: 0 },
+    infer: fixedInfer(),
+    random: seededRandom(3),
+    config: fastConfig,
+    sampleWorld: fixedWorld([card('2', 'diamonds'), card('2', 'clubs')], rounds)
+  });
+  assert.equal(result.status, 'changed');
+  assert.deepEqual(result.action, { action: 'call', amount: 0 });
+  assert.equal(result.samples, 8);
+  assert.equal(rounds.length, 8);
+  assert.deepEqual(rounds, [0, 1, 2, 3, 4, 5, 6, 7]);
+  const fold = result.candidates?.find(candidate => candidate.action.action === 'fold');
+  const call = result.candidates?.find(candidate => candidate.action.action === 'call');
+  assert.equal(fold?.averageProfit, 0);
+  assert.equal(call?.averageProfit, 80);
+});
+
+test('默认抽牌排除行动者底牌与公共牌，且未知牌无重复', () => {
+  const table = buildRiverTable({
+    hero: heroFlush,
+    villain: [card('Q', 'spades'), card('J', 'spades')],
+    board: boardFlush
+  });
+  const snapshot = table.getSnapshot();
+  const excluded = new Set([...heroFlush, ...boardFlush].map(cardKey));
+  for (let seed = 1; seed <= 25; seed++) {
+    const world = sampleTalibusWorld({ snapshot, playerId: 0, random: seededRandom(seed) });
+    assert.ok(world);
+    const opponent = world.holeCards.get(1);
+    assert.equal(opponent?.length, 2);
+    const all = [...(opponent ?? []), ...world.deck];
+    assert.equal(all.length, 45);
+    assert.equal(new Set(all.map(cardKey)).size, all.length);
+    assert.ok(all.every(value => !excluded.has(cardKey(value))));
+  }
+});
+
+test('同公开局面与随机种子，替换真实对手底牌和余牌不改变搜索输入与结果', async () => {
+  const burningA: [Card, Card, Card] = [card('2', 'clubs'), card('3', 'clubs'), card('4', 'clubs')];
+  const burningB: [Card, Card, Card] = [card('6', 'clubs'), card('7', 'clubs'), card('8', 'clubs')];
+  const tableA = buildRiverTable({
+    hero: heroFlush,
+    villain: [card('Q', 'spades'), card('J', 'spades')],
+    board: boardFlush,
+    burns: burningA
+  });
+  const tableB = buildRiverTable({
+    hero: heroFlush,
+    villain: [card('Q', 'hearts'), card('J', 'hearts')],
+    board: boardFlush,
+    burns: burningB
+  });
+  const run = (table: GameStateManager, seed: number) => searchTalibusAction({
+    snapshot: table.getSnapshot(),
+    playerId: 0,
+    validActions: ['fold', 'call'],
+    original: { action: 'fold', amount: 0 },
+    infer: fixedInfer(),
+    random: seededRandom(seed),
+    config: fastConfig
+  });
+  const first = await run(tableA, 12345);
+  const second = await run(tableA, 12345);
+  const third = await run(tableB, 12345);
+  const pick = (result: typeof first) => ({
+    status: result.status,
+    action: result.action,
+    samples: result.samples,
+    candidates: result.candidates
+  });
+  assert.deepEqual(pick(second), pick(first));
+  assert.deepEqual(pick(third), pick(first));
+});
+
+test('搜索不修改真实牌桌快照', async () => {
+  const table = buildRiverTable({
+    hero: heroFlush,
+    villain: [card('Q', 'spades'), card('J', 'spades')],
+    board: boardFlush
+  });
+  const snapshot = table.getSnapshot();
+  const before = JSON.stringify(snapshot);
+  const tableBefore = JSON.stringify(table.getSnapshot());
+  await searchTalibusAction({
+    snapshot,
+    playerId: 0,
+    validActions: ['fold', 'call'],
+    original: { action: 'fold', amount: 0 },
+    infer: fixedInfer(),
+    random: seededRandom(5),
+    config: fastConfig
+  });
+  assert.equal(JSON.stringify(snapshot), before);
+  assert.equal(JSON.stringify(table.getSnapshot()), tableBefore);
+});
+
+test('收益领先时改选，接近门槛或样本不足时保留原动作', async t => {
+  const table = buildRiverTable({ hero: heroFlush, villain: [card('Q', 'spades'), card('J', 'spades')], board: boardFlush });
+  await t.test('稳定领先时改选', async () => {
+    const result = await searchTalibusAction({
+      snapshot: table.getSnapshot(),
+      playerId: 0,
+      validActions: ['fold', 'call'],
+      original: { action: 'fold', amount: 0 },
+      infer: fixedInfer(),
+      random: seededRandom(7),
+      config: fastConfig,
+      sampleWorld: fixedWorld([card('2', 'diamonds'), card('2', 'clubs')])
+    });
+    assert.equal(result.status, 'changed');
+    assert.equal(result.changed, true);
+    assert.equal(result.action.action, 'call');
+  });
+
+  await t.test('优势未超过门槛时保留', async () => {
+    const result = await searchTalibusAction({
+      snapshot: table.getSnapshot(),
+      playerId: 0,
+      validActions: ['fold', 'call'],
+      original: { action: 'fold', amount: 0 },
+      infer: fixedInfer(),
+      random: seededRandom(7),
+      config: { ...fastConfig, advantageThreshold: 1000 },
+      sampleWorld: fixedWorld([card('2', 'diamonds'), card('2', 'clubs')])
+    });
+    assert.equal(result.status, 'kept');
+    assert.equal(result.action.action, 'fold');
+  });
+
+  await t.test('样本不足时保留', async () => {
+    const result = await searchTalibusAction({
+      snapshot: table.getSnapshot(),
+      playerId: 0,
+      validActions: ['fold', 'call'],
+      original: { action: 'fold', amount: 0 },
+      infer: fixedInfer(),
+      random: seededRandom(7),
+      config: { ...fastConfig, rounds: 2, minSamples: 5 },
+      sampleWorld: fixedWorld([card('2', 'diamonds'), card('2', 'clubs')])
+    });
+    assert.equal(result.status, 'skipped');
+    assert.equal(result.reason, 'insufficient-samples');
+    assert.equal(result.action.action, 'fold');
+    assert.equal(result.samples, 2);
+  });
+
+  await t.test('假想世界无法还原时保留', async () => {
+    const result = await searchTalibusAction({
+      snapshot: table.getSnapshot(),
+      playerId: 0,
+      validActions: ['fold', 'call'],
+      original: { action: 'fold', amount: 0 },
+      infer: fixedInfer(),
+      random: seededRandom(7),
+      config: fastConfig,
+      sampleWorld: () => ({ holeCards: new Map([[1, [card('A', 'spades'), card('2', 'diamonds')]]]), deck: [] })
+    });
+    assert.equal(result.status, 'skipped');
+    assert.equal(result.reason, 'unsupported-state');
+    assert.equal(result.action.action, 'fold');
+  });
+});
+
+test('固定河牌局面：普通 Talibus 与 Talibus+ 对照可重复', async () => {
+  const table = buildRiverTable({
+    hero: heroFlush,
+    villain: [card('Q', 'spades'), card('J', 'spades')],
+    board: boardFlush
+  });
+  const snapshot: GameStateSnapshot = table.getSnapshot();
+  const validActions = ['fold', 'call'];
+  const normal = await AIDecisionService.fromProfile('jax', 99).decideBotAction(
+    snapshot,
+    0,
+    validActions,
+    { infer: fixedInfer({ 0: 1 }), random: seededRandom(11) }
+  );
+  assert.equal(normal.action, 'fold');
+
+  const result = await searchTalibusAction({
+    snapshot,
+    playerId: 0,
+    validActions,
+    original: { action: normal.action, amount: normal.amount },
+    infer: fixedInfer({ 0: 1 }),
+    random: seededRandom(2),
+    config: fastConfig,
+    sampleWorld: fixedWorld([card('2', 'diamonds'), card('2', 'clubs')])
+  });
+
+  const fold = result.candidates?.find(candidate => candidate.action.action === 'fold');
+  const call = result.candidates?.find(candidate => candidate.action.action === 'call');
+  console.log(
+    `[河牌对照] 普通Talibus=${normal.action}(${normal.amount}) ` +
+    `Talibus+=${result.action.action}(${result.action.amount}) 改选=${result.changed} ` +
+    `样本=${result.samples} 收益 fold=${fold?.averageProfit} call=${call?.averageProfit}`
+  );
+  assert.equal(result.status, 'changed');
+  assert.deepEqual(result.action, { action: 'call', amount: 0 });
+});
