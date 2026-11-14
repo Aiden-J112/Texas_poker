@@ -8,11 +8,17 @@ type SelectableBotProfileId = Exclude<BotProfileId, 'talibus-plus'>;
 /** Strength order only: simple < jax < talibus < talibus-plus. */
 const BOT_PROFILE_ORDER: readonly BotProfileId[] = ['simple', 'jax', 'talibus', 'talibus-plus'];
 
-/** Lobby labels stay unchanged; Talibus+ is selectable only through the adapter/API for now. */
+/** Online lobby labels; Talibus+ stays out of the remote protocol. */
 export const BOT_PROFILE_LABELS: Record<SelectableBotProfileId, string> = {
   simple: '简单',
   jax: 'Jax',
   talibus: 'Talibus'
+};
+
+/** Solo lobby offers every local profile, including Talibus+. */
+export const SOLO_BOT_PROFILE_LABELS: Record<BotProfileId, string> = {
+  ...BOT_PROFILE_LABELS,
+  'talibus-plus': 'Talibus+'
 };
 
 export const getBotProfileLabel = (profileId: BotProfileId): string =>
