@@ -22,7 +22,7 @@ export const SOLO_BOT_PROFILE_LABELS: Record<BotProfileId, string> = {
 };
 
 export const getBotProfileLabel = (profileId: BotProfileId): string =>
-  profileId === 'talibus-plus' ? 'Talibus+' : BOT_PROFILE_LABELS[profileId];
+  SOLO_BOT_PROFILE_LABELS[profileId];
 
 const DEFAULT_FIRST_BOT_PROFILE: BotProfileId = 'talibus';
 

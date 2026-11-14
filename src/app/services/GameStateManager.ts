@@ -11,6 +11,21 @@ import {
   Card
 } from '../types/gameTypes';
 
+interface RuntimeState {
+  state: GameStage;
+  currentPlayerIndex: number;
+  pot: number;
+  currentBet: number;
+  lastRaiseSize: number;
+  minBet: number;
+  blinds: BlindStructure;
+  round: number;
+  handContributions: Map<number, number>;
+  handSeatIds: number[];
+  publicActions: PublicHandAction[];
+  actionBaselines: Map<number, { bet: number; minRaiseSize: number }>;
+}
+
 /**
  * 改进版游戏状态管理器
  * 基于旧代码分析，解决了浮点数精度和边界条件问题
@@ -88,26 +103,59 @@ export class GameStateManager {
     }));
     manager.communityCards = snapshot.communityCards.map(card => ({ ...card }));
     manager.deck = [];
-    manager.currentPlayerIndex = snapshot.currentPlayerIndex;
-    manager.pot = snapshot.pot;
-    manager.currentBet = snapshot.currentBet;
-    manager.lastRaiseSize = snapshot.lastRaiseSize;
-    manager.minBet = Math.max(1, snapshot.blinds.big);
-    manager.blinds = { ...snapshot.blinds };
-    manager.round = snapshot.round;
-    manager.handSeatIds = snapshot.publicHand?.seats.map(seat => seat.playerId) ?? [];
-    manager.handContributions = new Map(
-      snapshot.publicHand?.seats.map(seat => [seat.playerId, seat.totalContribution]) ?? []
-    );
-    manager.publicActions = snapshot.publicHand?.actions.map(action => ({ ...action })) ?? [];
-    manager.actionBaselines = new Map();
-    if (snapshot.publicHand) {
-      manager.actionBaselines = GameStateManager.baselinesForStreet(
-        manager.publicActions,
-        snapshot.state
-      );
-    }
+    GameStateManager.copyRuntimeState(manager, {
+      state: snapshot.state,
+      currentPlayerIndex: snapshot.currentPlayerIndex,
+      pot: snapshot.pot,
+      currentBet: snapshot.currentBet,
+      lastRaiseSize: snapshot.lastRaiseSize,
+      minBet: Math.max(1, snapshot.blinds.big),
+      blinds: snapshot.blinds,
+      round: snapshot.round,
+      handContributions: new Map(
+        snapshot.publicHand?.seats.map(seat => [seat.playerId, seat.totalContribution]) ?? []
+      ),
+      handSeatIds: snapshot.publicHand?.seats.map(seat => seat.playerId) ?? [],
+      publicActions: snapshot.publicHand?.actions.map(action => ({ ...action })) ?? [],
+      actionBaselines: snapshot.publicHand
+        ? GameStateManager.baselinesForStreet(snapshot.publicHand.actions, snapshot.state)
+        : new Map()
+    });
     return manager;
+  }
+
+  private runtimeState(): RuntimeState {
+    return {
+      state: this.state,
+      currentPlayerIndex: this.currentPlayerIndex,
+      pot: this.pot,
+      currentBet: this.currentBet,
+      lastRaiseSize: this.lastRaiseSize,
+      minBet: this.minBet,
+      blinds: this.blinds,
+      round: this.round,
+      handContributions: this.handContributions,
+      handSeatIds: this.handSeatIds,
+      publicActions: this.publicActions,
+      actionBaselines: this.actionBaselines
+    };
+  }
+
+  private static copyRuntimeState(target: GameStateManager, source: RuntimeState): void {
+    target.state = source.state;
+    target.currentPlayerIndex = source.currentPlayerIndex;
+    target.pot = source.pot;
+    target.currentBet = source.currentBet;
+    target.lastRaiseSize = source.lastRaiseSize;
+    target.minBet = source.minBet;
+    target.blinds = { ...source.blinds };
+    target.round = source.round;
+    target.handContributions = new Map(source.handContributions);
+    target.handSeatIds = [...source.handSeatIds];
+    target.publicActions = source.publicActions.map(action => ({ ...action }));
+    target.actionBaselines = new Map(
+      [...source.actionBaselines].map(([playerId, baseline]) => [playerId, { ...baseline }])
+    );
   }
 
   private static baselinesForStreet(
@@ -156,20 +204,7 @@ export class GameStateManager {
       rank: card.rank,
       id: `sim-${index}-${card.rank}-${card.suit}`
     }));
-    copy.currentPlayerIndex = this.currentPlayerIndex;
-    copy.pot = this.pot;
-    copy.currentBet = this.currentBet;
-    copy.lastRaiseSize = this.lastRaiseSize;
-    copy.minBet = this.minBet;
-    copy.blinds = { ...this.blinds };
-    copy.round = this.round;
-    copy.config = { ...this.config, blinds: { ...this.config.blinds } };
-    copy.handContributions = new Map(this.handContributions);
-    copy.handSeatIds = [...this.handSeatIds];
-    copy.publicActions = this.publicActions.map(action => ({ ...action }));
-    copy.actionBaselines = new Map(
-      [...this.actionBaselines].map(([playerId, baseline]) => [playerId, { ...baseline }])
-    );
+    GameStateManager.copyRuntimeState(copy, this.runtimeState());
     return copy;
   }
 

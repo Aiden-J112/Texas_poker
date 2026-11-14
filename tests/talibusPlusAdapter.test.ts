@@ -13,6 +13,9 @@ type AdapterState = ReturnType<SimpleGameAdapter['getCurrentState']>;
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+/** 让已排队的微任务/回调跑完，替代固定 sleep。 */
+const flushAsync = () => new Promise<void>(resolve => setImmediate(resolve));
+
 async function waitFor<T>(probe: () => T | null | undefined | false, timeoutMs = 4_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -61,7 +64,8 @@ test('Talibus+ 座位记录 search 元数据，最终动作通过真实牌桌', 
   assert.equal(state.talibusStats!.searchAttempts, 1);
   assert.equal(state.talibusStats!.searchKept, 1);
   assert.equal(state.talibusStats!.searchChanged, 0);
-  assert.equal(state.talibusStats!.searchFallback, 0);
+  assert.equal(state.talibusStats!.searchIncomplete, 0);
+  assert.equal(state.talibusStats!.modelFallback, 0);
   assert.equal(state.talibusStats!.model, 1);
   assert.equal(state.talibusStats!.fallback, 0);
 
@@ -83,30 +87,36 @@ test('Talibus+ 座位记录 search 元数据，最终动作通过真实牌桌', 
 
 test('换手后过期的 Talibus+ 搜索结果不会提交', async () => {
   const pending: Array<{ resolve: (value: Float32Array) => void; reject: (error: Error) => void }> = [];
-  let calls = 0;
   const adapter = new SimpleGameAdapter({
     stageTransitionDelayMs: 0,
     talibus: {
-      infer: () => {
-        calls++;
-        return new Promise((resolve, reject) => pending.push({ resolve, reject }));
-      },
+      infer: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
       random: seededRandom(17)
     },
     talibusSearch: fastSearch
   });
   adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
   assert.equal(adapter.startGame(), true);
-  assert.equal(adapter.playerAction('call'), true);
 
-  await waitFor(() => calls >= 1);
+  // 第 1 次推理是真人座位的 AI 建议（由 getCurrentState 触发）；放行后才轮到
+  // 电脑的原模型推理，第 2 次推理放行后出现的第 3 次推理一定进入搜索的假想对局。
+  assert.equal(adapter.getCurrentState().currentPlayerId, 0);
+  await waitFor(() => pending.length >= 1);
   pending[0].resolve(foldDistribution());
-  // 第二轮推理说明已经进入假想对局，此时换手应中止搜索并丢弃结果。
-  await waitFor(() => calls >= 2);
-  adapter.resetGame();
+  await flushAsync();
 
-  for (const item of pending.slice(1)) item.resolve(foldDistribution());
-  await sleep(30);
+  assert.equal(adapter.playerAction('call'), true);
+  await waitFor(() => pending.length >= 2);
+  assert.equal(adapter.getCurrentState().currentPlayerId, 1);
+  pending[1].resolve(foldDistribution());
+  await waitFor(() => pending.length >= 3);
+
+  adapter.resetGame();
+  assert.equal(adapter.getCurrentState().stage, 'idle');
+
+  for (const item of pending.slice(2)) item.resolve(foldDistribution());
+  await flushAsync();
+  await flushAsync();
 
   const state = adapter.getCurrentState();
   assert.equal(state.stage, 'idle');
@@ -141,7 +151,8 @@ test('重配置会中止未完成的搜索，过期结果不写入统计或决�
   assert.equal(signals[0].aborted, true);
 
   for (const item of pending) item.resolve(foldDistribution());
-  await sleep(30);
+  await flushAsync();
+  await flushAsync();
 
   const state = adapter.getCurrentState();
   assert.equal(state.stage, 'idle');
@@ -176,7 +187,8 @@ test('退出牌桌会中止未完成的搜索', async () => {
   adapter.dispose();
   assert.equal(signals[0].aborted, true);
   for (const item of pending) item.resolve(foldDistribution());
-  await sleep(30);
+  await flushAsync();
+  await flushAsync();
   assert.equal(adapter.getCurrentState().botDecisions.length, 0);
 });
 
@@ -272,7 +284,7 @@ test('自动对局能区分搜索尝试/改选/沿用/回退，动作全部经�
   const stats = state.talibusStats;
   assert.ok(stats);
   assert.ok(stats!.searchAttempts > 0);
-  assert.equal(stats!.searchChanged + stats!.searchKept + stats!.searchFallback, stats!.searchAttempts);
+  assert.equal(stats!.searchChanged + stats!.searchKept + stats!.searchIncomplete, stats!.searchAttempts);
   assert.equal(stats!.model + stats!.fallback, state.botDecisions.length);
 
   const changed = state.botDecisions.filter(record => record.search?.status === 'changed').length;
@@ -282,7 +294,11 @@ test('自动对局能区分搜索尝试/改选/沿用/回退，动作全部经�
   ).length;
   assert.equal(changed, stats!.searchChanged);
   assert.equal(kept, stats!.searchKept);
-  assert.equal(fallback, stats!.searchFallback);
+  assert.equal(fallback, stats!.searchIncomplete);
+  assert.equal(
+    state.botDecisions.filter(record => record.source !== 'talibus').length,
+    stats!.modelFallback
+  );
 
   for (const record of state.botDecisions) {
     assert.ok(['fold', 'check', 'call', 'raise'].includes(record.action));

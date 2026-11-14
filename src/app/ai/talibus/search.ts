@@ -11,8 +11,9 @@ import {
   type RangeEvidence
 } from '../evaluation/opponentRange';
 import { encodeTalibusDecision, getTalibusDistribution, type TalibusInference } from './policy';
+import type { AIAction } from '../engine/aiTypes';
 
-export type TalibusSearchAction = 'fold' | 'check' | 'call' | 'raise';
+export type TalibusSearchAction = AIAction;
 
 export interface TalibusActionChoice {
   action: TalibusSearchAction;
@@ -32,16 +33,18 @@ export interface TalibusSearchConfig {
 
 /**
  * Talibus+ 首版实测参数（2026-11-14，#29 六人桌固定牌序自动对打）：
- * 目标 32 个完整配对轮次、单次决策硬上限 6 秒、至少 16 轮完整样本；
+ * 目标 32 个完整配对轮次、搜索段 6 秒上限、至少 16 轮完整样本；
  * 平均收益需超过原动作 2 筹码，且按 8 轮分批后 62.5% 批次占优才改选。
- * 实测（12 组固定牌序 / 24 手）全部搜索都完成 32 轮：p50≈1.03 秒、
- * p95≈1.97 秒、最大 2.11 秒，2 秒上限会截断约 5% 的搜索并让结果随机器负载漂移；
- * 6 秒只作安全上限，不削弱样本门槛。详见
+ * 实测（12 组固定牌序 / 24 手）全部搜索都完成 32 轮：p50≈1490 ms、
+ * p95≈3635 ms、最大 6006 ms（随机器负载波动，接近搜索段上限）；
+ * 6 秒只约束搜索段，整次决策另含原模型调用（默认 3 秒超时），
+ * 因此单次决策总耗时可能超过 6 秒。详见
  * docs/bot模型优化/Talibus+首版对打报告_2026-11-14.md。
  * 这是首版时间预算内的可复现配置，不是长期牌力结论。
  */
 export const DEFAULT_TALIBUS_PLUS_CONFIG: TalibusSearchConfig = {
   rounds: 32,
+  /** 仅约束搜索段；整次决策另含原模型调用（默认 3 秒超时）。 */
   timeLimitMs: 6000,
   maxSimulationActions: 80,
   minSamples: 16,
@@ -60,7 +63,8 @@ export type TalibusSearchReason =
   | 'engine-rejected';
 
 export interface TalibusSearchCandidateSummary {
-  action: TalibusActionChoice;
+  action: TalibusSearchAction;
+  amount: number;
   averageProfit: number;
   samples: number;
 }
@@ -609,7 +613,8 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
 
   const samples = completed;
   const summaries: TalibusSearchCandidateSummary[] = candidates.map((candidate, index) => ({
-    action: candidate,
+    action: candidate.action,
+    amount: candidate.amount,
     averageProfit: mean(profits[index]),
     samples: profits[index].length
   }));

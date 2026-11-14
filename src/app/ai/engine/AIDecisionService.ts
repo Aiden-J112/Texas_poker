@@ -16,8 +16,9 @@ import {
   type TalibusWorldSampler
 } from '../talibus/search';
 import { safeBotAction, tryBotDecision } from './botAction';
+import type { AIAction } from './aiTypes';
 
-export type AIAction = 'fold' | 'check' | 'call' | 'raise';
+export type { AIAction };
 
 export interface AIDecisionServiceOptions {
   jaxEquity?: 'legacy' | 'weighted';
@@ -269,8 +270,8 @@ export class AIDecisionService {
       changed: result.changed,
       durationMs: result.durationMs,
       candidates: result.candidates?.map(candidate => ({
-        action: candidate.action.action,
-        amount: candidate.action.amount,
+        action: candidate.action,
+        amount: candidate.amount,
         averageProfit: candidate.averageProfit,
         samples: candidate.samples
       }))
@@ -287,7 +288,9 @@ export class AIDecisionService {
     const player = snapshot.players.find(candidate => candidate.id === playerId);
     if (!player) return false;
     if (choice.action !== 'raise') return choice.amount === 0;
-    return choice.amount > 0 && choice.amount <= player.chips;
+    const maxRaise = Math.max(0, player.chips - (snapshot.currentBet - player.chipsInPot));
+    const minRaise = Math.min(snapshot.lastRaiseSize || snapshot.blinds.big, maxRaise);
+    return choice.amount >= minRaise && choice.amount <= maxRaise;
   }
 
   /** Read-only suggestion: returns the model's most likely legal action without executing it. */

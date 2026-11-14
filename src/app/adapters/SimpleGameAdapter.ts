@@ -11,32 +11,12 @@ import { applyTalibusAction, safeBotAction, tryBotDecision } from '../ai/engine/
 import { AIConfig } from '../ai/config/aiConfig';
 import { type BotProfileId, getRuleProfileId, getSuggestionProfileId, normalizeBotProfileId, resizeBotProfiles } from '../ai/config/aiProfiles';
 import { GameStateManager } from '../services/GameStateManager';
+import { computeShowdownSettlement, type ShowdownSettlement } from '../services/showdownSettlement';
 import type { LocalGameOptions } from '../types/localGameOptions';
 import type { PublicHandAction } from '../types/gameTypes';
-import pokersolver from 'pokersolver';
-import { HandResult } from '../components/poker/utils';
-import {
-  getPrimaryShowdownWinnerId,
-  getWinnerIdSetForHandResults
-} from '../utils/showdownUtils';
+import { getPrimaryShowdownWinnerId } from '../utils/showdownUtils';
 
-const { Hand } = pokersolver;
-
-interface ShowdownPotResult {
-  amount: number;
-  isUncalled?: boolean;
-  eligiblePlayerIds: number[];
-  winnerIds: number[];
-}
-
-interface ShowdownSummary {
-  reason: 'fold' | 'cards';
-  totalPot: number;
-  allInPlayerIds: number[];
-  payouts: Array<{ playerId: number; amount: number }>;
-  pots: ShowdownPotResult[];
-  handResults: HandResult[];
-}
+type ShowdownSummary = ShowdownSettlement;
 
 export interface TalibusStats {
   model: number;
@@ -44,7 +24,8 @@ export interface TalibusStats {
   searchAttempts: number;
   searchChanged: number;
   searchKept: number;
-  searchFallback: number;
+  searchIncomplete: number;
+  modelFallback: number;
   last: TalibusDecision | null;
 }
 
@@ -156,7 +137,8 @@ export class SimpleGameAdapter {
     searchAttempts: 0,
     searchChanged: 0,
     searchKept: 0,
-    searchFallback: 0,
+    searchIncomplete: 0,
+    modelFallback: 0,
     last: null
   };
   private suggestion: HumanSuggestion | null = null;
@@ -708,6 +690,7 @@ export class SimpleGameAdapter {
   }
 
   private recordTalibusSearchStats(applied: TalibusDecision): void {
+    if (applied.source !== 'talibus') this.talibusStats.modelFallback++;
     const search = applied.search;
     if (!search) return;
     this.talibusStats.searchAttempts++;
@@ -716,7 +699,7 @@ export class SimpleGameAdapter {
     } else if (search.status === 'kept') {
       this.talibusStats.searchKept++;
     } else {
-      this.talibusStats.searchFallback++;
+      this.talibusStats.searchIncomplete++;
     }
   }
 
@@ -986,7 +969,8 @@ export class SimpleGameAdapter {
       searchAttempts: 0,
       searchChanged: 0,
       searchKept: 0,
-      searchFallback: 0,
+      searchIncomplete: 0,
+      modelFallback: 0,
       last: null
     };
     this.gameStateManager.reset();
@@ -1050,144 +1034,11 @@ export class SimpleGameAdapter {
       return;
     }
 
-    const potBreakdown = this.gameStateManager.getPotBreakdown();
-    const totalPot = potBreakdown.reduce((sum, pot) => sum + pot.amount, 0);
-    const activePlayers = snapshot.players.filter(player => player.inGame && player.isActive);
-    const allInPlayerIds = activePlayers.filter(player => player.chips === 0).map(player => player.id);
-    const payouts = new Map<number, number>();
-    const potResults: ShowdownPotResult[] = [];
-    let handResults: HandResult[] = [];
+    const settlement = computeShowdownSettlement(this.gameStateManager);
+    if (!settlement) return;
 
-    if (activePlayers.length <= 1) {
-      const winnerId = activePlayers[0]?.id ?? null;
-      for (const pot of potBreakdown) {
-        const recipientId = pot.isUncalled ? pot.eligiblePlayerIds[0] : winnerId;
-        if (recipientId !== null) {
-          potResults.push({ ...pot, winnerIds: [recipientId] });
-          payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
-        } else {
-          potResults.push({ ...pot, winnerIds: [] });
-        }
-      }
-
-      if (winnerId !== null) {
-        handResults = [{
-          playerId: winnerId,
-          handName: 'Fold Win',
-          rank: 0,
-          isWinner: true,
-          description: 'All opponents folded'
-        }];
-      }
-
-      this.commitShowdownResult('fold', totalPot, allInPlayerIds, payouts, potResults, handResults);
-      return;
-    }
-
-    const solvedHands = new Map<number, any>();
-    for (const player of activePlayers) {
-      try {
-        const cards = [...player.cards, ...snapshot.communityCards].map(this.toSolverCard);
-        // @ts-ignore pokersolver typing is loose
-        solvedHands.set(player.id, Hand.solve(cards));
-      } catch (error) {
-        console.error('Failed to solve hand for player:', player.id, error);
-      }
-    }
-
-    for (const pot of potBreakdown) {
-      if (pot.isUncalled) {
-        const recipientId = pot.eligiblePlayerIds[0];
-        potResults.push({ ...pot, winnerIds: [recipientId] });
-        payouts.set(recipientId, (payouts.get(recipientId) || 0) + pot.amount);
-        continue;
-      }
-      const eligibleIds = pot.eligiblePlayerIds.filter(id => solvedHands.has(id));
-      if (eligibleIds.length === 0) {
-        potResults.push({ ...pot, winnerIds: [] });
-        continue;
-      }
-
-      const eligibleHands = eligibleIds.map(id => solvedHands.get(id));
-      // @ts-ignore pokersolver typing is loose
-      const winners = Hand.winners(eligibleHands);
-      const winnerIds = eligibleIds.filter(id => winners.includes(solvedHands.get(id)));
-
-      potResults.push({ ...pot, winnerIds });
-      this.splitPot(pot.amount, winnerIds, snapshot, payouts);
-    }
-
-    const fallbackWinnerIds = Array.from(payouts.entries())
-      .filter(([, amount]) => amount > 0)
-      .map(([playerId]) => playerId);
-    const winnerIdSet = getWinnerIdSetForHandResults(potResults, fallbackWinnerIds);
-
-    handResults = activePlayers.map(player => {
-      const solved = solvedHands.get(player.id);
-      return {
-        playerId: player.id,
-        handName: solved?.name || 'Unknown',
-        rank: solved?.rank || 0,
-        description: solved?.descr || 'Hand unavailable',
-        isWinner: winnerIdSet.has(player.id)
-      };
-    });
-
-    this.commitShowdownResult('cards', totalPot, allInPlayerIds, payouts, potResults, handResults);
-  }
-
-  private commitShowdownResult(
-    reason: 'fold' | 'cards',
-    totalPot: number,
-    allInPlayerIds: number[],
-    payoutsMap: Map<number, number>,
-    pots: ShowdownPotResult[],
-    handResults: HandResult[]
-  ) {
-    const payouts = Array.from(payoutsMap.entries())
-      .map(([playerId, amount]) => ({ playerId, amount }))
-      .filter(payout => payout.amount > 0);
-
-    this.gameStateManager.settlePayouts(payouts);
-    this.showdownSummary = {
-      reason,
-      totalPot,
-      allInPlayerIds,
-      payouts,
-      pots,
-      handResults
-    };
+    this.gameStateManager.settlePayouts(settlement.payouts);
+    this.showdownSummary = settlement;
     this.resolvedShowdownHandCounter = this.handCounter;
-  }
-
-  private splitPot(
-    amount: number,
-    winnerIds: number[],
-    snapshot: ReturnType<GameStateManager['getSnapshot']>,
-    payouts: Map<number, number>
-  ) {
-    if (amount <= 0 || winnerIds.length === 0) {
-      return;
-    }
-
-    const seatOrder = snapshot.players.map(player => player.id);
-    const orderedWinnerIds = [...winnerIds].sort((a, b) => seatOrder.indexOf(a) - seatOrder.indexOf(b));
-    const share = Math.floor(amount / orderedWinnerIds.length);
-    let remainder = amount - share * orderedWinnerIds.length;
-
-    for (const winnerId of orderedWinnerIds) {
-      let payout = share;
-      if (remainder > 0) {
-        payout += 1;
-        remainder -= 1;
-      }
-      payouts.set(winnerId, (payouts.get(winnerId) || 0) + payout);
-    }
-  }
-
-  private toSolverCard(card: { rank: string; suit: string }) {
-    const suit = card.suit.charAt(0);
-    const rank = card.rank === '10' ? 'T' : card.rank;
-    return `${rank}${suit}`;
   }
 }
