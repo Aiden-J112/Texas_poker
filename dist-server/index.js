@@ -50,7 +50,7 @@ function inheritMatchedPotEligibility(layers, livePlayerIds) {
 }
 
 // src/app/services/GameStateManager.ts
-var GameStateManager = class {
+var GameStateManager = class _GameStateManager {
   constructor(config) {
     this.state = "waiting";
     this.players = [];
@@ -97,6 +97,117 @@ var GameStateManager = class {
     this.handSeatIds = [];
     this.publicActions = [];
     this.actionBaselines.clear();
+  }
+  /**
+   * 从公开快照重建一张独立牌桌，供搜索等只读场景使用。
+   * 快照不含真实牌堆与其他座位底牌，重建后的牌桌必须先调用
+   * createSimulationCopy 注入假想世界，才能继续发牌或模拟动作。
+   */
+  static fromSnapshot(snapshot) {
+    const manager = new _GameStateManager({
+      minBet: Math.max(1, snapshot.blinds.big),
+      blinds: { ...snapshot.blinds },
+      maxPlayers: Math.max(2, snapshot.players.length),
+      startingChips: snapshot.publicHand?.startingStack ?? Math.max(1, ...snapshot.players.map((player) => player.chips))
+    });
+    manager.state = snapshot.state;
+    manager.players = snapshot.players.map((player) => ({
+      ...player,
+      cards: player.cards.map((card) => ({ ...card }))
+    }));
+    manager.communityCards = snapshot.communityCards.map((card) => ({ ...card }));
+    manager.deck = [];
+    _GameStateManager.copyRuntimeState(manager, {
+      state: snapshot.state,
+      currentPlayerIndex: snapshot.currentPlayerIndex,
+      pot: snapshot.pot,
+      currentBet: snapshot.currentBet,
+      lastRaiseSize: snapshot.lastRaiseSize,
+      minBet: Math.max(1, snapshot.blinds.big),
+      blinds: snapshot.blinds,
+      round: snapshot.round,
+      handContributions: new Map(
+        snapshot.publicHand?.seats.map((seat) => [seat.playerId, seat.totalContribution]) ?? []
+      ),
+      handSeatIds: snapshot.publicHand?.seats.map((seat) => seat.playerId) ?? [],
+      publicActions: snapshot.publicHand?.actions.map((action) => ({ ...action })) ?? [],
+      actionBaselines: snapshot.publicHand ? _GameStateManager.baselinesForStreet(snapshot.publicHand.actions, snapshot.state) : /* @__PURE__ */ new Map()
+    });
+    return manager;
+  }
+  runtimeState() {
+    return {
+      state: this.state,
+      currentPlayerIndex: this.currentPlayerIndex,
+      pot: this.pot,
+      currentBet: this.currentBet,
+      lastRaiseSize: this.lastRaiseSize,
+      minBet: this.minBet,
+      blinds: this.blinds,
+      round: this.round,
+      handContributions: this.handContributions,
+      handSeatIds: this.handSeatIds,
+      publicActions: this.publicActions,
+      actionBaselines: this.actionBaselines
+    };
+  }
+  static copyRuntimeState(target, source) {
+    target.state = source.state;
+    target.currentPlayerIndex = source.currentPlayerIndex;
+    target.pot = source.pot;
+    target.currentBet = source.currentBet;
+    target.lastRaiseSize = source.lastRaiseSize;
+    target.minBet = source.minBet;
+    target.blinds = { ...source.blinds };
+    target.round = source.round;
+    target.handContributions = new Map(source.handContributions);
+    target.handSeatIds = [...source.handSeatIds];
+    target.publicActions = source.publicActions.map((action) => ({ ...action }));
+    target.actionBaselines = new Map(
+      [...source.actionBaselines].map(([playerId, baseline]) => [playerId, { ...baseline }])
+    );
+  }
+  static baselinesForStreet(actions, stage) {
+    const baselines = /* @__PURE__ */ new Map();
+    for (const action of actions) {
+      if (action.stage !== stage) continue;
+      if (action.action === "raise") {
+        baselines.set(action.playerId, {
+          bet: action.totalTo,
+          minRaiseSize: action.totalTo - action.previousBet
+        });
+      } else {
+        baselines.set(action.playerId, {
+          bet: Math.max(action.previousBet, action.totalTo),
+          minRaiseSize: action.minRaiseSize
+        });
+      }
+    }
+    return baselines;
+  }
+  /**
+   * 创建独立模拟牌桌：深拷贝全部私有状态，用 seed 覆盖在局玩家底牌，
+   * 并把 deck 换成“下一次 pop 的顺序”。不会修改当前牌桌。
+   */
+  createSimulationCopy(seed) {
+    const copy = new _GameStateManager({ ...this.config, blinds: { ...this.config.blinds } });
+    copy.state = this.state;
+    copy.players = this.players.map((player) => ({
+      ...player,
+      cards: (seed.holeCards.get(player.id) ?? []).map((card, index) => ({
+        suit: card.suit,
+        rank: card.rank,
+        id: `sim-hole-${player.id}-${index}-${card.rank}-${card.suit}`
+      }))
+    }));
+    copy.communityCards = this.communityCards.map((card) => ({ ...card }));
+    copy.deck = [...seed.deck].reverse().map((card, index) => ({
+      suit: card.suit,
+      rank: card.rank,
+      id: `sim-${index}-${card.rank}-${card.suit}`
+    }));
+    _GameStateManager.copyRuntimeState(copy, this.runtimeState());
+    return copy;
   }
   /**
    * 设置庄家
@@ -742,7 +853,16 @@ var defaultConfig = {
 };
 
 // src/app/ai/config/aiProfiles.ts
-var getRuleProfileId = (profileId) => profileId === "talibus" ? "jax" : profileId;
+var BOT_PROFILE_LABELS = {
+  simple: "\u7B80\u5355",
+  jax: "Jax",
+  talibus: "Talibus"
+};
+var SOLO_BOT_PROFILE_LABELS = {
+  ...BOT_PROFILE_LABELS,
+  "talibus-plus": "Talibus+"
+};
+var getRuleProfileId = (profileId) => profileId === "talibus" || profileId === "talibus-plus" ? "jax" : profileId;
 var simpleConfig = {
   ...defaultConfig
 };
@@ -797,8 +917,13 @@ var AI_PROFILES = {
   }
 };
 var normalizeProfileId = (value) => value === "jax" ? "jax" : "simple";
-var normalizeBotProfileId = (value) => value === "talibus" ? "talibus" : normalizeProfileId(value);
-var normalizeBotProfiles = (value, botCount) => Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) => normalizeBotProfileId(Array.isArray(value) && typeof value[index] === "string" ? value[index] : void 0));
+var normalizeBotProfileId = (value) => value === "talibus" || value === "talibus-plus" ? value : normalizeProfileId(value);
+var normalizeBotProfiles = (value, botCount) => Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) => {
+  const normalized = normalizeBotProfileId(
+    Array.isArray(value) && typeof value[index] === "string" ? value[index] : void 0
+  );
+  return normalized === "talibus-plus" ? "simple" : normalized;
+});
 var getAIProfile = (profileId) => {
   const profile = AI_PROFILES[profileId];
   return {
@@ -2845,6 +2970,606 @@ function getTalibusDistribution(values, actions) {
   return total > 1e-12 ? distribution.map((action) => ({ ...action, probability: action.probability / total })) : null;
 }
 
+// src/app/utils/showdownUtils.ts
+var uniqueNumbers = (values) => Array.from(new Set(values));
+var getContestedPots = (pots) => {
+  return pots.filter((pot) => !pot.isUncalled && (pot.eligiblePlayerIds?.length || 0) > 1);
+};
+var getShowdownDisplayWinnerIds = (pots = [], payouts = []) => {
+  const contestedPots = getContestedPots(pots);
+  const sourcePots = contestedPots.length > 0 ? contestedPots : pots.filter((pot) => !pot.isUncalled);
+  const winnerIds = uniqueNumbers(sourcePots.flatMap((pot) => pot.winnerIds || []));
+  if (winnerIds.length > 0 || pots.length > 0) {
+    return winnerIds;
+  }
+  return uniqueNumbers(
+    payouts.filter((payout) => payout.amount > 0).map((payout) => payout.playerId)
+  );
+};
+var getPrimaryShowdownWinnerId = (pots = [], payouts = []) => {
+  const winnerIds = getShowdownDisplayWinnerIds(pots, payouts);
+  return winnerIds.length === 1 ? winnerIds[0] : null;
+};
+var getWinnerIdSetForHandResults = (pots = [], fallbackWinnerIds = []) => {
+  const winnerIds = pots.length > 0 ? getShowdownDisplayWinnerIds(pots) : uniqueNumbers(fallbackWinnerIds);
+  return new Set(winnerIds);
+};
+
+// src/app/services/potPayouts.ts
+import pokersolver3 from "pokersolver";
+function solveShowdownHand(player, communityCards) {
+  const cards = [...player.cards, ...communityCards].map(({ rank, suit }) => `${rank === "10" ? "T" : rank}${suit[0]}`);
+  return pokersolver3.Hand.solve(cards);
+}
+function allocateShowdownPots(layers, solvedHands, seatOrder) {
+  const payouts = /* @__PURE__ */ new Map();
+  const credit = (playerId, amount) => payouts.set(playerId, (payouts.get(playerId) || 0) + amount);
+  const pots = inheritMatchedPotEligibility(layers, solvedHands.keys()).map((pot, index) => {
+    if (pot.isUncalled) {
+      credit(pot.eligiblePlayerIds[0], pot.amount);
+      return { ...pot, winnerIds: [pot.eligiblePlayerIds[0]] };
+    }
+    if (pot.eligiblePlayerIds.length === 0) return { ...layers[index], winnerIds: [] };
+    const hands = pot.eligiblePlayerIds.map((id) => solvedHands.get(id));
+    const winners = pokersolver3.Hand.winners(hands);
+    const winnerIds = pot.eligiblePlayerIds.filter((id) => winners.includes(solvedHands.get(id)));
+    if (pot.amount > 0 && winnerIds.length > 0) {
+      const ordered = [...winnerIds].sort((a, b) => seatOrder.indexOf(a) - seatOrder.indexOf(b));
+      const share = Math.floor(pot.amount / ordered.length);
+      const remainder = pot.amount - share * ordered.length;
+      ordered.forEach((id, index2) => credit(id, share + Number(index2 < remainder)));
+    }
+    return { ...pot, winnerIds };
+  });
+  return { pots, payouts };
+}
+
+// src/app/services/showdownSettlement.ts
+function computeShowdownSettlement(game) {
+  if (game.getState() !== "showdown") return null;
+  const snapshot = game.getSnapshot();
+  const layers = game.getPotBreakdown();
+  const totalPot = layers.reduce((sum, layer) => sum + layer.amount, 0);
+  const activePlayers = game.getActiveInGamePlayers();
+  const allInPlayerIds = activePlayers.filter((player) => player.chips === 0).map((player) => player.id);
+  if (activePlayers.length <= 1) {
+    const winnerId = activePlayers[0]?.id ?? null;
+    const payouts2 = /* @__PURE__ */ new Map();
+    const pots2 = layers.map((layer) => {
+      const recipientId = layer.isUncalled ? layer.eligiblePlayerIds[0] : winnerId;
+      if (recipientId === null || recipientId === void 0) return { ...layer, winnerIds: [] };
+      payouts2.set(recipientId, (payouts2.get(recipientId) || 0) + layer.amount);
+      return { ...layer, winnerIds: [recipientId] };
+    });
+    const handResults2 = winnerId === null ? [] : [{
+      playerId: winnerId,
+      handName: "Fold Win",
+      rank: 0,
+      isWinner: true,
+      description: "All opponents folded"
+    }];
+    return {
+      reason: "fold",
+      totalPot,
+      allInPlayerIds,
+      payouts: toPayoutList(payouts2),
+      pots: pots2,
+      handResults: handResults2
+    };
+  }
+  const solvedHands = /* @__PURE__ */ new Map();
+  for (const player of activePlayers) {
+    try {
+      solvedHands.set(player.id, solveShowdownHand(player, snapshot.communityCards));
+    } catch (error) {
+      console.error("Failed to solve hand for player:", player.id, error);
+    }
+  }
+  const { pots, payouts } = allocateShowdownPots(
+    layers,
+    solvedHands,
+    snapshot.players.map((player) => player.id)
+  );
+  const fallbackWinnerIds = Array.from(payouts.entries()).filter(([, amount]) => amount > 0).map(([playerId]) => playerId);
+  const winnerIdSet = getWinnerIdSetForHandResults(pots, fallbackWinnerIds);
+  const handResults = activePlayers.map((player) => {
+    const solved = solvedHands.get(player.id);
+    return {
+      playerId: player.id,
+      handName: solved?.name || "Unknown",
+      rank: solved?.rank || 0,
+      description: solved?.descr || "Hand unavailable",
+      isWinner: winnerIdSet.has(player.id)
+    };
+  });
+  return {
+    reason: "cards",
+    totalPot,
+    allInPlayerIds,
+    payouts: toPayoutList(payouts),
+    pots,
+    handResults
+  };
+}
+function toPayoutList(payouts) {
+  return Array.from(payouts.entries()).map(([playerId, amount]) => ({ playerId, amount })).filter((payout) => payout.amount > 0);
+}
+function settleShowdownHand(game) {
+  if (game.getState() !== "showdown" || game.getPot() <= 0) return;
+  const settlement = computeShowdownSettlement(game);
+  if (!settlement) return;
+  game.settlePayouts(settlement.payouts);
+}
+
+// src/app/ai/talibus/search.ts
+var DEFAULT_TALIBUS_PLUS_CONFIG = {
+  rounds: 32,
+  /** 仅约束搜索段；整次决策另含原模型调用（默认 3 秒超时）。 */
+  timeLimitMs: 6e3,
+  maxSimulationActions: 80,
+  minSamples: 16,
+  batchSize: 8,
+  advantageThreshold: 2,
+  batchWinRatio: 0.625,
+  rangeMode: "jax"
+};
+var COLLISION_RETRIES2 = 12;
+var INFERENCE_TIMEOUT_MS = 3e3;
+var ALL_COMBINATIONS = deck.flatMap((_, first) => deck.slice(first + 1).map((__, offset) => combination2(first, first + offset + 1)));
+var cardIdByKey = new Map(deck.map((card, id) => [`${card.rank}:${card.suit}`, id]));
+function cardId(card) {
+  return cardIdByKey.get(`${card.rank}:${card.suit}`);
+}
+function cardFromId(id) {
+  return { rank: deck[id].rank, suit: deck[id].suit };
+}
+function clampRandom(random) {
+  const value = random();
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(0.999999999, Math.max(0, value));
+}
+function drawUnused2(available, used, random) {
+  let remaining = 0;
+  for (const id of available) if (!used[id]) remaining++;
+  if (remaining <= 0) throw new Error("\u641C\u7D22\u6CA1\u6709\u8DB3\u591F\u7684\u672A\u77E5\u724C");
+  let index = Math.floor(clampRandom(random) * remaining);
+  if (index >= remaining) index = remaining - 1;
+  for (const id of available) {
+    if (used[id]) continue;
+    if (index-- === 0) {
+      used[id] = 1;
+      return id;
+    }
+  }
+  throw new Error("\u641C\u7D22\u62BD\u724C\u5931\u8D25");
+}
+function drawWeighted2(combos, cumulative, random) {
+  const total = cumulative[cumulative.length - 1];
+  let target = clampRandom(random) * total;
+  if (target >= total) target = Math.max(0, total - Number.EPSILON * total);
+  let low = 0;
+  let high = cumulative.length - 1;
+  while (low < high) {
+    const middle = low + high >>> 1;
+    if (cumulative[middle] > target) high = middle;
+    else low = middle + 1;
+  }
+  return combos[low];
+}
+function positionAllowance2(snapshot, player) {
+  const seats = snapshot.publicHand?.seats ?? [];
+  const dealerId = snapshot.players.find((seat) => seat.isDealer)?.id;
+  const dealerIndex = seats.findIndex((seat) => seat.playerId === dealerId);
+  const playerIndex = seats.findIndex((seat) => seat.playerId === player.id);
+  if (dealerIndex < 0 || playerIndex < 0) return 0;
+  const offset = (playerIndex - dealerIndex + seats.length) % seats.length;
+  if (offset === 0) return 0.18;
+  if (offset <= 2) return 0.02;
+  if (offset === seats.length - 1) return 0.14;
+  return offset === seats.length - 2 ? 0.07 : 0;
+}
+function activeOpponents(snapshot, playerId) {
+  return snapshot.players.filter((player) => player.id !== playerId && player.inGame && player.isActive);
+}
+function futureDealCount(boardLength) {
+  if (boardLength >= 5) return 0;
+  if (boardLength === 4) return 2;
+  if (boardLength === 3) return 4;
+  if (boardLength === 0) return 8;
+  return -1;
+}
+function makeCumulativeWeights2(combos, evidence, boards, position) {
+  let total = 0;
+  const cumulative = Float64Array.from(combos, (combo, index) => {
+    total += rangeWeight(combo, index, evidence, boards, position);
+    return total;
+  });
+  return Number.isFinite(total) && total > 0 ? cumulative : void 0;
+}
+function sampleTalibusWorld(args) {
+  const { snapshot, playerId, random } = args;
+  const hero = snapshot.players.find((player) => player.id === playerId);
+  const opponents = activeOpponents(snapshot, playerId);
+  const board = snapshot.communityCards;
+  const dealCount = futureDealCount(board.length);
+  if (!hero || hero.cards.length !== 2 || dealCount < 0 || opponents.length > 5) return null;
+  const knownIds = [...hero.cards, ...board].map(cardId);
+  if (knownIds.some((id) => id === void 0) || new Set(knownIds).size !== knownIds.length) return null;
+  const known = new Set(knownIds);
+  const used = new Uint8Array(52);
+  for (const id of known) used[id] = 1;
+  const available = deck.flatMap((_, id) => used[id] ? [] : [id]);
+  const useWeightedRanges = args.rangeMode !== "uniform";
+  const actions = snapshot.publicHand?.actions;
+  const evidence = useWeightedRanges && actions ? collectRangeEvidence(actions, Math.max(1, snapshot.blinds.big)) : void 0;
+  const combos = evidence ? ALL_COMBINATIONS.filter(({ first, second }) => !known.has(first) && !known.has(second)) : [];
+  const modeledStreets = new Set(
+    opponents.flatMap((player) => evidence?.get(player.id)?.map((action) => action.stage) ?? [])
+  );
+  const boards = combos.length ? scoreBoardCombinations(combos, knownIds.slice(2), modeledStreets) : /* @__PURE__ */ new Map();
+  const ranges = opponents.map((player) => {
+    const playerEvidence = evidence?.get(player.id) ?? [];
+    return combos.length && playerEvidence.length ? makeCumulativeWeights2(combos, playerEvidence, boards, positionAllowance2(snapshot, player)) : void 0;
+  });
+  const holeCards = /* @__PURE__ */ new Map();
+  for (const [index, opponent] of opponents.entries()) {
+    const cumulative = ranges[index];
+    if (cumulative) {
+      for (let attempt = 0; attempt < COLLISION_RETRIES2; attempt++) {
+        const { first, second } = drawWeighted2(combos, cumulative, random);
+        if (used[first] || used[second]) continue;
+        used[first] = used[second] = 1;
+        holeCards.set(opponent.id, [cardFromId(first), cardFromId(second)]);
+        break;
+      }
+    }
+    if (!holeCards.has(opponent.id)) {
+      holeCards.set(opponent.id, [
+        cardFromId(drawUnused2(available, used, random)),
+        cardFromId(drawUnused2(available, used, random))
+      ]);
+    }
+  }
+  const dealOrder = [];
+  let remainingBoard = board.length;
+  while (remainingBoard < 5) {
+    dealOrder.push(drawUnused2(available, used, random));
+    const count = remainingBoard === 0 ? 3 : 1;
+    for (let index = 0; index < count; index++) {
+      dealOrder.push(drawUnused2(available, used, random));
+    }
+    remainingBoard += count;
+  }
+  const rest = available.filter((id) => !used[id]);
+  return {
+    holeCards,
+    deck: [...dealOrder, ...rest].map(cardFromId)
+  };
+}
+function validateWorld(world, snapshot, opponents, knownIds) {
+  const used = new Set(knownIds);
+  const holeCards = /* @__PURE__ */ new Map();
+  for (const opponent of opponents) {
+    const cards = world.holeCards.get(opponent.id);
+    if (!cards || cards.length !== 2) return null;
+    const ids = [];
+    for (const card of cards) {
+      const id = cardId(card);
+      if (id === void 0 || used.has(id)) return null;
+      used.add(id);
+      ids.push(id);
+    }
+    holeCards.set(opponent.id, ids.map(cardFromId));
+  }
+  const needed = futureDealCount(snapshot.communityCards.length);
+  if (needed < 0) return null;
+  const deck2 = [];
+  const deckIds = [];
+  for (const card of world.deck) {
+    const id = cardId(card);
+    if (id === void 0 || used.has(id)) return null;
+    used.add(id);
+    deckIds.push(id);
+    deck2.push(cardFromId(id));
+  }
+  if (deckIds.length < needed) return null;
+  return { holeCards, deck: deck2 };
+}
+function publicSnapshotOf(snapshot, playerId) {
+  return {
+    ...snapshot,
+    players: snapshot.players.map((player) => player.id === playerId ? { ...player, cards: player.cards.map((card) => ({ ...card })) } : { ...player, cards: [] }),
+    communityCards: snapshot.communityCards.map((card) => ({ ...card })),
+    blinds: { ...snapshot.blinds },
+    ...snapshot.publicHand ? {
+      publicHand: {
+        startingStack: snapshot.publicHand.startingStack,
+        seats: snapshot.publicHand.seats.map((seat) => ({ ...seat })),
+        actions: snapshot.publicHand.actions.map((action) => ({ ...action }))
+      }
+    } : {}
+  };
+}
+function chipsOf(game, playerId) {
+  return game.getPlayers().find((player) => player.id === playerId)?.chips ?? Number.NaN;
+}
+function applyAction(game, playerId, choice) {
+  switch (choice.action) {
+    case "fold":
+      return game.fold(playerId).success;
+    case "check":
+      return game.check(playerId).success;
+    case "call":
+      return game.call(playerId).success;
+    case "raise":
+      return game.raise(playerId, choice.amount).success;
+    default:
+      return false;
+  }
+}
+function advanceAfterAction(game) {
+  if (game.getState() === "showdown" || game.getState() === "waiting") return;
+  if (game.isBettingRoundComplete()) game.nextState();
+  else game.nextPlayer();
+}
+function inferDistribution(encoded, infer, signal, deadline) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener("abort", cancel, { once: true });
+  let timer;
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) {
+    signal?.removeEventListener("abort", cancel);
+    return Promise.resolve({ reason: "timeout" });
+  }
+  const timeout = Math.min(
+    Number.isFinite(remaining) ? Math.max(1, remaining) : INFERENCE_TIMEOUT_MS,
+    INFERENCE_TIMEOUT_MS
+  );
+  const deadlinePromise = new Promise((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+    timer = setTimeout(() => controller.abort(), timeout);
+  });
+  return Promise.race([
+    infer(encoded.input, controller.signal),
+    deadlinePromise
+  ]).then((output) => getTalibusDistribution(output, encoded.actions), () => null).then((distribution) => {
+    if (!distribution) {
+      return controller.signal.aborted ? { reason: "timeout" } : { reason: "decision-error" };
+    }
+    return distribution;
+  }).catch(() => ({ reason: "decision-error" })).finally(() => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  });
+}
+function pickDistributionAction(distribution, random) {
+  let roll = clampRandom(random);
+  for (const candidate of distribution) {
+    roll -= candidate.probability;
+    if (roll < 0) return { action: candidate.action, amount: candidate.amount };
+  }
+  const last = distribution[distribution.length - 1];
+  return { action: last.action, amount: last.amount };
+}
+async function playToSettlement(game, infer, random, signal, config, deadline) {
+  let steps = 0;
+  while (game.getState() !== "showdown") {
+    if (game.getState() === "waiting") return { ok: false, reason: "unsupported-state" };
+    if (performance.now() >= deadline) return { ok: false, reason: "timeout" };
+    if (signal?.aborted) return { ok: false, reason: "timeout" };
+    if (game.isBettingRoundComplete()) {
+      game.nextState();
+      continue;
+    }
+    const current = game.getCurrentPlayer();
+    if (!current) return { ok: false, reason: "unsupported-state" };
+    const validActions = game.getValidActions(current.id);
+    if (!validActions.length) return { ok: false, reason: "engine-rejected" };
+    const encoded = encodeTalibusDecision(
+      publicSnapshotOf(game.getSnapshot(), current.id),
+      current.id,
+      validActions
+    );
+    if (!encoded || encoded.actions.size === 0) return { ok: false, reason: "decision-error" };
+    const distribution = await inferDistribution(encoded, infer, signal, deadline);
+    if ("reason" in distribution) return { ok: false, reason: distribution.reason };
+    const choice = pickDistributionAction(distribution, random);
+    if (!applyAction(game, current.id, choice)) return { ok: false, reason: "engine-rejected" };
+    advanceAfterAction(game);
+    steps++;
+    if (steps > config.maxSimulationActions) return { ok: false, reason: "decision-error" };
+  }
+  return { ok: true };
+}
+function mean(values) {
+  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
+}
+async function searchTalibusAction(args) {
+  const startedAt = performance.now();
+  const config = { ...DEFAULT_TALIBUS_PLUS_CONFIG, ...args.config };
+  const deadline = config.timeLimitMs === void 0 ? Number.POSITIVE_INFINITY : startedAt + Math.max(0, config.timeLimitMs);
+  const original = { ...args.original };
+  const finish = (status, reason, action2 = original, samples2 = 0, candidates2) => ({
+    status,
+    ...reason ? { reason } : {},
+    action: { ...action2 },
+    original: { ...original },
+    changed: action2.action !== original.action || action2.amount !== original.amount,
+    samples: samples2,
+    durationMs: performance.now() - startedAt,
+    ...candidates2 ? { candidates: candidates2 } : {}
+  });
+  const actor = args.snapshot.players.find((player) => player.id === args.playerId);
+  if (!actor || actor.cards.length !== 2 || args.snapshot.currentPlayerIndex >= args.snapshot.players.length || args.snapshot.players[args.snapshot.currentPlayerIndex]?.id !== args.playerId || !["betting", "flop", "turn", "river"].includes(args.snapshot.state)) {
+    return finish("skipped", "unsupported-state");
+  }
+  if (args.signal?.aborted || performance.now() >= deadline) {
+    return finish("skipped", "timeout");
+  }
+  const visible = publicSnapshotOf(args.snapshot, args.playerId);
+  const encoded = encodeTalibusDecision(visible, args.playerId, args.validActions);
+  if (!encoded || encoded.actions.size === 0) return finish("skipped", "unsupported-state");
+  const candidates = [];
+  for (const action2 of encoded.actions.values()) {
+    if (candidates.some((candidate) => candidate.action === action2.action && candidate.amount === action2.amount)) {
+      continue;
+    }
+    candidates.push({ action: action2.action, amount: action2.amount });
+  }
+  const originalIndex = candidates.findIndex((candidate) => candidate.action === original.action && candidate.amount === original.amount);
+  if (originalIndex < 0) return finish("skipped", "unsupported-state");
+  const opponents = activeOpponents(args.snapshot, args.playerId);
+  const knownIds = [...actor.cards, ...args.snapshot.communityCards].map(cardId);
+  if (knownIds.some((id) => id === void 0) || new Set(knownIds).size !== knownIds.length || futureDealCount(args.snapshot.communityCards.length) < 0) {
+    return finish("skipped", "unsupported-state");
+  }
+  let base;
+  try {
+    base = GameStateManager.fromSnapshot(visible);
+  } catch {
+    return finish("failed", "decision-error");
+  }
+  const profits = candidates.map(() => []);
+  let completed = 0;
+  let failure = null;
+  let timedOut = false;
+  for (let round = 0; round < Math.max(0, config.rounds); round++) {
+    if (performance.now() >= deadline || args.signal?.aborted) {
+      timedOut = true;
+      break;
+    }
+    const context = {
+      round,
+      snapshot: visible,
+      playerId: args.playerId,
+      knownCards: knownIds.map((id) => cardFromId(id)),
+      opponentIds: opponents.map((player) => player.id)
+    };
+    let world;
+    try {
+      world = args.sampleWorld ? args.sampleWorld(context) : sampleTalibusWorld({
+        snapshot: visible,
+        playerId: args.playerId,
+        random: args.random,
+        rangeMode: config.rangeMode
+      });
+    } catch {
+      failure = "decision-error";
+      break;
+    }
+    if (!world) {
+      failure = "unsupported-state";
+      break;
+    }
+    const validated = validateWorld(world, visible, opponents, knownIds);
+    if (!validated) {
+      failure = "unsupported-state";
+      break;
+    }
+    const roundProfits = [];
+    let roundComplete = true;
+    try {
+      for (const candidate of candidates) {
+        if (performance.now() >= deadline || args.signal?.aborted) {
+          timedOut = true;
+          roundComplete = false;
+          break;
+        }
+        const simulation = base.createSimulationCopy({
+          holeCards: new Map([
+            [args.playerId, actor.cards],
+            ...validated.holeCards
+          ]),
+          deck: validated.deck
+        });
+        const decisionChips = chipsOf(simulation, args.playerId);
+        if (!applyAction(simulation, args.playerId, candidate)) {
+          failure = "engine-rejected";
+          roundComplete = false;
+          break;
+        }
+        advanceAfterAction(simulation);
+        const outcome = await playToSettlement(
+          simulation,
+          args.infer,
+          args.random,
+          args.signal,
+          config,
+          deadline
+        );
+        if (!outcome.ok) {
+          if (outcome.reason === "timeout") timedOut = true;
+          else failure = outcome.reason;
+          roundComplete = false;
+          break;
+        }
+        settleShowdownHand(simulation);
+        const gain = chipsOf(simulation, args.playerId) - decisionChips;
+        if (!Number.isFinite(gain)) {
+          failure = "decision-error";
+          roundComplete = false;
+          break;
+        }
+        roundProfits.push(gain);
+      }
+    } catch {
+      failure = "decision-error";
+      roundComplete = false;
+    }
+    if (!roundComplete) break;
+    for (const [index, gain] of roundProfits.entries()) profits[index].push(gain);
+    completed++;
+  }
+  const samples = completed;
+  const summaries = candidates.map((candidate, index) => ({
+    action: candidate.action,
+    amount: candidate.amount,
+    averageProfit: mean(profits[index]),
+    samples: profits[index].length
+  }));
+  const summariesOrUndefined = samples > 0 ? summaries : void 0;
+  if (failure === "unsupported-state") return finish("skipped", "unsupported-state", original, samples);
+  if (failure) return finish("failed", failure, original, samples, summariesOrUndefined);
+  if (samples < config.minSamples) {
+    return finish("skipped", timedOut ? "timeout" : "insufficient-samples", original, samples, summariesOrUndefined);
+  }
+  if (args.signal?.aborted) {
+    return finish("skipped", "timeout", original, samples, summariesOrUndefined);
+  }
+  const averages = summaries.map((summary) => summary.averageProfit);
+  let bestIndex = 0;
+  for (let index = 1; index < averages.length; index++) {
+    if (averages[index] > averages[bestIndex]) bestIndex = index;
+  }
+  const advantage = averages[bestIndex] - averages[originalIndex];
+  let changed = false;
+  if (bestIndex !== originalIndex && advantage > config.advantageThreshold) {
+    const batchSize = Math.max(1, Math.floor(config.batchSize));
+    const batches = Math.floor(samples / batchSize);
+    let winningBatches = 0;
+    for (let batch = 0; batch < batches; batch++) {
+      const start = batch * batchSize;
+      const end = start + batchSize;
+      if (mean(profits[bestIndex].slice(start, end)) > mean(profits[originalIndex].slice(start, end))) {
+        winningBatches++;
+      }
+    }
+    const ratio = batches > 0 ? winningBatches / batches : 0;
+    changed = ratio >= config.batchWinRatio;
+  }
+  const action = changed ? candidates[bestIndex] : original;
+  return {
+    status: changed ? "changed" : "kept",
+    action: { ...action },
+    original: { ...original },
+    changed,
+    samples,
+    durationMs: performance.now() - startedAt,
+    candidates: summaries
+  };
+}
+
 // src/app/ai/engine/botAction.ts
 function safeBotAction(validActions) {
   if (validActions.includes("check")) return "check";
@@ -2862,7 +3587,16 @@ function applyTalibusAction(proposed, validActions, execute, decideJax, startedA
   if (proposed?.source === "talibus") {
     const jax = tryBotDecision(decideJax);
     if (jax && execute(jax.action, jax.amount)) {
-      return { action: jax.action, amount: jax.amount, source: "jax-fallback", reason: "engine-rejected", durationMs: performance.now() - startedAt };
+      return {
+        action: jax.action,
+        amount: jax.amount,
+        source: "jax-fallback",
+        reason: "engine-rejected",
+        durationMs: performance.now() - startedAt,
+        insights: jax.insights,
+        reasoning: jax.reasoning,
+        confidence: jax.confidence
+      };
     }
   }
   const action = safeBotAction(validActions);
@@ -2905,7 +3639,16 @@ var AIDecisionService = class _AIDecisionService {
     const elapsed = () => performance.now() - startedAt;
     const fallback = (reason) => {
       const jax = tryBotDecision(() => this.decideAction(snapshot, playerId, validActions));
-      return jax ? { action: jax.action, amount: jax.amount, source: "jax-fallback", reason, durationMs: elapsed() } : { action: safeBotAction(validActions), amount: 0, source: "safe-fallback", reason, durationMs: elapsed() };
+      return jax ? {
+        action: jax.action,
+        amount: jax.amount,
+        source: "jax-fallback",
+        reason,
+        durationMs: elapsed(),
+        insights: jax.insights,
+        reasoning: jax.reasoning,
+        confidence: jax.confidence
+      } : { action: safeBotAction(validActions), amount: 0, source: "safe-fallback", reason, durationMs: elapsed() };
     };
     const inferred = await this.inferTalibusDistribution(snapshot, playerId, validActions, options);
     if ("reason" in inferred) return fallback(inferred.reason);
@@ -2919,6 +3662,84 @@ var AIDecisionService = class _AIDecisionService {
     }
     const { action, amount } = distribution[distribution.length - 1];
     return { action, amount, source: "talibus", distribution, durationMs: elapsed() };
+  }
+  /**
+   * Talibus+：先走原模型决策，只有模型可用时才在同一局面上做多街搜索。
+   * 搜索失败、超时、样本不足或无法还原时，原动作与分布保持不变。
+   */
+  async decideTalibusPlusAction(snapshot, playerId, validActions, options) {
+    options.signal?.throwIfAborted();
+    const startedAt = performance.now();
+    const original = await this.decideBotAction(snapshot, playerId, validActions, options);
+    if (original.source !== "talibus" || !options.infer) return original;
+    if (options.signal?.aborted) return original;
+    const originalChoice = { action: original.action, amount: original.amount };
+    let result;
+    try {
+      result = await searchTalibusAction({
+        snapshot,
+        playerId,
+        validActions,
+        original: originalChoice,
+        infer: options.infer,
+        random: options.random ?? Math.random,
+        signal: options.signal,
+        config: options.search,
+        sampleWorld: options.sampleWorld
+      });
+    } catch {
+      result = {
+        status: "failed",
+        reason: "decision-error",
+        action: originalChoice,
+        original: originalChoice,
+        changed: false,
+        samples: 0,
+        durationMs: performance.now() - startedAt
+      };
+    }
+    const search = this.buildTalibusSearchMetadata(result);
+    const durationMs = performance.now() - startedAt;
+    if (result.changed && !this.isLegalSearchChoice(result.action, snapshot, playerId, validActions)) {
+      return {
+        ...original,
+        durationMs,
+        search: { ...search, status: "failed", reason: "engine-rejected", changed: false }
+      };
+    }
+    if (!result.changed) return { ...original, durationMs, search };
+    return {
+      ...original,
+      action: result.action.action,
+      amount: result.action.amount,
+      durationMs,
+      search
+    };
+  }
+  buildTalibusSearchMetadata(result) {
+    return {
+      status: result.status,
+      reason: result.reason,
+      original: result.original,
+      samples: result.samples,
+      changed: result.changed,
+      durationMs: result.durationMs,
+      candidates: result.candidates?.map((candidate) => ({
+        action: candidate.action,
+        amount: candidate.amount,
+        averageProfit: candidate.averageProfit,
+        samples: candidate.samples
+      }))
+    };
+  }
+  isLegalSearchChoice(choice, snapshot, playerId, validActions) {
+    if (!validActions.includes(choice.action)) return false;
+    const player = snapshot.players.find((candidate) => candidate.id === playerId);
+    if (!player) return false;
+    if (choice.action !== "raise") return choice.amount === 0;
+    const maxRaise = Math.max(0, player.chips - (snapshot.currentBet - player.chipsInPot));
+    const minRaise = Math.min(snapshot.lastRaiseSize || snapshot.blinds.big, maxRaise);
+    return choice.amount >= minRaise && choice.amount <= maxRaise;
   }
   /** Read-only suggestion: returns the model's most likely legal action without executing it. */
   async decideSuggestionAction(snapshot, playerId, validActions, options) {
@@ -3150,35 +3971,6 @@ var AIDecisionService = class _AIDecisionService {
   }
 };
 
-// src/app/services/potPayouts.ts
-import pokersolver3 from "pokersolver";
-function solveShowdownHand(player, communityCards) {
-  const cards = [...player.cards, ...communityCards].map(({ rank, suit }) => `${rank === "10" ? "T" : rank}${suit[0]}`);
-  return pokersolver3.Hand.solve(cards);
-}
-function allocateShowdownPots(layers, solvedHands, seatOrder) {
-  const payouts = /* @__PURE__ */ new Map();
-  const credit = (playerId, amount) => payouts.set(playerId, (payouts.get(playerId) || 0) + amount);
-  const pots = inheritMatchedPotEligibility(layers, solvedHands.keys()).map((pot, index) => {
-    if (pot.isUncalled) {
-      credit(pot.eligiblePlayerIds[0], pot.amount);
-      return { ...pot, winnerIds: [pot.eligiblePlayerIds[0]] };
-    }
-    if (pot.eligiblePlayerIds.length === 0) return { ...layers[index], winnerIds: [] };
-    const hands = pot.eligiblePlayerIds.map((id) => solvedHands.get(id));
-    const winners = pokersolver3.Hand.winners(hands);
-    const winnerIds = pot.eligiblePlayerIds.filter((id) => winners.includes(solvedHands.get(id)));
-    if (pot.amount > 0 && winnerIds.length > 0) {
-      const ordered = [...winnerIds].sort((a, b) => seatOrder.indexOf(a) - seatOrder.indexOf(b));
-      const share = Math.floor(pot.amount / ordered.length);
-      const remainder = pot.amount - share * ordered.length;
-      ordered.forEach((id, index2) => credit(id, share + Number(index2 < remainder)));
-    }
-    return { ...pot, winnerIds };
-  });
-  return { pots, payouts };
-}
-
 // server/talibusRuntime.ts
 import { Worker } from "worker_threads";
 var MAX_WAITING = 8;
@@ -3276,31 +4068,6 @@ function createTalibusServerRuntime() {
   };
   return { infer, close };
 }
-
-// src/app/utils/showdownUtils.ts
-var uniqueNumbers = (values) => Array.from(new Set(values));
-var getContestedPots = (pots) => {
-  return pots.filter((pot) => !pot.isUncalled && (pot.eligiblePlayerIds?.length || 0) > 1);
-};
-var getShowdownDisplayWinnerIds = (pots = [], payouts = []) => {
-  const contestedPots = getContestedPots(pots);
-  const sourcePots = contestedPots.length > 0 ? contestedPots : pots.filter((pot) => !pot.isUncalled);
-  const winnerIds = uniqueNumbers(sourcePots.flatMap((pot) => pot.winnerIds || []));
-  if (winnerIds.length > 0 || pots.length > 0) {
-    return winnerIds;
-  }
-  return uniqueNumbers(
-    payouts.filter((payout) => payout.amount > 0).map((payout) => payout.playerId)
-  );
-};
-var getPrimaryShowdownWinnerId = (pots = [], payouts = []) => {
-  const winnerIds = getShowdownDisplayWinnerIds(pots, payouts);
-  return winnerIds.length === 1 ? winnerIds[0] : null;
-};
-var getWinnerIdSetForHandResults = (pots = [], fallbackWinnerIds = []) => {
-  const winnerIds = pots.length > 0 ? getShowdownDisplayWinnerIds(pots) : uniqueNumbers(fallbackWinnerIds);
-  return new Set(winnerIds);
-};
 
 // server/createPokerServer.ts
 var __filename = fileURLToPath(import.meta.url);

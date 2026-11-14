@@ -318,7 +318,7 @@
     "rangeMode": "jax"
   },
   "firstInference": {
-    "ms": 254.9941,
+    "ms": 233.91660000000002,
     "succeeded": true
   },
   "policySummaries": {
@@ -445,12 +445,12 @@
         },
         "searchAttempts": 107,
         "searchDurations": {
-          "p50Ms": 1490.276199999993,
-          "p95Ms": 3635.1172000000006,
-          "maxMs": 6006.1701
+          "p50Ms": 1051.1799000000028,
+          "p95Ms": 1820.9890999999989,
+          "maxMs": 2025.5539000000063
         },
         "searchSamples": {
-          "min": 31,
+          "min": 32,
           "p50": 32,
           "max": 32
         },
@@ -703,5 +703,5 @@
     }
   ],
   "capturedChanges": 5,
-  "wallClockMs": 190246.08990000002
+  "wallClockMs": 115764.7576
 }
