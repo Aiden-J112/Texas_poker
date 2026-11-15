@@ -3101,6 +3101,126 @@ function settleShowdownHand(game) {
   game.settlePayouts(settlement.payouts);
 }
 
+// src/app/ai/learning/opponentMemory.ts
+var STREET_LABELS = {
+  betting: "preflop",
+  flop: "flop",
+  turn: "turn",
+  river: "river"
+};
+function opponentMemoryStreet(stage) {
+  return STREET_LABELS[stage] ?? null;
+}
+function opponentMemoryPhase(street) {
+  return street === "preflop" ? "preflop" : "postflop";
+}
+
+// src/app/ai/talibus/memoryAdjustment.ts
+var DEFAULT_OPPONENT_MEMORY_TUNING = {
+  maxMassShift: 0.5,
+  priorStrength: 6,
+  pressureScale: 0.35,
+  recencyHalfLifeHands: 10
+};
+var clamp2 = (value, minimum, maximum) => Math.min(maximum, Math.max(minimum, value));
+function recencyWeight(hand, currentHand, halfLifeHands) {
+  const age = Math.max(0, currentHand - hand);
+  return Math.pow(0.5, age / Math.max(1, halfLifeHands));
+}
+function evidenceStrength(weight, priorStrength) {
+  const prior = Math.max(0, priorStrength);
+  return weight <= 0 ? 0 : weight / (weight + prior);
+}
+function describeOpponentEvidence(memory, context, tuning = DEFAULT_OPPONENT_MEMORY_TUNING) {
+  const player = memory.players.find((entry) => entry.playerId === context.playerId);
+  if (!player) return null;
+  const phase = player[context.phase];
+  const fold = estimateFoldTendency(phase.pressure, context, tuning);
+  const aggression = context.canRaise ? estimateAggressionTendency(phase.aggression, context.currentHand, tuning) : null;
+  return fold || aggression ? { fold, aggression } : null;
+}
+function estimateFoldTendency(stats, context, tuning = DEFAULT_OPPONENT_MEMORY_TUNING) {
+  const scale = Math.max(0.01, tuning.pressureScale);
+  let weight = 0;
+  let foldWeight = 0;
+  for (const observation of stats.observations) {
+    if (observation.hand > context.currentHand) continue;
+    const distance = (observation.pressure - context.pressure) / scale;
+    const sampleWeight = recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands) / (1 + distance * distance);
+    weight += sampleWeight;
+    if (observation.folded) foldWeight += sampleWeight;
+  }
+  if (weight <= 1e-9) return null;
+  return {
+    rate: foldWeight / weight,
+    samples: stats.observations.length,
+    opportunities: stats.opportunities,
+    weight,
+    strength: evidenceStrength(weight, tuning.priorStrength)
+  };
+}
+function estimateAggressionTendency(stats, currentHand, tuning = DEFAULT_OPPONENT_MEMORY_TUNING) {
+  let weight = 0;
+  let raiseWeight = 0;
+  for (const observation of stats.observations) {
+    if (observation.hand > currentHand) continue;
+    const sampleWeight = recencyWeight(observation.hand, currentHand, tuning.recencyHalfLifeHands);
+    weight += sampleWeight;
+    if (observation.raised) raiseWeight += sampleWeight;
+  }
+  if (weight <= 1e-9) return null;
+  return {
+    rate: raiseWeight / weight,
+    samples: stats.observations.length,
+    opportunities: stats.opportunities,
+    weight,
+    strength: evidenceStrength(weight, tuning.priorStrength)
+  };
+}
+function adjustOpponentDistribution(distribution, memory, context, tuning = DEFAULT_OPPONENT_MEMORY_TUNING) {
+  const evidence = describeOpponentEvidence(memory, context, tuning);
+  if (!evidence) return distribution;
+  const fold = evidence.fold;
+  const aggression = evidence.aggression;
+  const total = distribution.reduce((sum, entry) => sum + Math.max(0, entry.probability), 0);
+  if (!(total > 1e-9)) return distribution;
+  const sumMass = (predicate) => distribution.reduce((sum, entry) => predicate(entry) ? sum + entry.probability : sum, 0);
+  const foldMass = sumMass((entry) => entry.action === "fold");
+  const raiseMass = sumMass((entry) => entry.action === "raise");
+  const continueMass = total - foldMass;
+  let targetFoldMass = foldMass;
+  if (fold && foldMass > 1e-9 && continueMass > 1e-9) {
+    const shift = clamp2(
+      (fold.rate - foldMass / total) * fold.strength,
+      -tuning.maxMassShift,
+      tuning.maxMassShift
+    );
+    targetFoldMass = clamp2(foldMass + shift * total, 0, total);
+  }
+  const remaining = total - targetFoldMass;
+  let targetRaiseMass = continueMass > 1e-9 ? raiseMass / continueMass * remaining : 0;
+  if (aggression && raiseMass > 1e-9 && continueMass - raiseMass > 1e-9 && remaining > 1e-9) {
+    const baseRaiseShare = raiseMass / continueMass;
+    const shift = clamp2(
+      (aggression.rate - baseRaiseShare) * aggression.strength,
+      -tuning.maxMassShift,
+      tuning.maxMassShift
+    );
+    targetRaiseMass = clamp2(remaining * (baseRaiseShare + shift), 0, remaining);
+  }
+  const targetOtherMass = remaining - targetRaiseMass;
+  const otherMass = continueMass - raiseMass;
+  const scaleFold = foldMass > 1e-9 ? targetFoldMass / foldMass : 1;
+  const scaleRaise = raiseMass > 1e-9 ? targetRaiseMass / raiseMass : 1;
+  const scaleOther = otherMass > 1e-9 ? targetOtherMass / otherMass : 1;
+  const adjusted = distribution.map((entry) => ({
+    ...entry,
+    probability: entry.probability * (entry.action === "fold" ? scaleFold : entry.action === "raise" ? scaleRaise : scaleOther)
+  }));
+  const adjustedTotal = adjusted.reduce((sum, entry) => sum + entry.probability, 0);
+  return adjustedTotal > 1e-9 ? adjusted.map((entry) => ({ ...entry, probability: entry.probability / adjustedTotal })) : distribution;
+}
+
 // src/app/ai/talibus/search.ts
 var DEFAULT_TALIBUS_PLUS_CONFIG = {
   rounds: 32,
@@ -3353,7 +3473,50 @@ function pickDistributionAction(distribution, random) {
   const last = distribution[distribution.length - 1];
   return { action: last.action, amount: last.amount };
 }
-async function playToSettlement(game, infer, random, signal, config, deadline) {
+function adjustForOpponentMemory(game, distribution, playerId, validActions, memory) {
+  const street = opponentMemoryStreet(game.getState());
+  if (!street) return distribution;
+  const snapshot = game.getSnapshot();
+  const player = snapshot.players.find((candidate) => candidate.id === playerId);
+  if (!player) return distribution;
+  const amountToCall = Math.max(0, snapshot.currentBet - player.chipsInPot);
+  const phase = opponentMemoryPhase(street);
+  const context = {
+    playerId,
+    phase,
+    pressure: snapshot.pot > 0 ? amountToCall / snapshot.pot : 0,
+    canRaise: validActions.includes("raise"),
+    currentHand: memory.currentHand
+  };
+  const evidence = describeOpponentEvidence(memory.memory, context, memory.tuning);
+  if (!evidence) return distribution;
+  memory.usage.adjustments += 1;
+  memory.usage.opponents.add(playerId);
+  const reference = (stat, estimate) => {
+    if (!estimate) return;
+    const key = `${playerId}:${phase}:${stat}`;
+    const existing = memory.usage.references.get(key);
+    if (!existing || estimate.samples > existing.samples) {
+      memory.usage.references.set(key, {
+        playerId,
+        phase,
+        stat,
+        rate: estimate.rate,
+        samples: estimate.samples,
+        opportunities: estimate.opportunities,
+        strength: estimate.strength
+      });
+    }
+  };
+  reference("fold", evidence.fold);
+  reference("aggression", evidence.aggression);
+  const adjusted = adjustOpponentDistribution(distribution, memory.memory, context, memory.tuning);
+  if (adjusted.some((entry, index) => Math.abs(entry.probability - distribution[index].probability) > 1e-12)) {
+    memory.usage.shifted += 1;
+  }
+  return adjusted;
+}
+async function playToSettlement(game, infer, random, signal, config, deadline, memory) {
   let steps = 0;
   while (game.getState() !== "showdown") {
     if (game.getState() === "waiting") return { ok: false, reason: "unsupported-state" };
@@ -3375,7 +3538,8 @@ async function playToSettlement(game, infer, random, signal, config, deadline) {
     if (!encoded || encoded.actions.size === 0) return { ok: false, reason: "decision-error" };
     const distribution = await inferDistribution(encoded, infer, signal, deadline, config.inferenceTimeoutMs);
     if ("reason" in distribution) return { ok: false, reason: distribution.reason };
-    const choice = pickDistributionAction(distribution, random);
+    const adjusted = memory && current.id !== memory.searcherId ? adjustForOpponentMemory(game, distribution, current.id, validActions, memory) : distribution;
+    const choice = pickDistributionAction(adjusted, random);
     if (!applyAction(game, current.id, choice)) return { ok: false, reason: "engine-rejected" };
     advanceAfterAction(game);
     steps++;
@@ -3392,6 +3556,18 @@ async function searchTalibusAction(args) {
   const deadline = config.timeLimitMs === void 0 ? Number.POSITIVE_INFINITY : startedAt + Math.max(0, config.timeLimitMs);
   const deadlineReached = () => args.signal?.aborted || performance.now() >= deadline;
   const original = { ...args.original };
+  const memory = args.opponentMemory && typeof args.currentHand === "number" ? {
+    searcherId: args.playerId,
+    memory: args.opponentMemory,
+    currentHand: args.currentHand,
+    tuning: { ...DEFAULT_OPPONENT_MEMORY_TUNING, ...args.memoryTuning },
+    usage: {
+      adjustments: 0,
+      shifted: 0,
+      opponents: /* @__PURE__ */ new Set(),
+      references: /* @__PURE__ */ new Map()
+    }
+  } : void 0;
   const finish = (status, reason, action = original, samples2 = 0, candidates2) => {
     const finishedAt = performance.now();
     if (args.signal?.aborted || finishedAt >= deadline) {
@@ -3407,7 +3583,17 @@ async function searchTalibusAction(args) {
       changed: action.action !== original.action || action.amount !== original.amount,
       samples: samples2,
       durationMs: finishedAt - startedAt,
-      ...candidates2 ? { candidates: candidates2 } : {}
+      ...candidates2 ? { candidates: candidates2 } : {},
+      ...memory ? {
+        memory: {
+          adjustments: memory.usage.adjustments,
+          shifted: memory.usage.shifted,
+          opponents: [...memory.usage.opponents].sort((left, right) => left - right),
+          references: [...memory.usage.references.values()].sort(
+            (left, right) => left.playerId - right.playerId || left.phase.localeCompare(right.phase) || left.stat.localeCompare(right.stat)
+          )
+        }
+      } : {}
     };
   };
   const actor = args.snapshot.players.find((player) => player.id === args.playerId);
@@ -3506,7 +3692,8 @@ async function searchTalibusAction(args) {
           args.random,
           args.signal,
           config,
-          deadline
+          deadline,
+          memory
         );
         if (!outcome.ok) {
           if (outcome.reason === "timeout") timedOut = true;
@@ -3709,7 +3896,10 @@ var AIDecisionService = class _AIDecisionService {
         random: options.random ?? Math.random,
         signal: options.signal,
         config: options.search,
-        sampleWorld: options.sampleWorld
+        sampleWorld: options.sampleWorld,
+        opponentMemory: options.opponentMemory,
+        currentHand: options.currentHand,
+        memoryTuning: options.memoryTuning
       });
     } catch {
       result = {
@@ -3753,7 +3943,8 @@ var AIDecisionService = class _AIDecisionService {
         amount: candidate.amount,
         averageProfit: candidate.averageProfit,
         samples: candidate.samples
-      }))
+      })),
+      memory: result.memory
     };
   }
   isLegalSearchChoice(choice, snapshot, playerId, validActions) {
