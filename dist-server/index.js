@@ -3136,7 +3136,7 @@ function describeOpponentEvidence(memory, context, tuning = DEFAULT_OPPONENT_MEM
   if (!player) return null;
   const phase = player[context.phase];
   const fold = estimateFoldTendency(phase.pressure, context, tuning);
-  const aggression = context.canRaise ? estimateAggressionTendency(phase.aggression, context.currentHand, tuning) : null;
+  const aggression = context.canRaise ? estimateContinuationRaiseTendency(phase.pressure, context, tuning) ?? estimateAggressionTendency(phase.aggression, context.currentHand, tuning) : null;
   return fold || aggression ? { fold, aggression } : null;
 }
 function estimateFoldTendency(stats, context, tuning = DEFAULT_OPPONENT_MEMORY_TUNING) {
@@ -3155,6 +3155,29 @@ function estimateFoldTendency(stats, context, tuning = DEFAULT_OPPONENT_MEMORY_T
     rate: foldWeight / weight,
     samples: stats.observations.length,
     opportunities: stats.opportunities,
+    weight,
+    strength: evidenceStrength(weight, tuning.priorStrength)
+  };
+}
+function estimateContinuationRaiseTendency(stats, context, tuning = DEFAULT_OPPONENT_MEMORY_TUNING) {
+  const scale = Math.max(0.01, tuning.pressureScale);
+  let weight = 0;
+  let raiseWeight = 0;
+  let samples = 0;
+  for (const observation of stats.observations) {
+    if (observation.continuation === null) continue;
+    if (observation.hand > context.currentHand) continue;
+    const distance = (observation.pressure - context.pressure) / scale;
+    const sampleWeight = recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands) / (1 + distance * distance);
+    weight += sampleWeight;
+    if (observation.continuation === "raise") raiseWeight += sampleWeight;
+    samples++;
+  }
+  if (weight <= 1e-9) return null;
+  return {
+    rate: raiseWeight / weight,
+    samples,
+    opportunities: stats.calls + stats.raises,
     weight,
     strength: evidenceStrength(weight, tuning.priorStrength)
   };
@@ -3219,6 +3242,26 @@ function adjustOpponentDistribution(distribution, memory, context, tuning = DEFA
   }));
   const adjustedTotal = adjusted.reduce((sum, entry) => sum + entry.probability, 0);
   return adjustedTotal > 1e-9 ? adjusted.map((entry) => ({ ...entry, probability: entry.probability / adjustedTotal })) : distribution;
+}
+
+// src/app/ai/talibus/seededRandom.ts
+function createSeededRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = Math.imul(state, 1664525) + 1013904223 >>> 0;
+    return state / 4294967296;
+  };
+}
+function seedFrom(...values) {
+  let hash = 2166136261 >>> 0;
+  for (const value of values) {
+    const normalized = Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
+    for (let shift = 0; shift < 32; shift += 8) {
+      hash ^= normalized >>> shift & 255;
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+  }
+  return hash >>> 0;
 }
 
 // src/app/ai/talibus/search.ts
@@ -3308,7 +3351,9 @@ function makeCumulativeWeights2(combos, evidence, boards, position) {
   return Number.isFinite(total) && total > 0 ? cumulative : void 0;
 }
 function sampleTalibusWorld(args) {
-  const { snapshot, playerId, random } = args;
+  const { snapshot, playerId } = args;
+  const random = args.seed === void 0 ? args.random : createSeededRandom(args.seed);
+  if (!random) return null;
   const hero = snapshot.players.find((player) => player.id === playerId);
   const opponents = activeOpponents(snapshot, playerId);
   const board = snapshot.communityCards;
@@ -3490,7 +3535,13 @@ function adjustForOpponentMemory(game, distribution, playerId, validActions, mem
   };
   const evidence = describeOpponentEvidence(memory.memory, context, memory.tuning);
   if (!evidence) return distribution;
+  const adjusted = adjustOpponentDistribution(distribution, memory.memory, context, memory.tuning);
+  const shifted = adjusted.some(
+    (entry, index) => Math.abs(entry.probability - distribution[index].probability) > 1e-12
+  );
+  if (!shifted) return distribution;
   memory.usage.adjustments += 1;
+  memory.usage.shifted += 1;
   memory.usage.opponents.add(playerId);
   const reference = (stat, estimate) => {
     if (!estimate) return;
@@ -3510,10 +3561,6 @@ function adjustForOpponentMemory(game, distribution, playerId, validActions, mem
   };
   reference("fold", evidence.fold);
   reference("aggression", evidence.aggression);
-  const adjusted = adjustOpponentDistribution(distribution, memory.memory, context, memory.tuning);
-  if (adjusted.some((entry, index) => Math.abs(entry.probability - distribution[index].probability) > 1e-12)) {
-    memory.usage.shifted += 1;
-  }
   return adjusted;
 }
 async function playToSettlement(game, infer, random, signal, config, deadline, memory) {
@@ -3644,12 +3691,14 @@ async function searchTalibusAction(args) {
     };
     let world;
     try {
+      const roundSeed = seedFrom(args.worldSeed ?? 0, round, args.playerId);
       world = args.sampleWorld ? args.sampleWorld(context) : sampleTalibusWorld({
         snapshot: visible,
         playerId: args.playerId,
-        random: args.random,
+        seed: roundSeed,
         rangeMode: config.rangeMode
       });
+      if (world) args.onWorld?.(round, world);
     } catch {
       failure = "decision-error";
       break;
@@ -3893,13 +3942,16 @@ var AIDecisionService = class _AIDecisionService {
         validActions,
         original: originalChoice,
         infer: options.infer,
-        random: options.random ?? Math.random,
+        // 搜索的动作抽样用独立随机流：原模型的动作 roll 不消耗它，
+        // 配对复核才能从同一种子从头复现同一次搜索的抽样输入。
+        random: options.searchRandom ?? options.random ?? Math.random,
         signal: options.signal,
         config: options.search,
         sampleWorld: options.sampleWorld,
         opponentMemory: options.opponentMemory,
         currentHand: options.currentHand,
-        memoryTuning: options.memoryTuning
+        memoryTuning: options.memoryTuning,
+        worldSeed: options.worldSeed
       });
     } catch {
       result = {
