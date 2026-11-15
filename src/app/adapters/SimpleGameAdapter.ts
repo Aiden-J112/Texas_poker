@@ -8,9 +8,14 @@ import {
   type TalibusSearchMetadata
 } from '../ai/engine/AIDecisionService';
 import { applyTalibusAction, safeBotAction, tryBotDecision } from '../ai/engine/botAction';
+import type { TalibusInference } from '../ai/talibus/policy';
 import { AIConfig } from '../ai/config/aiConfig';
 import { type BotProfileId, getRuleProfileId, getSuggestionProfileId, normalizeBotProfileId, resizeBotProfiles } from '../ai/config/aiProfiles';
-import { OpponentMemory, opponentMemoryStreet } from '../ai/learning/opponentMemory';
+import { OpponentMemory, opponentMemoryStreet, type OpponentMemorySnapshot } from '../ai/learning/opponentMemory';
+import type { TalibusMemoryPairReview } from '../ai/talibus/memoryPairReview';
+import { runMemoryPairReview } from '../ai/talibus/memoryPairReview';
+import { isMemoryEnabledForSeat, memorySearchContext, normalizeMemorySeats } from '../ai/talibus/memorySeatPolicy';
+import { decisionSeed } from '../ai/talibus/seededRandom';
 import { GameStateManager } from '../services/GameStateManager';
 import { computeShowdownSettlement, type ShowdownSettlement } from '../services/showdownSettlement';
 import type { LocalGameOptions } from '../types/localGameOptions';
@@ -18,6 +23,11 @@ import type { PublicHandAction } from '../types/gameTypes';
 import { getPrimaryShowdownWinnerId } from '../utils/showdownUtils';
 
 type ShowdownSummary = ShowdownSettlement;
+
+/** 配对复核默认总预算：一次决策里搜索与复核共享这个额度。 */
+const DEFAULT_MEMORY_PAIR_BUDGET_MS = 6000;
+/** 剩余预算低于这个值时直接跳过复核，绝不为了复盘拖慢出牌。 */
+const MIN_MEMORY_PAIR_BUDGET_MS = 400;
 
 export interface TalibusStats {
   model: number;
@@ -27,6 +37,14 @@ export interface TalibusStats {
   searchKept: number;
   searchIncomplete: number;
   modelFallback: number;
+  /** 本手搜索中真正参考到对手记忆的决策数。 */
+  memoryReferenced: number;
+  /** 同条件配对复核确认记忆改变了最终动作的次数。 */
+  memoryPairConfirmed: number;
+  /** 配对完成但两侧动作相同的次数（记忆未改变最终动作）。 */
+  memoryPairUnconfirmed: number;
+  /** 预算不足或超时导致配对没跑完的次数（归因未确认）。 */
+  memoryPairSkipped: number;
   last: TalibusDecision | null;
 }
 
@@ -68,6 +86,8 @@ export interface BotDecisionRecord {
   fallbackReason?: TalibusFallbackReason;
   durationMs?: number;
   search?: TalibusSearchMetadata;
+  /** 同条件配对复核结果；只有确认改选时才说明记忆改变了最终动作。 */
+  memoryPair?: TalibusMemoryPairReview;
 }
 
 type BotDecisionContext = Pick<BotDecisionRecord, 'playerId' | 'playerName' | 'stage' | 'actionIndex'>;
@@ -107,6 +127,8 @@ interface AdapterState {
   humanValidActions: string[];
   humanSuggestion: HumanSuggestion | null;
   botProfiles: BotProfileId[];
+  /** 逐座位「对手记忆」开关，与 `botProfiles` 同序；默认全关。 */
+  memorySeats: boolean[];
   talibusStats: TalibusStats | null;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
@@ -122,6 +144,8 @@ interface PlayerSetup {
   botCount: number;
   aiConfig?: AIConfig;
   botProfiles?: BotProfileId[];
+  /** 逐座位「对手记忆」开关，按 Bot 槽位排列；缺省视为全部关闭。 */
+  memorySeats?: boolean[];
 }
 
 export class SimpleGameAdapter {
@@ -140,6 +164,10 @@ export class SimpleGameAdapter {
     searchKept: 0,
     searchIncomplete: 0,
     modelFallback: 0,
+    memoryReferenced: 0,
+    memoryPairConfirmed: 0,
+    memoryPairUnconfirmed: 0,
+    memoryPairSkipped: 0,
     last: null
   };
   private suggestion: HumanSuggestion | null = null;
@@ -153,11 +181,14 @@ export class SimpleGameAdapter {
   /** 同桌共享的逐玩家对手记忆；重新开桌时清空。 */
   private readonly opponentMemory = new OpponentMemory();
   private handCounter = 0;
+  /** 每次重开桌自增；手数会在重开桌后回到同值，配对复核靠它区分新旧牌桌。 */
+  private tableEpoch = 0;
   private resolvedShowdownHandCounter = -1;
   private currentSetup: PlayerSetup = {
     seatCount: 3,
     botCount: 2,
-    botProfiles: resizeBotProfiles(undefined, 2)
+    botProfiles: resizeBotProfiles(undefined, 2),
+    memorySeats: []
   };
 
   constructor(private readonly options: LocalGameOptions = {}) {
@@ -344,6 +375,7 @@ export class SimpleGameAdapter {
       humanValidActions,
       humanSuggestion,
       botProfiles: [...(this.currentSetup.botProfiles ?? [])],
+      memorySeats: normalizeMemorySeats(this.currentSetup.memorySeats, this.currentSetup.botCount),
       talibusStats: this.currentSetup.botProfiles?.some(
         profile => profile === 'talibus' || profile === 'talibus-plus'
       ) ? { ...this.talibusStats } : null,
@@ -563,10 +595,17 @@ export class SimpleGameAdapter {
     const validActions = this.gameStateManager.getValidActions(playerId);
     if (!validActions.length) return;
     const handAtStart = this.handCounter;
+    const tableAtStart = this.tableEpoch;
     const context = this.buildDecisionContext(playerId, snapshot);
     const botProfile = this.getBotProfileForPlayer(playerId);
 
     const isTalibusPlus = botProfile === 'talibus-plus';
+    const memoryEnabled = isMemoryEnabledForSeat(
+      this.currentSetup.memorySeats ?? [],
+      botProfile,
+      playerId
+    );
+    const memorySnapshot = memoryEnabled ? this.opponentMemory.getSnapshot() : null;
     const turn = new AbortController();
     this.pendingBotTurn = turn;
     try {
@@ -579,8 +618,7 @@ export class SimpleGameAdapter {
             ...this.options.talibus,
             search: this.options.talibusSearch,
             signal: turn.signal,
-            opponentMemory: this.opponentMemory.getSnapshot(),
-            currentHand: this.handCounter
+            ...(memorySnapshot ? memorySearchContext(memorySnapshot, this.handCounter) : {})
           })
         : this.botDecisionService.decideBotAction(snapshot, playerId, validActions, {
             ...this.options.talibus,
@@ -589,8 +627,9 @@ export class SimpleGameAdapter {
       ).catch(() => null);
 
       // 搜索开始后换手/重置/退出都可能发生：过期结果绝不能再落到牌桌上。
+      // 手数在重新开桌后会回到同值，因此还要比对牌桌代次。
       if (this.pendingBotTurn !== turn || turn.signal.aborted) return;
-      if (this.handCounter !== handAtStart) return;
+      if (this.handCounter !== handAtStart || this.tableEpoch !== tableAtStart) return;
       if (this.gameStateManager.getCurrentPlayer()?.id !== playerId) return;
       const state = this.gameStateManager.getState();
       if (state === 'waiting' || state === 'showdown' || this.gameStateManager.isBettingRoundComplete()) return;
@@ -602,7 +641,7 @@ export class SimpleGameAdapter {
         startedAt
       );
       if (!applied) return;
-      this.recordTalibusDecision(context, botProfile, applied, validActions);
+      const record = this.recordTalibusDecision(context, botProfile, applied, validActions);
       this.talibusStats[applied.source === 'talibus' ? 'model' : 'fallback']++;
       this.recordTalibusSearchStats(applied, botProfile);
       this.talibusStats.last = applied;
@@ -610,6 +649,20 @@ export class SimpleGameAdapter {
       if (this.pendingBotTurn !== turn) return;
       this.pendingBotTurn = null;
       this.progressAfterSuccessfulAction();
+
+      // 出牌已完成，配对复核只用剩余预算在后台补归因；超时/预算不足都不影响本回合。
+      if (memoryEnabled && memorySnapshot && applied.search?.memory?.adjustments) {
+        void this.reviewMemoryPair(record, {
+          snapshot,
+          playerId,
+          validActions,
+          original: applied.search.original,
+          memorySnapshot,
+          currentHand: handAtStart,
+          searchDurationMs: performance.now() - startedAt,
+          seed: decisionSeed(handAtStart, playerId, context.actionIndex)
+        });
+      }
     } catch (error) {
       if (!turn.signal.aborted) console.error('Talibus turn failed:', error);
     } finally {
@@ -663,7 +716,7 @@ export class SimpleGameAdapter {
     botProfile: BotProfileId,
     applied: TalibusDecision,
     validActions: readonly string[]
-  ): void {
+  ): BotDecisionRecord {
     const record: BotDecisionRecord = {
       ...context,
       botProfile,
@@ -694,6 +747,72 @@ export class SimpleGameAdapter {
     }
 
     this.botDecisions.push(record);
+    return record;
+  }
+
+  /**
+   * 用本回合实际搜索之后的剩余预算，对同一次决策做记忆/基线配对复核。
+   * 复核结果回填到已经入列的决策记录上；预算不足、超时或过期都不改变已经出牌的动作。
+   */
+  private async reviewMemoryPair(
+    record: BotDecisionRecord,
+    args: {
+      snapshot: ReturnType<GameStateManager['getSnapshot']>;
+      playerId: number;
+      validActions: readonly string[];
+      original: { action: AIAction; amount: number };
+      memorySnapshot: OpponentMemorySnapshot;
+      currentHand: number;
+      searchDurationMs: number;
+      seed: number;
+    }
+  ): Promise<void> {
+    const options = this.options.memoryPairReview;
+    if (options?.enabled === false) return;
+    // 没有推理入口时搜索本身走回退，配对复核没有可比较的对象。
+    const infer = this.options.talibus?.infer;
+    if (!infer) return;
+
+    // 本回合总预算取搜索时限；搜索未设时限时退回配对复核自己的预算。
+    const turnBudgetMs = this.options.talibusSearch?.timeLimitMs ?? DEFAULT_MEMORY_PAIR_BUDGET_MS;
+    const totalBudgetMs = Math.min(options?.budgetMs ?? turnBudgetMs, turnBudgetMs);
+    const remainingMs = Math.floor(totalBudgetMs - args.searchDurationMs);
+    const handAtReview = this.handCounter;
+    const tableAtReview = this.tableEpoch;
+
+    if (remainingMs < MIN_MEMORY_PAIR_BUDGET_MS) {
+      this.recordMemoryPair(record, { status: 'skipped', reason: 'budget', budgetMs: Math.max(0, remainingMs), durationMs: 0 });
+      return;
+    }
+
+    const review = await runMemoryPairReview({
+      snapshot: args.snapshot,
+      playerId: args.playerId,
+      validActions: args.validActions,
+      original: args.original,
+      infer,
+      config: this.options.talibusSearch,
+      opponentMemory: args.memorySnapshot,
+      currentHand: args.currentHand,
+      budgetMs: remainingMs,
+      seed: args.seed
+    });
+    // 换手或重开桌后迟到的复核结果只用于归因，不再改写新回合的记录。
+    // tableEpoch 覆盖「重开桌后手数回到同值」的情况。
+    if (this.handCounter !== handAtReview || this.tableEpoch !== tableAtReview) return;
+    this.recordMemoryPair(record, review);
+  }
+
+  private recordMemoryPair(record: BotDecisionRecord, review: TalibusMemoryPairReview): void {
+    record.memoryPair = review;
+    if (review.status === 'confirmed') {
+      this.talibusStats.memoryPairConfirmed++;
+    } else if (review.status === 'unconfirmed') {
+      this.talibusStats.memoryPairUnconfirmed++;
+    } else {
+      this.talibusStats.memoryPairSkipped++;
+    }
+    this.notifyUpdate();
   }
 
   private recordTalibusSearchStats(applied: TalibusDecision, botProfile: BotProfileId): void {
@@ -709,6 +828,7 @@ export class SimpleGameAdapter {
     } else {
       this.talibusStats.searchIncomplete++;
     }
+    if (search.memory?.adjustments) this.talibusStats.memoryReferenced++;
   }
 
   private cancelBotTurn(): void {
@@ -1011,12 +1131,17 @@ export class SimpleGameAdapter {
       searchKept: 0,
       searchIncomplete: 0,
       modelFallback: 0,
+      memoryReferenced: 0,
+      memoryPairConfirmed: 0,
+      memoryPairUnconfirmed: 0,
+      memoryPairSkipped: 0,
       last: null
     };
     this.gameStateManager.reset();
     this.showdownSummary = null;
     this.resolvedShowdownHandCounter = -1;
     this.handCounter = 0;
+    this.tableEpoch += 1;
     this.opponentMemory.reset();
     this.seedPlayers(normalized);
 
@@ -1032,7 +1157,13 @@ export class SimpleGameAdapter {
     const maxBots = seatCount - 1;
     const botCount = Math.min(maxBots, Math.max(0, Math.floor(rawBotCount)));
     const botProfiles = resizeBotProfiles(setup.botProfiles, botCount);
-    return { seatCount, botCount, aiConfig: setup.aiConfig, botProfiles };
+    return {
+      seatCount,
+      botCount,
+      aiConfig: setup.aiConfig,
+      botProfiles,
+      memorySeats: normalizeMemorySeats(setup.memorySeats, botCount)
+    };
   }
 
   private getBotProfileForPlayer(playerId: number): BotProfileId {
@@ -1063,7 +1194,8 @@ export class SimpleGameAdapter {
   }
 
   resetGame() {
-    this.applySetup(this.currentSetup, true);
+    // 重新开桌：对手记忆连同开关一起回到默认关闭，保证下一桌从路线一起步。
+    this.applySetup({ ...this.currentSetup, memorySeats: [] }, true);
   }
 
   private resolveShowdownIfNeeded(snapshot: ReturnType<GameStateManager['getSnapshot']>) {

@@ -50,8 +50,10 @@ export interface OpponentAdjustmentContext {
 export interface MemoryEstimate {
   /** 观察加权的倾向比例。 */
   rate: number;
-  /** 原始观察条数。 */
+  /** 参与加权的观察条数（受观察窗口上限约束）。 */
   samples: number;
+  /** 该类机会的累计次数，用于区分「样本窗口」与「实际观察机会」。 */
+  opportunities: number;
   /** 按压力相似度与新旧程度折算后的有效权重。 */
   weight: number;
   /** 证据强度（0-1），用于控制调整幅度。 */
@@ -71,6 +73,27 @@ function evidenceStrength(weight: number, priorStrength: number): number {
   return weight <= 0 ? 0 : weight / (weight + prior);
 }
 
+export interface OpponentEvidenceDescription {
+  fold: MemoryEstimate | null;
+  aggression: MemoryEstimate | null;
+}
+
+/** 只读描述当前决策点可用的对手证据，供复盘与校准统计使用。 */
+export function describeOpponentEvidence(
+  memory: OpponentMemorySnapshot,
+  context: OpponentAdjustmentContext,
+  tuning: OpponentMemoryTuning = DEFAULT_OPPONENT_MEMORY_TUNING
+): OpponentEvidenceDescription | null {
+  const player = memory.players.find(entry => entry.playerId === context.playerId);
+  if (!player) return null;
+  const phase = player[context.phase];
+  const fold = estimateFoldTendency(phase.pressure, context, tuning);
+  const aggression = context.canRaise
+    ? estimateAggressionTendency(phase.aggression, context.currentHand, tuning)
+    : null;
+  return fold || aggression ? { fold, aggression } : null;
+}
+
 /** 面对压力时弃牌的倾向。 */
 export function estimateFoldTendency(
   stats: PressureStats,
@@ -81,6 +104,7 @@ export function estimateFoldTendency(
   let weight = 0;
   let foldWeight = 0;
   for (const observation of stats.observations) {
+    if (observation.hand > context.currentHand) continue;
     const distance = (observation.pressure - context.pressure) / scale;
     const sampleWeight =
       recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands) /
@@ -92,6 +116,7 @@ export function estimateFoldTendency(
   return {
     rate: foldWeight / weight,
     samples: stats.observations.length,
+    opportunities: stats.opportunities,
     weight,
     strength: evidenceStrength(weight, tuning.priorStrength)
   };
@@ -106,6 +131,7 @@ export function estimateAggressionTendency(
   let weight = 0;
   let raiseWeight = 0;
   for (const observation of stats.observations) {
+    if (observation.hand > currentHand) continue;
     const sampleWeight = recencyWeight(observation.hand, currentHand, tuning.recencyHalfLifeHands);
     weight += sampleWeight;
     if (observation.raised) raiseWeight += sampleWeight;
@@ -114,6 +140,7 @@ export function estimateAggressionTendency(
   return {
     rate: raiseWeight / weight,
     samples: stats.observations.length,
+    opportunities: stats.opportunities,
     weight,
     strength: evidenceStrength(weight, tuning.priorStrength)
   };
@@ -131,14 +158,10 @@ export function adjustOpponentDistribution<T extends MemoryDistributionEntry>(
   context: OpponentAdjustmentContext,
   tuning: OpponentMemoryTuning = DEFAULT_OPPONENT_MEMORY_TUNING
 ): T[] {
-  const player = memory.players.find(entry => entry.playerId === context.playerId);
-  if (!player) return distribution;
-  const phase = player[context.phase];
-  const fold = estimateFoldTendency(phase.pressure, context, tuning);
-  const aggression = context.canRaise
-    ? estimateAggressionTendency(phase.aggression, context.currentHand, tuning)
-    : null;
-  if (!fold && !aggression) return distribution;
+  const evidence = describeOpponentEvidence(memory, context, tuning);
+  if (!evidence) return distribution;
+  const fold = evidence.fold;
+  const aggression = evidence.aggression;
 
   const total = distribution.reduce((sum, entry) => sum + Math.max(0, entry.probability), 0);
   if (!(total > 1e-9)) return distribution;

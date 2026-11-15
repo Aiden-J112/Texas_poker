@@ -1,0 +1,179 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { SimpleGameAdapter } from '../src/app/adapters/SimpleGameAdapter';
+import { passiveInfer, seededRandom } from './helpers/talibusPlusFixtures';
+
+type AdapterState = ReturnType<SimpleGameAdapter['getCurrentState']>;
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+async function waitFor<T>(probe: () => T | null | undefined | false, timeoutMs = 4_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = probe();
+    if (value) return value;
+    await sleep(5);
+  }
+  throw new Error('waitFor timeout');
+}
+
+const keptSearch = (memoryAdjustments?: number) => ({
+  status: 'kept' as const,
+  original: { action: 'call' as const, amount: 0 },
+  changed: false,
+  durationMs: 1,
+  samples: 1,
+  ...(memoryAdjustments === undefined
+    ? {}
+    : {
+        memory: {
+          adjustments: memoryAdjustments,
+          shifted: memoryAdjustments,
+          opponents: [0],
+          references: []
+        }
+      })
+});
+
+/** 只关心「搜索被调用时拿到了什么」，用假决策替换真实搜索，避免长耗时。 */
+function stubDecision(adapter: SimpleGameAdapter, search = keptSearch(1)) {
+  const seen: Array<Record<string, unknown>> = [];
+  const service = adapter['botDecisionService'];
+  (service as unknown as {
+    decideTalibusPlusAction: (snapshot: unknown, playerId: number, validActions: string[], options: Record<string, unknown>) => Promise<unknown>;
+  }).decideTalibusPlusAction = async (_snapshot, _playerId, validActions, options) => {
+    seen.push(options);
+    const action = validActions.includes('call') ? 'call' : validActions[0];
+    return {
+      action,
+      amount: 0,
+      source: 'talibus',
+      durationMs: 1,
+      distribution: [],
+      search: { ...search, original: { action, amount: 0 } }
+    };
+  };
+  return seen;
+}
+
+/**
+ * 配置牌桌并开局。
+ * `applySetup` 会重建 `botDecisionService`，所以替身必须在 configurePlayers 之后、startGame 之前注入。
+ */
+function startHeadsUp(
+  adapter: SimpleGameAdapter,
+  memorySeats: boolean[],
+  profiles: Array<'talibus' | 'talibus-plus'> = ['talibus-plus']
+) {
+  adapter.configurePlayers({
+    seatCount: 2,
+    botCount: 1,
+    botProfiles: profiles,
+    memorySeats
+  });
+  const seen = stubDecision(adapter);
+  assert.equal(adapter.startGame(), true);
+  assert.equal(adapter.getCurrentState().currentPlayerId, 0);
+  assert.equal(adapter.playerAction('call'), true);
+  return seen;
+}
+
+test('逐座位开关：关闭时搜索不拿记忆，开启时才传观察与当前手数', async t => {
+  const offAdapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: passiveInfer(), random: seededRandom(41) },
+    memoryPairReview: { enabled: false }
+  });
+  t.after(() => offAdapter.dispose());
+  const offSeen = startHeadsUp(offAdapter, [false]);
+  await waitFor(() => offSeen.length > 0);
+  assert.equal(offSeen[0].opponentMemory, undefined);
+  assert.equal(offSeen[0].currentHand, undefined);
+
+  const onAdapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: passiveInfer(), random: seededRandom(43) },
+    memoryPairReview: { enabled: false }
+  });
+  t.after(() => onAdapter.dispose());
+  const onSeen = startHeadsUp(onAdapter, [true]);
+  await waitFor(() => onSeen.length > 0);
+  assert.ok(onSeen[0].opponentMemory);
+  assert.equal(typeof onSeen[0].currentHand, 'number');
+});
+
+test('逐座位开关：非 Talibus+ 座位即使勾了开关也不参考记忆', async t => {
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: passiveInfer(), random: seededRandom(47) },
+    memoryPairReview: { enabled: false }
+  });
+  t.after(() => adapter.dispose());
+  const seen = startHeadsUp(adapter, [true], ['talibus']);
+  await waitFor(() => adapter.getCurrentState().botDecisions.length > 0);
+  // Talibus（非 Talibus+）走 decideBotAction，不经过带记忆的搜索入口。
+  assert.equal(seen.length, 0);
+  assert.equal(adapter.getCurrentState().botDecisions[0].search?.memory, undefined);
+});
+
+test('参考记忆与配对归因计入统计，决策记录带 memoryPair', async t => {
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: passiveInfer(), random: seededRandom(53) },
+    memoryPairReview: { budgetMs: 100 }
+  });
+  t.after(() => adapter.dispose());
+  startHeadsUp(adapter, [true]);
+
+  const state = await waitFor(() => {
+    const current = adapter.getCurrentState();
+    return current.botDecisions[0]?.memoryPair ? current : null;
+  });
+  const stats = state.talibusStats!;
+  assert.equal(stats.memoryReferenced, 1);
+  assert.equal(stats.memoryPairSkipped, 1);
+  assert.equal(stats.memoryPairConfirmed, 0);
+  assert.equal(stats.memoryPairUnconfirmed, 0);
+
+  const record = state.botDecisions[0];
+  assert.equal(record.memoryPair?.status, 'skipped');
+  assert.equal(record.memoryPair?.reason, 'budget');
+});
+
+test('关闭配对复核时不产生归因记录，记忆参考仍照常显示', async t => {
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: passiveInfer(), random: seededRandom(59) },
+    memoryPairReview: { enabled: false }
+  });
+  t.after(() => adapter.dispose());
+  startHeadsUp(adapter, [true]);
+
+  const state = await waitFor(() => {
+    const current = adapter.getCurrentState();
+    return current.botDecisions.length > 0 ? current : null;
+  });
+  const stats = state.talibusStats!;
+  assert.equal(stats.memoryReferenced, 1);
+  assert.equal(stats.memoryPairConfirmed + stats.memoryPairUnconfirmed + stats.memoryPairSkipped, 0);
+  assert.equal(state.botDecisions[0].memoryPair, undefined);
+});
+
+test('重开牌桌把逐座位开关复位为默认关闭并清空记忆统计', async t => {
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: passiveInfer(), random: seededRandom(61) },
+    memoryPairReview: { enabled: false }
+  });
+  t.after(() => adapter.dispose());
+  startHeadsUp(adapter, [true]);
+  await waitFor(() => adapter.getCurrentState().botDecisions.length > 0);
+
+  adapter.resetGame();
+  const state: AdapterState = adapter.getCurrentState();
+  assert.equal(state.stage, 'idle');
+  assert.deepEqual(state.memorySeats, [false]);
+  assert.equal(state.talibusStats?.memoryReferenced ?? 0, 0);
+  assert.equal(state.talibusStats?.memoryPairConfirmed ?? 0, 0);
+  assert.equal(state.botDecisions.length, 0);
+});

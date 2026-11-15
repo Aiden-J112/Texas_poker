@@ -20,6 +20,8 @@ import {
 import {
   adjustOpponentDistribution,
   DEFAULT_OPPONENT_MEMORY_TUNING,
+  describeOpponentEvidence,
+  type MemoryEstimate,
   type OpponentMemoryTuning
 } from './memoryAdjustment';
 
@@ -83,6 +85,31 @@ export interface TalibusSearchCandidateSummary {
   samples: number;
 }
 
+export type TalibusMemoryStat = 'fold' | 'aggression';
+
+export interface TalibusMemoryReference {
+  playerId: number;
+  phase: 'preflop' | 'postflop';
+  stat: TalibusMemoryStat;
+  /** 记忆估计的倾向比例。 */
+  rate: number;
+  /** 参与加权的观察条数（受观察窗口上限约束）。 */
+  samples: number;
+  /** 该类机会的累计次数，用于说明样本窗口之外的观察规模。 */
+  opportunities: number;
+  /** 证据强度（0-1）。 */
+  strength: number;
+}
+
+export interface TalibusMemoryUsage {
+  /** 模拟中拥有可用对手证据的决策次数。 */
+  adjustments: number;
+  /** 其中实际移动了概率质量的次数。 */
+  shifted: number;
+  opponents: number[];
+  references: TalibusMemoryReference[];
+}
+
 export interface TalibusSearchResult {
   status: TalibusSearchStatus;
   reason?: TalibusSearchReason;
@@ -92,6 +119,8 @@ export interface TalibusSearchResult {
   samples: number;
   durationMs: number;
   candidates?: TalibusSearchCandidateSummary[];
+  /** 启用对手记忆时的模拟参考统计。 */
+  memory?: TalibusMemoryUsage;
 }
 
 export interface TalibusWorld {
@@ -132,6 +161,12 @@ interface OpponentMemorySearchContext {
   memory: OpponentMemorySnapshot;
   currentHand: number;
   tuning: OpponentMemoryTuning;
+  usage: {
+    adjustments: number;
+    shifted: number;
+    opponents: Set<number>;
+    references: Map<string, TalibusMemoryReference>;
+  };
 }
 
 const COLLISION_RETRIES = 12;
@@ -456,18 +491,43 @@ function adjustForOpponentMemory(
   const player = snapshot.players.find(candidate => candidate.id === playerId);
   if (!player) return distribution;
   const amountToCall = Math.max(0, snapshot.currentBet - player.chipsInPot);
-  return adjustOpponentDistribution(
-    distribution,
-    memory.memory,
-    {
-      playerId,
-      phase: opponentMemoryPhase(street),
-      pressure: snapshot.pot > 0 ? amountToCall / snapshot.pot : 0,
-      canRaise: validActions.includes('raise'),
-      currentHand: memory.currentHand
-    },
-    memory.tuning
-  );
+  const phase = opponentMemoryPhase(street);
+  const context = {
+    playerId,
+    phase,
+    pressure: snapshot.pot > 0 ? amountToCall / snapshot.pot : 0,
+    canRaise: validActions.includes('raise'),
+    currentHand: memory.currentHand
+  };
+  const evidence = describeOpponentEvidence(memory.memory, context, memory.tuning);
+  if (!evidence) return distribution;
+
+  memory.usage.adjustments += 1;
+  memory.usage.opponents.add(playerId);
+  const reference = (stat: TalibusMemoryStat, estimate: MemoryEstimate | null) => {
+    if (!estimate) return;
+    const key = `${playerId}:${phase}:${stat}`;
+    const existing = memory.usage.references.get(key);
+    if (!existing || estimate.samples > existing.samples) {
+      memory.usage.references.set(key, {
+        playerId,
+        phase,
+        stat,
+        rate: estimate.rate,
+        samples: estimate.samples,
+        opportunities: estimate.opportunities,
+        strength: estimate.strength
+      });
+    }
+  };
+  reference('fold', evidence.fold);
+  reference('aggression', evidence.aggression);
+
+  const adjusted = adjustOpponentDistribution(distribution, memory.memory, context, memory.tuning);
+  if (adjusted.some((entry, index) => Math.abs(entry.probability - distribution[index].probability) > 1e-12)) {
+    memory.usage.shifted += 1;
+  }
+  return adjusted;
 }
 
 async function playToSettlement(
@@ -525,6 +585,21 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
     : startedAt + Math.max(0, config.timeLimitMs);
   const deadlineReached = () => args.signal?.aborted || performance.now() >= deadline;
   const original = { ...args.original };
+  const memory: OpponentMemorySearchContext | undefined =
+    args.opponentMemory && typeof args.currentHand === 'number'
+      ? {
+          searcherId: args.playerId,
+          memory: args.opponentMemory,
+          currentHand: args.currentHand,
+          tuning: { ...DEFAULT_OPPONENT_MEMORY_TUNING, ...args.memoryTuning },
+          usage: {
+            adjustments: 0,
+            shifted: 0,
+            opponents: new Set<number>(),
+            references: new Map<string, TalibusMemoryReference>()
+          }
+        }
+      : undefined;
   const finish = (
     status: TalibusSearchStatus,
     reason?: TalibusSearchReason,
@@ -546,7 +621,22 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
       changed: action.action !== original.action || action.amount !== original.amount,
       samples,
       durationMs: finishedAt - startedAt,
-      ...(candidates ? { candidates } : {})
+      ...(candidates ? { candidates } : {}),
+      ...(memory
+        ? {
+            memory: {
+              adjustments: memory.usage.adjustments,
+              shifted: memory.usage.shifted,
+              opponents: [...memory.usage.opponents].sort((left, right) => left - right),
+              references: [...memory.usage.references.values()].sort(
+                (left, right) =>
+                  left.playerId - right.playerId ||
+                  left.phase.localeCompare(right.phase) ||
+                  left.stat.localeCompare(right.stat)
+              )
+            }
+          }
+        : {})
     };
   };
 
@@ -574,16 +664,6 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
   const originalIndex = candidates.findIndex(candidate =>
     candidate.action === original.action && candidate.amount === original.amount);
   if (originalIndex < 0) return finish('skipped', 'unsupported-state');
-
-  const memory: OpponentMemorySearchContext | undefined =
-    args.opponentMemory && typeof args.currentHand === 'number'
-      ? {
-          searcherId: args.playerId,
-          memory: args.opponentMemory,
-          currentHand: args.currentHand,
-          tuning: { ...DEFAULT_OPPONENT_MEMORY_TUNING, ...args.memoryTuning }
-        }
-      : undefined;
 
   const opponents = activeOpponents(args.snapshot, args.playerId);
   const knownIds = [...actor.cards, ...args.snapshot.communityCards].map(cardId);

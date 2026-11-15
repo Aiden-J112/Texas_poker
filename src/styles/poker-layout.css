@@ -307,6 +307,9 @@
 .poker-timeline-search-kept { border-color: #38bdf880; background: #082f4980; color: #7dd3fc; }
 .poker-timeline-search-incomplete,
 .poker-timeline-search-model-fallback { border-color: #f59e0b80; background: #451a0380; color: #fcd34d; }
+.poker-timeline-search-memory-referenced { border-color: #a855f780; background: #2e106580; color: #d8b4fe; }
+.poker-timeline-search-memory-confirmed { border-color: #14b8a680; background: #042f2e80; color: #5eead4; }
+.poker-timeline-search-memory-pending { border-color: #94a3b880; background: #1e293b80; color: #cbd5e1; }
 .poker-timeline-tag {
   padding: 1px 6px;
   border: 1px solid #475569;

@@ -12,6 +12,7 @@ import type { OpponentMemoryTuning } from '../talibus/memoryAdjustment';
 import {
   searchTalibusAction,
   type TalibusSearchConfig,
+  type TalibusMemoryUsage,
   type TalibusSearchReason,
   type TalibusSearchResult,
   type TalibusSearchStatus,
@@ -87,6 +88,8 @@ export interface TalibusSearchMetadata {
   changed: boolean;
   durationMs: number;
   candidates?: TalibusSearchCandidate[];
+  /** 启用对手记忆时的模拟参考统计，供决策记录与校准报告使用。 */
+  memory?: TalibusMemoryUsage;
 }
 
 export interface TalibusPlusDecisionOptions extends TalibusDecisionOptions {
@@ -282,7 +285,8 @@ export class AIDecisionService {
         amount: candidate.amount,
         averageProfit: candidate.averageProfit,
         samples: candidate.samples
-      }))
+      })),
+      memory: result.memory
     };
   }
 

@@ -1,11 +1,12 @@
 # 项目结构与阶段梳理（AI 维护版）
 
-> 版本：v2.23
-> 更新日期：2026-11-14（#26 验收异常路径修复）
+> 版本：v2.24
+> 更新日期：2026-11-15（#34 对手记忆校准、#35 逐座位开关与复盘交付）
 > 目标：在一次对话内让新进入的协作者快速理解“现在做什么、哪里改、要注意什么”。
 > 约定：本文件是当前状态与开发注意事项的“单点来源”，提交重要改动后要同步更新。
 
 ## 1. 当前在做什么（摘要）
+- 2026-11-15 [#34](https://github.com/Aiden-J112/Texas_poker/issues/34) / [#35](https://github.com/Aiden-J112/Texas_poker/issues/35)：路线二「单机 Talibus+ 对手记忆」完成校准与交付。记忆默认关闭、按 Talibus+ 座位单独开关、同桌可混搭；关闭时搜索参数与路线一逐字段一致，「AI 建议」仍走路线一。出牌后只用本回合搜索剩余的预算做同条件配对复核，两侧同种子完整搜索都完成且最终动作不同才确认改选，否则记「归因未确认」。决策详情与「本手决策记录」显示参考对手、倾向、观察数与三态徽标，侧栏显示记忆参考/配对确认改选计数，重新开桌清空记忆但保留开关。[校准报告](bot模型优化/Talibus+对手记忆校准报告_2026-11-15.md) · [首版对打](bot模型优化/Talibus+首版对打报告_2026-11-14.md)
 - 2026-11-14 [#26](https://github.com/Aiden-J112/Texas_poker/issues/26)：Talibus+ 完成自动化回归与用户单机试玩，用户反馈打法更灵活，补修版复玩未发现问题。搜索在推理返回和最终改选前复核截止时间，牌桌拒绝改选时优先提交同回合原动作，最终回退保留搜索失败原因。固定牌序对打默认按轮数与种子推进。[报告](bot模型优化/Talibus+首版对打报告_2026-11-14.md) · [BUG 记录](迁移后存在的BUG列表.md#talibus-验收异常路径修复26)
 - 2026-11-13 [#20](https://github.com/Aiden-J112/Texas_poker/issues/20)：单机新增「上帝视角」。牌桌顶部全局开关默认关闭、每手新牌自动关闭、摊牌保持当前状态；开启后翻开全部电脑玩家底牌（含已弃牌者），座位显示最近决策角标并打开详情，摊牌出现「本手决策记录」按街时间轴抽屉。决策记录在每手内始终写入、新一手清空、不写 localStorage，Talibus 回退保留 Jax 解释并标注真实来源；「AI 建议」口径与输出不变，开关切换复用局面签名缓存。`npm test` 45 个文件、类型检查、构建与上帝视角响应式场景通过。
 - 2026-11-13 [#24](https://github.com/Aiden-J112/Texas_poker/issues/24)：修复单机摊牌亮牌口径。弃牌获胜（`Fold Win`）保持牌背；普通摊牌只亮赢家；All-in 比牌在下注结束、发下一张公共牌前公开全部在局手牌（含败方），与联机及规则 9.2 一致。适配器新增 `publicHandPlayerIds`，UI 按公开集合传 `showCards`。`npm run check` 通过 42 个测试文件、类型检查、前后端构建与全部响应式场景。
@@ -54,6 +55,7 @@
 - 适配层（离线参考）：`src/app/adapters/SimpleGameAdapter.ts`
 - AI 入口：`src/app/ai/engine/AIDecisionService.ts`
 - Talibus+ 搜索与推理：`src/app/ai/talibus/search.ts`, `src/app/ai/talibus/policy.ts`；展示与统计徽标在 `src/app/components/poker/talibusSearchDisplay.ts`
+- 对手记忆：积累 `src/app/ai/learning/opponentMemory.ts`，概率调整 `src/app/ai/talibus/memoryAdjustment.ts`，逐座位开关 `src/app/ai/talibus/memorySeatPolicy.ts`，同条件配对复核 `src/app/ai/talibus/memoryPairReview.ts`，可复现随机流 `src/app/ai/talibus/seededRandom.ts`
 - 摊牌与底池结算：`src/app/services/showdownSettlement.ts`, `src/app/services/potPayouts.ts`；单机 adapter、搜索和联机共用同一结算口径
 - AI 策略与采样：`src/app/ai/engine/strategyEngine.ts`, `actionSampler.ts`
 - 类型定义：`src/app/types/gameTypes.ts`
