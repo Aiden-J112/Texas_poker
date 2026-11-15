@@ -89,6 +89,9 @@ test('逐座位开关：关闭时搜索不拿记忆，开启时才传观察与�
   await waitFor(() => offSeen.length > 0);
   assert.equal(offSeen[0].opponentMemory, undefined);
   assert.equal(offSeen[0].currentHand, undefined);
+  // 关闭记忆时绝不能注入配对种子，否则调用方的 random 会被架空（审查意见 P2-3）。
+  assert.equal(offSeen[0].worldSeed, undefined);
+  assert.equal(offSeen[0].searchRandom, undefined);
 
   const onAdapter = new SimpleGameAdapter({
     stageTransitionDelayMs: 0,
@@ -100,6 +103,60 @@ test('逐座位开关：关闭时搜索不拿记忆，开启时才传观察与�
   await waitFor(() => onSeen.length > 0);
   assert.ok(onSeen[0].opponentMemory);
   assert.equal(typeof onSeen[0].currentHand, 'number');
+});
+
+test('开启记忆但没有观察时不注入配对种子，有观察后才注入', async t => {
+  // 四座时首个行动者是 Bot（座位 3），此时记忆里一条观察都没有：
+  // `getSnapshot()` 仍会返回对象，但绝不能因此切换抽样契约（复审问题 1）。
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: passiveInfer(), random: seededRandom(67) },
+    memoryPairReview: { enabled: false }
+  });
+  t.after(() => adapter.dispose());
+  adapter.configurePlayers({
+    seatCount: 4,
+    botCount: 3,
+    botProfiles: ['talibus-plus', 'talibus-plus', 'talibus-plus'],
+    memorySeats: [true, true, true]
+  });
+  const emptySeen = stubDecision(adapter);
+  assert.equal(adapter.startGame(), true);
+  assert.equal(adapter.getCurrentState().currentPlayerId, 3);
+  await waitFor(() => emptySeen.length > 0);
+  // 记忆仍然传给搜索（参考口径不变），但空证据不得注入 worldSeed/searchRandom。
+  assert.deepEqual(emptySeen[0].opponentMemory, { lastRecordedHand: 0, players: [] });
+  assert.equal(emptySeen[0].worldSeed, undefined);
+  assert.equal(emptySeen[0].searchRandom, undefined);
+
+  // 制造一条可用观察后，同样的入口才注入配对种子。
+  const withEvidence = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: passiveInfer(), random: seededRandom(71) },
+    memoryPairReview: { enabled: false }
+  });
+  t.after(() => withEvidence.dispose());
+  withEvidence.configurePlayers({
+    seatCount: 4,
+    botCount: 3,
+    botProfiles: ['talibus-plus', 'talibus-plus', 'talibus-plus'],
+    memorySeats: [true, true, true]
+  });
+  withEvidence['opponentMemory'].record({
+    playerId: 3,
+    hand: 0,
+    street: 'river',
+    action: 'call',
+    amountToCall: 60,
+    potBeforeAction: 100,
+    amount: 60,
+    validActions: ['fold', 'call', 'raise']
+  });
+  const seen = stubDecision(withEvidence);
+  assert.equal(withEvidence.startGame(), true);
+  await waitFor(() => seen.length > 0);
+  assert.equal(typeof seen[0].worldSeed, 'number');
+  assert.ok(seen[0].searchRandom);
 });
 
 test('逐座位开关：非 Talibus+ 座位即使勾了开关也不参考记忆', async t => {

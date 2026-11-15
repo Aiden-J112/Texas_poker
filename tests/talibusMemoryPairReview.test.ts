@@ -223,6 +223,37 @@ test('配对复核：两侧对应模拟决策拿到同一抽样随机数，与�
   }
 });
 
+test('抽样比较：同键多次出现时按顺序逐对比较，早期不一致不能被覆盖', () => {
+  const sample = (roll: number, inputKey = 11): TalibusDecisionSample => ({
+    round: 1,
+    step: 1,
+    playerId: 2,
+    inputKey,
+    roll
+  });
+
+  // 最小反例（复审问题 2）：记忆侧同键先 0.1 后 0.2，基线侧只有 0.2。
+  // 旧实现用 Map 存单个 roll，后者覆盖前者，会返回 { shared: 1, diverged: false }。
+  const masked = compareDecisionSamples([sample(0.1), sample(0.2)], [sample(0.2)]);
+  assert.equal(masked.shared, 1);
+  assert.equal(masked.diverged, true, '同键早期样本的不一致被后面的样本掩盖了');
+
+  // 顺序一致时仍判定为一致。
+  const aligned = compareDecisionSamples([sample(0.1), sample(0.2)], [sample(0.1), sample(0.2)]);
+  assert.equal(aligned.shared, 2);
+  assert.equal(aligned.diverged, false);
+
+  // 基线侧同键样本比记忆侧多时没有对应样本，不计入 shared。
+  const extra = compareDecisionSamples([sample(0.1)], [sample(0.1), sample(0.2)]);
+  assert.equal(extra.shared, 1);
+  assert.equal(extra.diverged, false);
+
+  // 两侧都没有样本时 shared 为 0：调用方必须按「抽样未被验证」处理（sample-missing）。
+  const empty = compareDecisionSamples([], []);
+  assert.equal(empty.shared, 0);
+  assert.equal(empty.diverged, false);
+});
+
 test('配对复核：同种子重跑结果稳定，且不改写真实牌桌与记忆', async () => {
   const table = buildRiverTable();
   const snapshot = table.getSnapshot();

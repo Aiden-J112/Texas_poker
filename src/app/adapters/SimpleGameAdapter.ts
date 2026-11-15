@@ -11,7 +11,7 @@ import { applyTalibusAction, safeBotAction, tryBotDecision } from '../ai/engine/
 import type { TalibusInference } from '../ai/talibus/policy';
 import { AIConfig } from '../ai/config/aiConfig';
 import { type BotProfileId, getRuleProfileId, getSuggestionProfileId, normalizeBotProfileId, resizeBotProfiles } from '../ai/config/aiProfiles';
-import { OpponentMemory, opponentMemoryStreet, type OpponentMemorySnapshot } from '../ai/learning/opponentMemory';
+import { OpponentMemory, hasOpponentMemoryEvidence, opponentMemoryStreet, type OpponentMemorySnapshot } from '../ai/learning/opponentMemory';
 import type { TalibusMemoryPairReview } from '../ai/talibus/memoryPairReview';
 import { runMemoryPairReview } from '../ai/talibus/memoryPairReview';
 import type { TalibusSearchStatus } from '../ai/talibus/search';
@@ -612,6 +612,9 @@ export class SimpleGameAdapter {
       playerId
     );
     const memorySnapshot = memoryEnabled ? this.opponentMemory.getSnapshot() : null;
+    // `getSnapshot()` 在一条观察都没有时也会返回对象，所以「能不能配对」必须看是否真有证据。
+    // 没有证据时记忆不可能改变分布，此时必须保持路线一抽样契约（复审问题 1）。
+    const memoryEvidence = memorySnapshot !== null && hasOpponentMemoryEvidence(memorySnapshot);
     const turn = new AbortController();
     this.pendingBotTurn = turn;
     try {
@@ -622,7 +625,7 @@ export class SimpleGameAdapter {
       // 只有启用配对复核的座位才注入固定种子：复核必须复用实际决策的抽样输入（审查意见 P1）。
       // 其余调用保持路线一契约——模拟发牌与模拟行动都从调用方注入的 random 流取数，
       // 不传世界种子，因此外部随机注入仍能控制抽样（审查意见 P3）。
-      const pairingEnabled = memoryEnabled && memorySnapshot !== null;
+      const pairingEnabled = memoryEvidence;
       const turnSeed = pairingEnabled
         ? decisionSeed(handAtStart, playerId, context.actionIndex)
         : undefined;

@@ -50,6 +50,7 @@ const MEMORY_PAIR_REASON_LABELS: Record<MemoryPairSkipReason, string> = {
   'original-incomplete': '原搜索未完成',
   'memory-diverged': '记忆侧未复现实际出牌',
   'sample-diverged': '两侧模拟抽样不一致',
+  'sample-missing': '两侧无对应模拟决策',
   'world-diverged': '两侧模拟发牌不一致'
 };
 

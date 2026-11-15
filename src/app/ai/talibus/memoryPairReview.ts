@@ -26,6 +26,7 @@ export type MemoryPairReviewStatus = 'confirmed' | 'unconfirmed' | 'skipped';
  * - original-incomplete：原搜索没成功，不该拿来归因；
  * - memory-diverged：记忆侧复现不出实际出牌，抽样输入不可信；
  * - sample-diverged：两侧对应模拟决策的抽样输入不一致，对照条件不成立；
+ * - sample-missing：两侧跑完却没有任何可对应的模拟决策，抽样不变量未被验证；
  * - world-diverged：两侧逐轮模拟发牌不一致，对照条件不成立。
  */
 export type MemoryPairSkipReason =
@@ -36,6 +37,7 @@ export type MemoryPairSkipReason =
   | 'original-incomplete'
   | 'memory-diverged'
   | 'sample-diverged'
+  | 'sample-missing'
   | 'world-diverged';
 
 /**
@@ -127,16 +129,29 @@ export function compareDecisionSamples(
   memory: readonly TalibusDecisionSample[],
   baseline: readonly TalibusDecisionSample[]
 ): DecisionSampleComparison {
-  const memoryRolls = new Map<string, number>();
-  for (const sample of memory) memoryRolls.set(decisionSampleKey(sample), sample.roll);
+  // 同一个键可能在同一侧出现多次（同轮、同座位、同输入指纹的重复模拟决策），
+  // 因此按「出现顺序」逐对比较，不能只用 Map 存单个 roll——后者会让后面的
+  // 同键样本覆盖前面的样本，把早期的不一致吞掉（复审问题 2 的最小反例）。
+  const memoryRolls = new Map<string, number[]>();
+  for (const sample of memory) {
+    const key = decisionSampleKey(sample);
+    const rolls = memoryRolls.get(key);
+    if (rolls) rolls.push(sample.roll);
+    else memoryRolls.set(key, [sample.roll]);
+  }
+  const consumed = new Map<string, number>();
   let shared = 0;
   let diverged = false;
   for (const sample of baseline) {
     const key = decisionSampleKey(sample);
-    const counterpart = memoryRolls.get(key);
-    if (counterpart === undefined) continue;
+    const rolls = memoryRolls.get(key);
+    if (!rolls) continue;
+    const index = consumed.get(key) ?? 0;
+    // 基线侧同键样本比记忆侧多时没有对应样本，不计入 shared。
+    if (index >= rolls.length) continue;
+    consumed.set(key, index + 1);
     shared++;
-    if (Math.abs(counterpart - sample.roll) > 1e-12) diverged = true;
+    if (Math.abs(rolls[index] - sample.roll) > 1e-12) diverged = true;
   }
   return { shared, diverged };
 }
@@ -258,6 +273,12 @@ export async function runMemoryPairReview(args: MemoryPairReviewArgs): Promise<T
     // 两侧对应模拟决策必须拿到同一抽样随机数：否则差异可能来自抽样错位而非记忆（审查意见 P1）。
     if (samples.diverged) {
       review.reason = 'sample-diverged';
+      return review;
+    }
+    // 一条可对应的模拟决策都没有时，抽样不变量根本没被验证过，
+    // 不能把这次复核当作「抽样一致」通过（复审问题 2：空比较曾计入 samplesMatch）。
+    if (samples.shared === 0) {
+      review.reason = 'sample-missing';
       return review;
     }
     // 记忆侧必须复现实际出牌，否则说明复核用的抽样输入与实际决策不同，

@@ -5,6 +5,15 @@
 > 补充日期：2026-11-06（#6 综合自动回归；下文保留各历史记录原日期）
 > 审查收尾：2026-11-07（本节使用独立证据，以下历史记录原日期不变）
 
+## Talibus+ 对手记忆第 4 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `e4082f4` 提出的 3 个新问题
+
+- 空证据仍切换抽样契约（新问题 1）：`OpponentMemory.getSnapshot()` 在一条观察都没有时也返回 `{lastRecordedHand: 0, players: []}`，适配器原先用「快照非空」判断能否配对，导致开记忆但无证据时仍注入 `worldSeed`/`searchRandom`，架空了调用方的 `random`。现在新增 `hasOpponentMemoryEvidence(snapshot)`（检查四个 `opportunities` 桶），适配器改用 `memoryEvidence` 决定是否配对；记忆快照照常传给搜索，但空证据时不注入种子。回归覆盖四座首行动为 Bot 的入口：空证据时 `worldSeed`/`searchRandom` 均为 `undefined`，灌入一条观察后才注入。
+- 抽样比较漏检（新问题 2）：`compareDecisionSamples` 原用 `Map<string, number>` 存记忆侧 roll，同键后出现的样本会覆盖先出现的样本；最小反例「记忆侧同键 `[0.1, 0.2]`、基线侧 `[0.2]`」原返回 `{shared: 1, diverged: false}`。现在改为 `Map<string, number[]>` 按出现顺序逐对比较，任一对 roll 不一致即 `diverged`；两侧没有任何对应样本时 `shared === 0`，配对复核记新增的 `sample-missing`（显示「归因未确认（两侧无对应模拟决策）」），不再让空比较算通过。校准脚本同时改为逐条断言每条配对 `sharedSamples > 0`，一条正常配对不能掩盖另一条空比较。
+- 报告表述收紧（新问题 3）：`captures` 在 JSON 里只有 `{count, kinds}` 汇总，报告不再声称含 240 条候选明细；40.6% 改为「这一批候选的样本比例（候选全部落在 models 组、以翻前为主）」，不再称为机制上界。
+- 措辞修正：P2-3 的结论改为「恢复路线一随机契约」，不再声称与 `da06a56` 逐字段一致。
+
 ## Talibus+ 对手记忆复审修复（#37）
 
 > 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · 复审意见 [6891832059](https://github.com/Aiden-J112/Texas_poker/pull/37#issuecomment-6891832059)
@@ -15,7 +24,7 @@
 - 换手取消的配对计数（P2-4）：引用次数在出牌时已累加，取消复核若直接返回会让侧栏出现「引用数 > 三类结论之和」。现在同桌换手或本回合取消一律记 `skipped/aborted`，重开桌与退出仍按手清理并丢弃；`dispose()` 置 `disposed` 后不再写统计；浏览器回归脚本 `waitForPairs` 超时改为断言失败，不再静默返回。
 - 真实出牌入口验收（P2-5）：新增从 `SimpleGameAdapter` 触发真实出牌的固定用例，核对提交到 `handActions` 的动作与金额等于记忆侧建议、基线侧确实不同、复盘记录收到「确认改选」、侧栏徽标与文案一致、`记忆参考 = 确认改选 + 未改选 + 归因未确认` 守恒。
 - 校准报告口径：配对候选如实写成「按运行顺序先收满的 240 个」（非分层抽样，实测全部落在 models 组），32 条抽样的组别构成、街分布、确认改选数与比例均按该批次实测值记录，并新增「两侧对应模拟决策抽样一致」实测行。
-- 验证：`npm test` 63 个测试文件通过、`npx tsc --noEmit`、`npm run build`、`npm run server:build`、`git diff --check` 通过；`npm run check:talibus-plus-memory` 通过（375px 3 手 6 次参考／2 确认改选／1 未改选／3 归因未确认，1366px 2 手 5 次参考／2 确认改选／1 未改选／2 归因未确认）；完整校准 6 组／120 手／240 桌次重跑，`dealtSha256 534c4e27…` 不变、`replaySha256 bff9844c…`（抽样修复导致随机流解耦，属预期变化），32 条配对中 13 条确认改选、两侧模拟发牌与抽样均 32/32 一致。数据见[校准报告](bot模型优化/Talibus+对手记忆校准报告_2026-11-15.md)。
+- 验证：`npm test` 63 个测试文件通过、`npx tsc --noEmit`、`npm run build`、`npm run server:build`、`git diff --check` 通过；`npm run check:talibus-plus-memory` 通过（最近一次：375px 3 手 8 次参考／0 确认改选／1 未改选／7 归因未确认，1366px 2 手 7 次参考／1 确认改选／4 未改选／2 归因未确认；计数随机器负载波动，脚本要求每视口「确认改选 + 未改选 > 0」）；完整校准 6 组／120 手／240 桌次重跑，`dealtSha256 534c4e27…` 不变、`replaySha256 bff9844c…`（抽样修复导致随机流解耦，属预期变化），32 条配对中 13 条确认改选、两侧模拟发牌与抽样均 32/32 一致，逐条复核每条配对都有 ≥64 个共享模拟决策。数据见[校准报告](bot模型优化/Talibus+对手记忆校准报告_2026-11-15.md)。
 
 ## Talibus+ 验收异常路径修复（#26）
 

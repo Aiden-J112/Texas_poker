@@ -136,6 +136,11 @@ test('配对复核三态显示不同文案', () => {
     label: '配对复核',
     value: '归因未确认（两侧模拟发牌不一致）'
   });
+  // 两侧跑完却没有任何可对应的模拟决策：抽样不变量未被验证，按归因未确认处理。
+  assert.deepEqual(getTalibusMemoryPairFact(pair({ status: 'skipped', reason: 'sample-missing' })), {
+    label: '配对复核',
+    value: '归因未确认（两侧无对应模拟决策）'
+  });
 });
 
 test('记忆徽标区分确认改选、记忆未改选与归因未确认', () => {

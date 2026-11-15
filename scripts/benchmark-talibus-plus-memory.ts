@@ -1150,7 +1150,8 @@ async function replayPairs(
       worldsMatch: memoryWorlds.length === baselineWorlds.length
         && memoryWorlds.every((signature, index) => signature === baselineWorlds[index]),
       sharedSamples: sampleComparison.shared,
-      samplesMatch: !sampleComparison.diverged,
+      // 空比较（两侧没有任何可对应的模拟决策）不算通过：抽样不变量必须被实际验证。
+      samplesMatch: !sampleComparison.diverged && sampleComparison.shared > 0,
       confirmedChange: !sameMove(memoryAction, baselineAction)
     });
   }
@@ -1165,7 +1166,15 @@ async function replayPairs(
   assert.equal(completed, results.length, '配对回放存在失败或跳过的搜索');
   assert.equal(memoryReplayMatches, results.length, '配对回放的记忆侧与原始决策不一致');
   assert.equal(worldsMatch, results.length, '配对回放两侧的逐轮模拟发牌不一致');
-  assert.equal(samplesMatch, results.length, '配对回放两侧对应模拟决策的抽样不一致');
+  assert.equal(samplesMatch, results.length, '配对回放两侧对应模拟决策的抽样不一致或没有可对应的模拟决策');
+  // 逐条校验：任何一条配对都必须真的比对到至少一个对应模拟决策，
+  // 否则「抽样一致」只是空比较，不能用来支撑结论（复审问题 2）。
+  for (const result of results) {
+    assert.ok(
+      result.sharedSamples > 0,
+      `配对回放 ${result.session}/${result.table}/${result.hand}/${result.street}/${result.playerId} 没有可对应的模拟决策`
+    );
+  }
   assert.ok(sharedSamples > 0, '配对回放没有产生任何共享的模拟决策，抽样不变量未被实际验证');
   return {
     candidates: candidates.length,
