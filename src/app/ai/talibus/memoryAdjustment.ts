@@ -122,7 +122,7 @@ export interface UsableOpponentMemoryContext {
   phases: readonly OpponentMemoryPhase[];
   /** 当前真实牌桌手数，用于新旧程度衰减。 */
   currentHand: number;
-  /** 当前仍在牌局中、之后仍可能行动的对手座位。 */
+  /** 当前仍在牌局中、之后仍可能行动的对手座位（all-in 玩家不算）。 */
   opponentIds: readonly number[];
 }
 
@@ -130,9 +130,13 @@ export interface UsableOpponentMemoryContext {
  * 记忆里是否存在「本次搜索真的可能用到」的对手观察。
  *
  * `getSnapshot()` 即使一条记录都没有也会返回对象，所以不能用「快照非空」判断；
- * 也不能只看全桌累计机会数——已弃牌或不在牌局的玩家、行动者自己、
- * 以及本次搜索走不到的阶段都不会进入 `adjustForOpponentMemory`。
+ * 也不能只看全桌累计机会数——已弃牌或不在牌局的玩家、all-in 后再没有行动的玩家、
+ * 行动者自己、以及本次搜索走不到的阶段都不会进入 `adjustForOpponentMemory`。
  * 判据与估计器一致：按新旧程度累加权重，衰减到阈值以下同样视为不可用。
+ *
+ * 注意必须**按桶分别累加**：估计器里弃牌/继续再加注只读 `pressure`，主动进攻只读
+ * `aggression`，同一次「有加注权的跟注」会同时写进两个桶；合并累加会把两个各自
+ * 都已衰减到门槛以下的桶凑成「有证据」，而估计器实际返回 `null`（复审第 6 轮问题 2）。
  *
  * 这里只做「阶段 + 座位 + 新旧」这层过滤，不预判每个模拟决策的
  * `facingPressure`/`canRaise`：那两项由估计器按当次决策现场判定，
@@ -148,11 +152,13 @@ export function hasUsableOpponentMemoryEvidence(
     if (player.playerId === context.searcherId || !opponents.has(player.playerId)) continue;
     for (const phase of context.phases) {
       const stats = player[phase];
-      let weight = 0;
-      for (const observation of [...stats.pressure.observations, ...stats.aggression.observations]) {
-        if (observation.hand > context.currentHand) continue;
-        weight += recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands);
-        if (weight > 1e-9) return true;
+      for (const observations of [stats.pressure.observations, stats.aggression.observations]) {
+        let weight = 0;
+        for (const observation of observations) {
+          if (observation.hand > context.currentHand) continue;
+          weight += recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands);
+          if (weight > 1e-9) return true;
+        }
       }
     }
   }

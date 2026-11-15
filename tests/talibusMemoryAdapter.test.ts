@@ -191,6 +191,43 @@ test('只有行动者自身的记录时不注入配对种子', async t => {
   assert.equal(seen[0].searchRandom, undefined);
 });
 
+test('已经 all-in 的对手不能再算作可用证据', async t => {
+  // 四座桌里让座位 2 只带 10 筹码开局，发大盲后 all-in：它的 `inGame/isActive` 仍是 true，
+  // 但 `chips === 0` 不会再行动，与 `GameStateManager.canPlayerActInCurrentRound` 的口径一致。
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    initialChips: [1000, 1000, 10, 1000],
+    talibus: { infer: passiveInfer(), random: seededRandom(79) },
+    memoryPairReview: { enabled: false }
+  });
+  t.after(() => adapter.dispose());
+  adapter.configurePlayers({
+    seatCount: 4,
+    botCount: 3,
+    botProfiles: ['talibus-plus', 'talibus-plus', 'talibus-plus'],
+    memorySeats: [true, true, true]
+  });
+  adapter['opponentMemory'].record({
+    playerId: 2,
+    hand: 0,
+    street: 'river',
+    action: 'call',
+    amountToCall: 60,
+    potBeforeAction: 100,
+    amount: 60,
+    validActions: ['fold', 'call', 'raise']
+  });
+  const seen = stubDecision(adapter);
+  assert.equal(adapter.startGame(), true);
+  const state = adapter.getCurrentState();
+  const allIn = state.players.find(player => player.id === 2)!;
+  assert.equal(allIn.chips, 0, '座位 2 应当已经 all-in');
+  assert.equal(state.currentPlayerId, 3, '首行动者仍是座位 3 的 Bot');
+  await waitFor(() => seen.length > 0);
+  assert.equal(seen[0].worldSeed, undefined, 'all-in 对手的记录不能被当成可用证据');
+  assert.equal(seen[0].searchRandom, undefined);
+});
+
 test('逐座位开关：非 Talibus+ 座位即使勾了开关也不参考记忆', async t => {
   const adapter = new SimpleGameAdapter({
     stageTransitionDelayMs: 0,

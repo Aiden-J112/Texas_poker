@@ -614,14 +614,17 @@ export class SimpleGameAdapter {
     );
     const memorySnapshot = memoryEnabled ? this.opponentMemory.getSnapshot() : null;
     // `getSnapshot()` 在一条观察都没有时也会返回对象，所以「能不能配对」必须看是否真有证据。
-    // 判据还要收紧到「本次搜索真的可能用到」：排除自身记录、已经弃牌/不在牌局的座位，
-    // 以及本次搜索走不到的阶段；否则零可用证据时仍会切换抽样契约，架空调用方的 random（复审问题 1）。
+    // 判据还要收紧到「本次搜索真的可能用到」：排除自身记录、已经弃牌/不在牌局的座位、
+    // all-in 后没有筹码再行动的座位，以及本次搜索走不到的阶段；
+    // 否则零可用证据时仍会切换抽样契约，架空调用方的 random（复审问题 1）。
     const memoryEvidence = memorySnapshot !== null && hasUsableOpponentMemoryEvidence(memorySnapshot, {
       searcherId: playerId,
       phases: usableMemoryPhases(snapshot.state),
       currentHand: this.handCounter,
+      // all-in 玩家 `inGame/isActive` 仍为 true，但 `chips === 0` 不会再行动，
+      // 与 `GameStateManager.canPlayerActInCurrentRound` 的口径保持一致。
       opponentIds: snapshot.players
-        .filter(player => player.id !== playerId && player.inGame && player.isActive)
+        .filter(player => player.id !== playerId && player.inGame && player.isActive && player.chips > 0)
         .map(player => player.id)
     });
     const turn = new AbortController();

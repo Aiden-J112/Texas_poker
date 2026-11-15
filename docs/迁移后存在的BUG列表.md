@@ -5,6 +5,14 @@
 > 补充日期：2026-11-06（#6 综合自动回归；下文保留各历史记录原日期）
 > 审查收尾：2026-11-07（本节使用独立证据，以下历史记录原日期不变）
 
+## Talibus+ 对手记忆第 6 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `768cef5` 提出的 2 个新问题
+
+- 已 all-in 的对手仍被算作可用证据（新问题 1）：`opponentIds` 原先只筛 `inGame && isActive`，而 all-in 玩家这两个标志仍为 `true`，只有 `chips === 0`。复现是四座桌给座位 2 历史观察、让它带 10 筹码开局发大盲后 all-in，首行动 Bot 仍拿到 `worldSeed`/`searchRandom`，真实搜索却 `memory.adjustments: 0`。现在 `SimpleGameAdapter` 的 `opponentIds` 过滤加上 `player.chips > 0`，与 `GameStateManager.canPlayerActInCurrentRound`（`inGame && isActive && chips > 0`）口径一致；新增用例断言 all-in 对手的记录不会触发种子注入。
+- 跨桶累加让已失效观察重新越过阈值（新问题 2）：`hasUsableOpponentMemoryEvidence` 原先把 `pressure.observations` 与 `aggression.observations` 合并累加，而三个估计器分别检查各自桶；同一次「有加注权的跟注」会同时写入两个桶，于是一次 `hand=1` 的河牌跟注在 `currentHand=301` 时每桶权重 `9.31e-10`（低于 `1e-9` 门槛）、合并后 `1.86e-9`（高于门槛），门槛判为有证据而 `describeOpponentEvidence` 实际返回 `null`。现在改为**按桶分别累加**，任一桶自身越过门槛才返回 `true`；新增临界用例（`currentHand=301` 断言 `false`、`currentHand=1` 断言 `true`）并同时断言同一情形下 `describeOpponentEvidence` 为 `null`。
+- 说明：第 5 轮章节里「门槛与估计器一致」的表述现已真正成立（此前跨桶累加使其不成立）。
+
 ## Talibus+ 对手记忆第 5 轮复审修复（#37）
 
 > 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `4caeb18` 提出的剩余问题

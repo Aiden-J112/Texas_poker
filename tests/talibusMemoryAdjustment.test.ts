@@ -380,3 +380,57 @@ test('配对门槛：只承认本次搜索真的能用上的对手观察', () =>
     '同一情形下估计器也应返回 null'
   );
 });
+
+test('配对门槛：压力桶与进攻桶不能合并累加（同一次跟注会同时写进两个桶）', () => {
+  // 一次「有加注权的跟注」会同时进压力桶与进攻桶。默认半衰期 10 手下，
+  // hand=1 的观察在 currentHand=301 时每桶权重是 0.5^30 ≈ 9.31e-10，各自都低于
+  // 1e-9 的门槛；若把两桶合并累加会凑成 1.86e-9，门槛误判为「有证据」，
+  // 而三个估计器实际都返回 null（复审第 6 轮问题 2）。
+  const memory = new OpponentMemory();
+  memory.record({
+    playerId: 0,
+    hand: 1,
+    street: 'river',
+    action: 'call',
+    amountToCall: 60,
+    potBeforeAction: 100,
+    amount: 60,
+    validActions: ['fold', 'call', 'raise']
+  });
+  const snapshot = memory.getSnapshot();
+  const player = snapshot.players.find(entry => entry.playerId === 0)!;
+  assert.equal(player.postflop.pressure.observations.length, 1, '同一次跟注应写入压力桶');
+  assert.equal(player.postflop.aggression.observations.length, 1, '同一次跟注也应写入进攻桶');
+
+  const evidenceContext = {
+    playerId: 0,
+    phase: 'postflop' as const,
+    pressure: 0.6,
+    canRaise: true,
+    facingPressure: true,
+    currentHand: 301
+  };
+  assert.equal(describeOpponentEvidence(snapshot, evidenceContext), null, '两桶各自都已衰减到门槛以下');
+
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(snapshot, {
+      searcherId: 1,
+      phases: ['postflop'],
+      currentHand: 301,
+      opponentIds: [0]
+    }),
+    false,
+    '合并两桶累加会越过门槛，必须按桶分别累加'
+  );
+
+  // 把同一批观察拉近到仍有有效权重时，门槛才成立。
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(snapshot, {
+      searcherId: 1,
+      phases: ['postflop'],
+      currentHand: 1,
+      opponentIds: [0]
+    }),
+    true
+  );
+});
