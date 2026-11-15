@@ -158,7 +158,7 @@ export function hasUsableOpponentMemoryEvidence(
     if (player.playerId === context.searcherId || !opponents.has(player.playerId)) continue;
     for (const phase of context.phases) {
       const stats = player[phase];
-      if (maxPressureEvidenceWeight(stats.pressure.observations, context, tuning) > 1e-9) return true;
+      if (hasUsablePressureEvidence(stats.pressure.observations, context, tuning)) return true;
       const openingObservations = stats.aggression.observations.filter(observation => !observation.facingPressure);
       if (reachesRecencyThreshold(openingObservations, context, tuning)) return true;
     }
@@ -182,74 +182,97 @@ function reachesRecencyThreshold(
 }
 
 /**
- * 压力口径能贡献的有效权重上界。
+ * 压力桶是否真的能产生有效证据。
  *
- * 压力估计器还会按 `1/(1+distance²)` 折扣压力不相似的样本，而门槛不知道搜索过程中会
- * 遇到多大的压力，所以取「所有可能决策压力下的最大有效权重」：只要这个上界都低于
- * 估计器门槛（`weight > 1e-9`），就不存在任何决策点能让压力估计器给出证据，
- * 也就不能因为这几条观察切换抽样契约（复审第 8 轮问题）。
+ * 压力估计器还会按 `1/(1+distance²)` 折扣压力不相似的样本，而门槛不知道搜索过程中会遇到
+ * 多大的压力，所以真正要回答的是「是否存在某个决策压力，使估计器的有效权重越过 `1e-9`」。
+ * 这个总和是若干单峰函数的叠加、可以有多峰，只在网格最优点附近细化会漏掉略高的另一个峰
+ * （复审第 9 轮反例：两簇样本的峰几乎等高，网格误差把略低的那个选成最优，结果漏判）。
  *
- * 每个样本的折扣项都关于自身压力单峰，且在样本压力区间之外单调（越远越小），
- * 因此总权重的最大值必落在 `[最小样本压力, 最大样本压力]` 内，先等距扫描再在最优点附近细化。
+ * 改为对导数做符号扫描 + 二分求全部极值点：连续可导函数在闭区间上的最大值必在端点或
+ * 导数为零处，且局部极大一定伴随导数由正变负。单样本导数的特征尺度由 `pressureScale`
+ * 决定（相邻极值间距约 `0.4 × scale`），远大于网格步长，所以扫描不会跨过成对的零点。
  */
-function maxPressureEvidenceWeight(
+function hasUsablePressureEvidence(
   observations: readonly PressureObservation[],
   context: UsableOpponentMemoryContext,
   tuning: OpponentMemoryTuning
-): number {
+): boolean {
   const scale = Math.max(0.01, tuning.pressureScale);
   const samples: Array<{ pressure: number; weight: number }> = [];
+  let total = 0;
   for (const observation of observations) {
     if (observation.hand > context.currentHand) continue;
-    samples.push({
-      pressure: observation.pressure,
-      weight: recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands)
-    });
+    const weight = recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands);
+    samples.push({ pressure: observation.pressure, weight });
+    total += weight;
   }
-  if (!samples.length) return 0;
-  // 任一样本自身权重就过门槛时，直接取该样本压力处的权重即可确认可用（常见快路径）。
-  let total = 0;
+  if (!samples.length) return false;
+  // 折扣项 `1/(1+distance²)` 不超过 1，所以有效权重不会超过新旧权重之和；
+  // 陈旧到连上界都低于门槛时不存在任何决策压力能让估计器给出证据。
+  if (total <= 1e-9) return false;
+  // 当前决策压力正好落在某个样本上时，该样本的权重就是有效权重。
   for (const sample of samples) {
-    if (sample.weight > 1e-9) return sample.weight;
-    total += sample.weight;
+    if (sample.weight > 1e-9) return true;
   }
-  // 折扣项 `1/(1+distance²)` 不超过 1，所以有效权重上界不超过新旧权重之和；
-  // 陈旧到连上界都低于门槛时直接判为不可用，不必扫描。
-  if (total <= 1e-9) return total;
+
   const weightAt = (pressure: number): number => {
-    let total = 0;
+    let sum = 0;
     for (const sample of samples) {
       const distance = (sample.pressure - pressure) / scale;
-      total += sample.weight / (1 + distance * distance);
+      sum += sample.weight / (1 + distance * distance);
     }
-    return total;
+    return sum;
+  };
+  // `dF/dp = (2/scale) · Σ wᵢ·uᵢ/(1+uᵢ²)²`，常数因子为正，只取符号即可。
+  const derivativeAt = (pressure: number): number => {
+    let sum = 0;
+    for (const sample of samples) {
+      const u = (sample.pressure - pressure) / scale;
+      const denominator = 1 + u * u;
+      sum += (sample.weight * u) / (denominator * denominator);
+    }
+    return sum;
   };
 
   const lowest = Math.min(...samples.map(sample => sample.pressure));
   const highest = Math.max(...samples.map(sample => sample.pressure));
-  if (highest - lowest < 1e-12) return weightAt(lowest);
-  const steps = 600;
-  let best = 0;
-  let bestAt = lowest;
-  for (let index = 0; index <= steps; index++) {
+  if (highest - lowest < 1e-12) return weightAt(lowest) > 1e-9;
+  // 区间外的总和单调（越远离样本越小），最大值必落在样本压力区间内。
+  const steps = Math.max(600, Math.ceil((highest - lowest) / (scale / 50)));
+  let best = weightAt(lowest);
+  let previousPressure = lowest;
+  let previousDerivative = derivativeAt(lowest);
+  for (let index = 1; index <= steps; index++) {
     const pressure = lowest + ((highest - lowest) * index) / steps;
-    const weight = weightAt(pressure);
-    if (weight > best) {
-      best = weight;
-      bestAt = pressure;
+    const derivative = derivativeAt(pressure);
+    best = Math.max(best, weightAt(pressure));
+    if (previousDerivative > 0 !== derivative > 0) {
+      let left = previousPressure;
+      let right = pressure;
+      let leftDerivative = previousDerivative;
+      for (let iteration = 0; iteration < 100; iteration++) {
+        const middle = (left + right) / 2;
+        const middleDerivative = derivativeAt(middle);
+        if (middleDerivative === 0) {
+          left = middle;
+          right = middle;
+          break;
+        }
+        if (middleDerivative > 0 === leftDerivative > 0) {
+          left = middle;
+          leftDerivative = middleDerivative;
+        } else {
+          right = middle;
+        }
+      }
+      best = Math.max(best, weightAt((left + right) / 2));
     }
+    if (best > 1e-9) return true;
+    previousPressure = pressure;
+    previousDerivative = derivative;
   }
-  // 在最优点两侧各留一个扫描步长的区间做三分细化，避免网格刚好错过峰值。
-  const margin = (highest - lowest) / steps;
-  let low = Math.max(lowest, bestAt - margin);
-  let high = Math.min(highest, bestAt + margin);
-  for (let iteration = 0; iteration < 80; iteration++) {
-    const left = low + (high - low) / 3;
-    const right = high - (high - low) / 3;
-    if (weightAt(left) < weightAt(right)) low = left;
-    else high = right;
-  }
-  return Math.max(best, weightAt((low + high) / 2));
+  return best > 1e-9;
 }
 
 /** 面对压力时弃牌的倾向。 */

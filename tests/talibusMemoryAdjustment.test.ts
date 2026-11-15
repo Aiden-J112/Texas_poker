@@ -587,3 +587,56 @@ test('配对门槛：压力桶也要算上压力相似度折扣，不能只累�
     '压力相近时样本的新旧权重可以直接生效'
   );
 });
+
+test('配对门槛：多个压力峰时不能只看网格选中的那一个峰', () => {
+  // 四条压力各不相同的观察叠出多个峰，其中一簇的有效权重刚过 1e-9；
+  // 只在等距网格的最优点附近细化会停在被选中的那个略低的峰上，漏掉真正过阈值的峰
+  // （复审第 9 轮反例）。这里要求门槛与估计器在同一个决策压力上给出同样的结论。
+  const memory = new OpponentMemory();
+  const amountsToCall = [332791, 767209, 2013821, 2586179];
+  amountsToCall.forEach((amountToCall, index) => {
+    memory.record({
+      playerId: 0,
+      hand: index + 1,
+      street: 'river',
+      action: 'fold',
+      amountToCall,
+      potBeforeAction: 1000000,
+      amount: 0,
+      validActions: ['fold', 'call', 'raise']
+    });
+  });
+  const snapshot = memory.getSnapshot();
+  const player = snapshot.players.find(entry => entry.playerId === 0)!;
+  assert.equal(player.postflop.pressure.observations.length, 4);
+  assert.deepEqual(
+    player.postflop.pressure.observations.map(observation => observation.pressure),
+    [0.332791, 0.767209, 2.013821, 2.586179]
+  );
+
+  const currentHand = 307;
+  const pressure = 0.6872489729674369;
+  const evidence = describeOpponentEvidence(snapshot, {
+    playerId: 0,
+    phase: 'postflop',
+    pressure,
+    canRaise: true,
+    facingPressure: true,
+    currentHand
+  });
+  assert.notEqual(evidence, null, '估计器在 0.687 附近确实能给出弃牌倾向');
+  assert.ok(
+    evidence!.fold.weight > 1e-9,
+    `估计器有效权重 ${evidence!.fold.weight} 应越过 1e-9 门槛`
+  );
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(snapshot, {
+      searcherId: 1,
+      phases: ['postflop'],
+      currentHand,
+      opponentIds: [0]
+    }),
+    true,
+    '有任意决策压力能让估计器给出证据时，门槛就必须判为可用'
+  );
+});

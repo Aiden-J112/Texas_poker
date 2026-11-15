@@ -5,12 +5,20 @@
 > 补充日期：2026-11-06（#6 综合自动回归；下文保留各历史记录原日期）
 > 审查收尾：2026-11-07（本节使用独立证据，以下历史记录原日期不变）
 
+## Talibus+ 对手记忆第 9 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `69a2fbb` 提出的剩余问题
+
+- 压力桶门槛的极值搜索不保证取到全局最大（剩余 P2）：第 8 轮用「600 点等距网格选最优点 + 最优点相邻一格内三分细化」估计最大有效权重。总和是若干单峰函数的叠加、可以有多峰，网格误差一旦把略低的峰选成最优，三分法就留在那个峰附近，另一座已越过门槛的峰永远看不到。复现（默认 tuning、同一对手、`currentHand=307`）：四条河牌弃牌、`potBeforeAction` 均 `1000000`、`amountToCall` 分别 `332791/767209/2013821/2586179`（压力 `0.332791/0.767209/2.013821/2.586179`）时门槛返回 `false`、估得最大权重 `9.99998796308241e-10`，而压力 `0.6872489729674369` 处 `describeOpponentEvidence` 非 `null`、`fold.weight = 1.000000449381391e-9` 已越过 `1e-9`。
+- 修复：`memoryAdjustment.ts` 用 `hasUsablePressureEvidence(observations, context, tuning)` 替换 `maxPressureEvidenceWeight`。仍保留两个快路径（任一样本自身权重越门槛直接可用；新旧权重之和 `≤ 1e-9` 时因折扣项 `≤ 1` 直接判不可用），之后改为**对导数做符号扫描 + 二分求全部极值点**：`F(p) = Σ wᵢ/(1+uᵢ²)`、`dF/dp = (2/scale)·Σ wᵢuᵢ/(1+uᵢ²)²`，常数因子为正只取符号；在样本压力区间上按 `max(600, ceil(区间/scale*50))` 步扫描，遇到导数符号变化就在该步区间内二分 100 次求极值点并计入最大值，一旦最大值越过 `1e-9` 立即返回。依据：连续可导函数在闭区间的最大值必在端点或导数为零处，局部极大一定伴随导数由正变负；单样本导数特征尺度约 `0.4 × pressureScale`，远大于网格步长，扫描不会跨过成对零点。
+- 回归：`tests/talibusMemoryAdjustment.test.ts` 新增「配对门槛：多个压力峰时不能只看网格选中的那一个峰」——用上述四条观察断言压力值、`currentHand=307` 时 `describeOpponentEvidence` 在 `0.6872489729674369` 处非 `null` 且 `fold.weight > 1e-9`、门槛为 `true`；另用旧实现脚本复跑确认该反例在旧方法下确实返回 `9.99998796308241e-10` / `false`，说明用例能捕获原缺陷。此外用 120 组随机压力样本与 200 万步暴力扫描做差分，门槛判定与「是否存在过阈值的决策压力」完全一致（0 漏判、0 误判）。
+
 ## Talibus+ 对手记忆第 8 轮复审修复（#37）
 
 > 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `722d2a2` 提出的剩余问题
 
 - 压力桶门槛忽略压力相似度（剩余 P2）：上一轮把门槛拆成「压力桶整桶、进攻桶只算主动下注」后，压力桶仍只累计 `recencyWeight`，而读它的 `estimateFoldTendency`、`estimateContinuationRaiseTendency` 还会除以 `1 + distance²`（`distance = (observation.pressure - context.pressure) / pressureScale`，`pressureScale = 0.35`）。于是一组压力分散但都已陈旧的观察能凑过门槛，却没有任何一个当前压力真能读出证据。复现：同一对手两次河牌弃牌、底池均 100、跟注额 10 与 90（压力 `0.1`/`0.9`）、`currentHand=307` 时两条新旧权重 `6.14e-10`、`6.59e-10`，合计 `1.27e-9` 越过 `1e-9` 门槛，但任意当前压力都至少距其中一个样本 `0.4`，弃牌估计器有效权重上界 `max(权重) × [1 + 1/(1 + (0.4/0.35)²)] ≈ 9.44e-10` 仍低于门槛，两条 `continuation` 均为 `null`、主动进攻观察为零；真实适配器里首行动 Bot 拿到 `worldSeed=2754620642`，搜索 `status: kept`、`memory.adjustments: 0`。
-- 修复：`memoryAdjustment.ts` 新增 `maxPressureEvidenceWeight(observations, context, tuning)` 估计「当前可用的最大有效权重」——任一样本自身权重越过门槛时直接返回（常见快路径）；折扣项 `1/(1+distance²) ≤ 1`，故新旧权重之和低于门槛时直接判不可用；否则在样本压力区间 `[最低, 最高]` 上以 600 个等距网格点求 `Σ weightᵢ / (1 + dᵢ²)` 的最大值，再在最优点相邻一格内三分法细化 80 次（每个样本的折扣项关于自身压力单峰、区间外单调，总和最大值必落在样本压力区间内）。门槛改为 `maxPressureEvidenceWeight(...) > 1e-9`，与估计器的有效权重口径一致；进攻桶仍用 `reachesRecencyThreshold`（估计器 `estimateAggressionTendency(..., false)` 不做压力折扣）。
+- 修复：`memoryAdjustment.ts` 新增 `maxPressureEvidenceWeight(observations, context, tuning)` 估计「当前可用的最大有效权重」——任一样本自身权重越过门槛时直接返回（常见快路径）；折扣项 `1/(1+distance²) ≤ 1`，故新旧权重之和低于门槛时直接判不可用；否则在样本压力区间 `[最低, 最高]` 上以 600 个等距网格点求 `Σ weightᵢ / (1 + dᵢ²)` 的最大值，再在最优点相邻一格内三分法细化 80 次（每个样本的折扣项关于自身压力单峰、区间外单调，总和最大值必落在样本压力区间内）。门槛改为 `maxPressureEvidenceWeight(...) > 1e-9`，与估计器的有效权重口径一致；进攻桶仍用 `reachesRecencyThreshold`（估计器 `estimateAggressionTendency(..., false)` 不做压力折扣）。**注意：这条「网格 + 最优点细化」的做法不保证取到全局最大值，第 9 轮已改为导数符号扫描 + 二分求全部极值点，见上一节。**
 - 回归：`tests/talibusMemoryAdjustment.test.ts` 新增「配对门槛：压力桶也要算上压力相似度折扣，不能只累计新旧权重」——断言两条压力 `0.1`/`0.9` 的观察在 `currentHand=307` 时门槛 `false`、`describeOpponentEvidence` 在 `[0, 0.1, 0.5, 0.9, 1.5]` 各压力下全为 `null`；压力相近（跟注均 60）的观察门槛为 `true`。适配器端复跑确认：压力分散的记录不再注入 `worldSeed`/`searchRandom`。
 
 ## Talibus+ 对手记忆第 7 轮复审修复（#37）
