@@ -501,3 +501,89 @@ test('配对门槛：进攻桶内部也要按机会口径分开，面对下注�
     true
   );
 });
+
+test('配对门槛：压力桶也要算上压力相似度折扣，不能只累计新旧权重', () => {
+  // 两条压力相差很大的观察，各自新旧权重都低于 1e-9、合计 1.27e-9 越过门槛；
+  // 但估计器对每条样本还要乘 1/(1+distance²)，任何决策压力下有效权重都达不到 1e-9，
+  // 三个估计器都返回 null。门槛只累计新旧权重就会误判为「有证据」（复审第 8 轮）。
+  const memory = new OpponentMemory();
+  memory.record({
+    playerId: 0,
+    hand: 1,
+    street: 'river',
+    action: 'fold',
+    amountToCall: 10,
+    potBeforeAction: 100,
+    amount: 0,
+    validActions: ['fold', 'call', 'raise']
+  });
+  memory.record({
+    playerId: 0,
+    hand: 2,
+    street: 'river',
+    action: 'fold',
+    amountToCall: 90,
+    potBeforeAction: 100,
+    amount: 0,
+    validActions: ['fold', 'call', 'raise']
+  });
+  const snapshot = memory.getSnapshot();
+  const player = snapshot.players.find(entry => entry.playerId === 0)!;
+  assert.equal(player.postflop.pressure.observations.length, 2);
+  assert.deepEqual(
+    player.postflop.pressure.observations.map(observation => observation.pressure),
+    [0.1, 0.9]
+  );
+  assert.equal(player.postflop.aggression.observations.length, 2, '弃牌也会进进攻桶，但都是面对下注');
+
+  const currentHand = 307;
+  for (const pressure of [0, 0.1, 0.5, 0.9, 1.5]) {
+    assert.equal(
+      describeOpponentEvidence(snapshot, {
+        playerId: 0,
+        phase: 'postflop',
+        pressure,
+        canRaise: true,
+        facingPressure: true,
+        currentHand
+      }),
+      null,
+      `压力 ${pressure} 下压力估计器没有有效证据`
+    );
+  }
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(snapshot, {
+      searcherId: 1,
+      phases: ['postflop'],
+      currentHand,
+      opponentIds: [0]
+    }),
+    false,
+    '压力不相似的样本不能靠累计新旧权重凑过门槛'
+  );
+
+  // 压力相近时折扣接近 1，同样的观察就真的可用。
+  const aligned = new OpponentMemory();
+  for (const hand of [1, 2]) {
+    aligned.record({
+      playerId: 0,
+      hand,
+      street: 'river',
+      action: 'fold',
+      amountToCall: 60,
+      potBeforeAction: 100,
+      amount: 0,
+      validActions: ['fold', 'call', 'raise']
+    });
+  }
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(aligned.getSnapshot(), {
+      searcherId: 1,
+      phases: ['postflop'],
+      currentHand,
+      opponentIds: [0]
+    }),
+    true,
+    '压力相近时样本的新旧权重可以直接生效'
+  );
+});

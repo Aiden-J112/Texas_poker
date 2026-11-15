@@ -2,6 +2,7 @@ import type {
   AggressionStats,
   OpponentMemoryPhase,
   OpponentMemorySnapshot,
+  PressureObservation,
   PressureStats
 } from '../learning/opponentMemory';
 
@@ -134,13 +135,14 @@ export interface UsableOpponentMemoryContext {
  * 行动者自己、以及本次搜索走不到的阶段都不会进入 `adjustForOpponentMemory`。
  * 判据与估计器一致：按新旧程度累加权重，衰减到阈值以下同样视为不可用。
  *
- * 注意门槛必须与估计器读的数据一一对应，不能把不同口径的观察凑在一起：
- * - 压力桶（`pressure.observations`）：弃牌倾向、面对下注时的继续加注都只读它，
- *   任何一次面对下注的决策都可能用到，所以整桶累加。
+ * 注意门槛必须与估计器读的数据、以及估计器实际用的加权方式一一对应：
+ * - 压力桶（`pressure.observations`）：弃牌倾向读全部压力观察、面对下注时的继续加注读
+ *   其中 `continuation !== null` 的部分，两者都会按 `1/(1+distance²)` 折扣压力不相似的样本，
+ *   所以门槛也不能只累计新旧权重（复审第 8 轮问题）。
  * - 进攻桶（`aggression.observations`）：估计器只读 `facingPressure === false` 的
- *   「主动下注」那一类；面对下注的加注机会走的是压力桶，这一类观察不会被任何估计器
- *   读取，混进来只会把两类各自都已衰减到门槛以下的权重凑成「有证据」
- *   （复审第 6 轮问题 2 的同类错误，第 7 轮指出进攻桶内部仍有这个缺口）。
+ *   「主动下注」那一类，且只按新旧程度加权、不做压力折扣；面对下注的加注机会走的是
+ *   压力桶，这一类观察不会被任何估计器读取，混进来只会把两类各自都已衰减到门槛以下的
+ *   权重凑成「有证据」（复审第 6 轮问题 2 的同类错误，第 7 轮指出进攻桶内部仍有这个缺口）。
  *
  * 这里只做「阶段 + 座位 + 新旧 + 口径」这层过滤，不预判每个模拟决策的
  * `facingPressure`/`canRaise`：那两项由估计器按当次决策现场判定，
@@ -156,16 +158,16 @@ export function hasUsableOpponentMemoryEvidence(
     if (player.playerId === context.searcherId || !opponents.has(player.playerId)) continue;
     for (const phase of context.phases) {
       const stats = player[phase];
-      if (reachesUsableWeight(stats.pressure.observations, context, tuning)) return true;
+      if (maxPressureEvidenceWeight(stats.pressure.observations, context, tuning) > 1e-9) return true;
       const openingObservations = stats.aggression.observations.filter(observation => !observation.facingPressure);
-      if (reachesUsableWeight(openingObservations, context, tuning)) return true;
+      if (reachesRecencyThreshold(openingObservations, context, tuning)) return true;
     }
   }
   return false;
 }
 
-/** 单个口径的观察按新旧程度累加，越过估计器门槛即视为可用。 */
-function reachesUsableWeight(
+/** 只按新旧程度加权的口径（主动进攻）：越过估计器门槛即视为可用。 */
+function reachesRecencyThreshold(
   observations: readonly { hand: number }[],
   context: UsableOpponentMemoryContext,
   tuning: OpponentMemoryTuning
@@ -177,6 +179,77 @@ function reachesUsableWeight(
     if (weight > 1e-9) return true;
   }
   return false;
+}
+
+/**
+ * 压力口径能贡献的有效权重上界。
+ *
+ * 压力估计器还会按 `1/(1+distance²)` 折扣压力不相似的样本，而门槛不知道搜索过程中会
+ * 遇到多大的压力，所以取「所有可能决策压力下的最大有效权重」：只要这个上界都低于
+ * 估计器门槛（`weight > 1e-9`），就不存在任何决策点能让压力估计器给出证据，
+ * 也就不能因为这几条观察切换抽样契约（复审第 8 轮问题）。
+ *
+ * 每个样本的折扣项都关于自身压力单峰，且在样本压力区间之外单调（越远越小），
+ * 因此总权重的最大值必落在 `[最小样本压力, 最大样本压力]` 内，先等距扫描再在最优点附近细化。
+ */
+function maxPressureEvidenceWeight(
+  observations: readonly PressureObservation[],
+  context: UsableOpponentMemoryContext,
+  tuning: OpponentMemoryTuning
+): number {
+  const scale = Math.max(0.01, tuning.pressureScale);
+  const samples: Array<{ pressure: number; weight: number }> = [];
+  for (const observation of observations) {
+    if (observation.hand > context.currentHand) continue;
+    samples.push({
+      pressure: observation.pressure,
+      weight: recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands)
+    });
+  }
+  if (!samples.length) return 0;
+  // 任一样本自身权重就过门槛时，直接取该样本压力处的权重即可确认可用（常见快路径）。
+  let total = 0;
+  for (const sample of samples) {
+    if (sample.weight > 1e-9) return sample.weight;
+    total += sample.weight;
+  }
+  // 折扣项 `1/(1+distance²)` 不超过 1，所以有效权重上界不超过新旧权重之和；
+  // 陈旧到连上界都低于门槛时直接判为不可用，不必扫描。
+  if (total <= 1e-9) return total;
+  const weightAt = (pressure: number): number => {
+    let total = 0;
+    for (const sample of samples) {
+      const distance = (sample.pressure - pressure) / scale;
+      total += sample.weight / (1 + distance * distance);
+    }
+    return total;
+  };
+
+  const lowest = Math.min(...samples.map(sample => sample.pressure));
+  const highest = Math.max(...samples.map(sample => sample.pressure));
+  if (highest - lowest < 1e-12) return weightAt(lowest);
+  const steps = 600;
+  let best = 0;
+  let bestAt = lowest;
+  for (let index = 0; index <= steps; index++) {
+    const pressure = lowest + ((highest - lowest) * index) / steps;
+    const weight = weightAt(pressure);
+    if (weight > best) {
+      best = weight;
+      bestAt = pressure;
+    }
+  }
+  // 在最优点两侧各留一个扫描步长的区间做三分细化，避免网格刚好错过峰值。
+  const margin = (highest - lowest) / steps;
+  let low = Math.max(lowest, bestAt - margin);
+  let high = Math.min(highest, bestAt + margin);
+  for (let iteration = 0; iteration < 80; iteration++) {
+    const left = low + (high - low) / 3;
+    const right = high - (high - low) / 3;
+    if (weightAt(left) < weightAt(right)) low = left;
+    else high = right;
+  }
+  return Math.max(best, weightAt((low + high) / 2));
 }
 
 /** 面对压力时弃牌的倾向。 */

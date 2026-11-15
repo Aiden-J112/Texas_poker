@@ -5,6 +5,14 @@
 > 补充日期：2026-11-06（#6 综合自动回归；下文保留各历史记录原日期）
 > 审查收尾：2026-11-07（本节使用独立证据，以下历史记录原日期不变）
 
+## Talibus+ 对手记忆第 8 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `722d2a2` 提出的剩余问题
+
+- 压力桶门槛忽略压力相似度（剩余 P2）：上一轮把门槛拆成「压力桶整桶、进攻桶只算主动下注」后，压力桶仍只累计 `recencyWeight`，而读它的 `estimateFoldTendency`、`estimateContinuationRaiseTendency` 还会除以 `1 + distance²`（`distance = (observation.pressure - context.pressure) / pressureScale`，`pressureScale = 0.35`）。于是一组压力分散但都已陈旧的观察能凑过门槛，却没有任何一个当前压力真能读出证据。复现：同一对手两次河牌弃牌、底池均 100、跟注额 10 与 90（压力 `0.1`/`0.9`）、`currentHand=307` 时两条新旧权重 `6.14e-10`、`6.59e-10`，合计 `1.27e-9` 越过 `1e-9` 门槛，但任意当前压力都至少距其中一个样本 `0.4`，弃牌估计器有效权重上界 `max(权重) × [1 + 1/(1 + (0.4/0.35)²)] ≈ 9.44e-10` 仍低于门槛，两条 `continuation` 均为 `null`、主动进攻观察为零；真实适配器里首行动 Bot 拿到 `worldSeed=2754620642`，搜索 `status: kept`、`memory.adjustments: 0`。
+- 修复：`memoryAdjustment.ts` 新增 `maxPressureEvidenceWeight(observations, context, tuning)` 估计「当前可用的最大有效权重」——任一样本自身权重越过门槛时直接返回（常见快路径）；折扣项 `1/(1+distance²) ≤ 1`，故新旧权重之和低于门槛时直接判不可用；否则在样本压力区间 `[最低, 最高]` 上以 600 个等距网格点求 `Σ weightᵢ / (1 + dᵢ²)` 的最大值，再在最优点相邻一格内三分法细化 80 次（每个样本的折扣项关于自身压力单峰、区间外单调，总和最大值必落在样本压力区间内）。门槛改为 `maxPressureEvidenceWeight(...) > 1e-9`，与估计器的有效权重口径一致；进攻桶仍用 `reachesRecencyThreshold`（估计器 `estimateAggressionTendency(..., false)` 不做压力折扣）。
+- 回归：`tests/talibusMemoryAdjustment.test.ts` 新增「配对门槛：压力桶也要算上压力相似度折扣，不能只累计新旧权重」——断言两条压力 `0.1`/`0.9` 的观察在 `currentHand=307` 时门槛 `false`、`describeOpponentEvidence` 在 `[0, 0.1, 0.5, 0.9, 1.5]` 各压力下全为 `null`；压力相近（跟注均 60）的观察门槛为 `true`。适配器端复跑确认：压力分散的记录不再注入 `worldSeed`/`searchRandom`。
+
 ## Talibus+ 对手记忆第 7 轮复审修复（#37）
 
 > 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `1e95b5c` 提出的剩余问题
@@ -19,7 +27,7 @@
 
 - 已 all-in 的对手仍被算作可用证据（新问题 1）：`opponentIds` 原先只筛 `inGame && isActive`，而 all-in 玩家这两个标志仍为 `true`，只有 `chips === 0`。复现是四座桌给座位 2 历史观察、让它带 10 筹码开局发大盲后 all-in，首行动 Bot 仍拿到 `worldSeed`/`searchRandom`，真实搜索却 `memory.adjustments: 0`。现在 `SimpleGameAdapter` 的 `opponentIds` 过滤加上 `player.chips > 0`，与 `GameStateManager.canPlayerActInCurrentRound`（`inGame && isActive && chips > 0`）口径一致；新增用例断言 all-in 对手的记录不会触发种子注入。
 - 跨桶累加让已失效观察重新越过阈值（新问题 2）：`hasUsableOpponentMemoryEvidence` 原先把 `pressure.observations` 与 `aggression.observations` 合并累加，而三个估计器分别检查各自桶；同一次「有加注权的跟注」会同时写入两个桶，于是一次 `hand=1` 的河牌跟注在 `currentHand=301` 时每桶权重 `9.31e-10`（低于 `1e-9` 门槛）、合并后 `1.86e-9`（高于门槛），门槛判为有证据而 `describeOpponentEvidence` 实际返回 `null`。现在改为**按桶分别累加**，任一桶自身越过门槛才返回 `true`；新增临界用例（`currentHand=301` 断言 `false`、`currentHand=1` 断言 `true`）并同时断言同一情形下 `describeOpponentEvidence` 为 `null`。
-- 说明：第 5 轮章节里「门槛与估计器一致」的表述在本轮（按桶分别累加）后只对压力桶成立；进攻桶内部还要按机会口径过滤，第 7 轮才补上，见上一节。
+- 说明：第 5 轮章节里「门槛与估计器一致」的表述在本轮（按桶分别累加）后只对「累加范围」成立；压力桶还要计入压力相似度折扣（第 8 轮补上），进攻桶内部还要按机会口径过滤（第 7 轮补上），见前两节。
 
 ## Talibus+ 对手记忆第 5 轮复审修复（#37）
 
