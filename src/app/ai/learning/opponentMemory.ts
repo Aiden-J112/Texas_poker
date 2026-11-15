@@ -48,6 +48,14 @@ export interface AggressionObservation {
   /** 本次投入底池的筹码 / 行动前底池。 */
   size: number;
   raised: boolean;
+  /**
+   * 这次进攻机会是否同时面对下注。
+   *
+   * 主动下注与面对下注是两种不同的机会：前者看「愿不愿意开火」，
+   * 后者看「愿不愿意再加注」。折算进攻倾向时必须分开取分母，
+   * 否则只用「面对下注且继续」的样本会把主动下注场景读成 0% 进攻。
+   */
+  facingPressure: boolean;
 }
 
 export interface PressureStats {
@@ -67,6 +75,14 @@ export interface PressureStats {
 export interface AggressionStats {
   opportunities: number;
   raises: number;
+  /** 其中主动下注（没有需要跟注的注额）的机会数。 */
+  openingOpportunities: number;
+  /** 其中主动下注且真的下注的次数。 */
+  openingRaises: number;
+  /** 其中面对下注时的加注机会数。 */
+  facingOpportunities: number;
+  /** 其中面对下注且选择再加注的次数。 */
+  facingRaises: number;
   observations: AggressionObservation[];
 }
 
@@ -121,6 +137,10 @@ function createAggressionStats(): AggressionStats {
   return {
     opportunities: 0,
     raises: 0,
+    openingOpportunities: 0,
+    openingRaises: 0,
+    facingOpportunities: 0,
+    facingRaises: 0,
     observations: []
   };
 }
@@ -218,7 +238,14 @@ export class OpponentMemory {
       if (raised) {
         stats.raises += 1;
       }
-      stats.observations.push({ hand: event.hand, street, size, raised });
+      if (facingPressure) {
+        stats.facingOpportunities += 1;
+        if (raised) stats.facingRaises += 1;
+      } else {
+        stats.openingOpportunities += 1;
+        if (raised) stats.openingRaises += 1;
+      }
+      stats.observations.push({ hand: event.hand, street, size, raised, facingPressure });
       if (stats.observations.length > MAX_OBSERVATIONS) {
         stats.observations.shift();
       }

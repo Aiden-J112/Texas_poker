@@ -186,6 +186,8 @@ export class SimpleGameAdapter {
   private handCounter = 0;
   /** 每次重开桌自增；手数会在重开桌后回到同值，配对复核靠它区分新旧牌桌。 */
   private tableEpoch = 0;
+  /** 离桌后置位：迟到的配对复核不再回填统计。 */
+  private disposed = false;
   private resolvedShowdownHandCounter = -1;
   private currentSetup: PlayerSetup = {
     seatCount: 3,
@@ -217,6 +219,7 @@ export class SimpleGameAdapter {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.onUpdate = null;
     this.godViewEnabled = false;
     this.botDecisions = [];
@@ -616,16 +619,21 @@ export class SimpleGameAdapter {
         this.botDecisionService.setProfile('jax');
       }
       const startedAt = performance.now();
-      // 本回合的固定种子：实际搜索与配对复核共用同一条动作抽样流与发牌种子，
-      // 复核才能复用实际决策的抽样输入（审查意见 P1）。
-      const turnSeed = decisionSeed(handAtStart, playerId, context.actionIndex);
+      // 只有启用配对复核的座位才注入固定种子：复核必须复用实际决策的抽样输入（审查意见 P1）。
+      // 其余调用保持路线一契约——模拟发牌与模拟行动都从调用方注入的 random 流取数，
+      // 不传世界种子，因此外部随机注入仍能控制抽样（审查意见 P3）。
+      const pairingEnabled = memoryEnabled && memorySnapshot !== null;
+      const turnSeed = pairingEnabled
+        ? decisionSeed(handAtStart, playerId, context.actionIndex)
+        : undefined;
       const proposed = await (isTalibusPlus
         ? this.botDecisionService.decideTalibusPlusAction(snapshot, playerId, validActions, {
             ...this.options.talibus,
             search: this.options.talibusSearch,
             signal: turn.signal,
-            worldSeed: turnSeed,
-            searchRandom: createSeededRandom(turnSeed),
+            ...(turnSeed === undefined
+              ? {}
+              : { worldSeed: turnSeed, searchRandom: createSeededRandom(turnSeed) }),
             ...(memorySnapshot ? memorySearchContext(memorySnapshot, this.handCounter) : {})
           })
         : this.botDecisionService.decideBotAction(snapshot, playerId, validActions, {
@@ -660,7 +668,7 @@ export class SimpleGameAdapter {
 
       // 出牌已完成，配对复核只用剩余预算在后台补归因；超时/预算不足都不影响本回合。
       // 复核复用实际决策的种子与实际落地动作，只有记忆侧复现这次出牌时才可能确认改选。
-      if (memoryEnabled && memorySnapshot && applied.search?.memory?.adjustments) {
+      if (pairingEnabled && memorySnapshot && turnSeed !== undefined && applied.search?.memory?.adjustments) {
         void this.reviewMemoryPair(record, {
           snapshot,
           playerId,
@@ -822,10 +830,21 @@ export class SimpleGameAdapter {
     } finally {
       this.pendingMemoryReviews.delete(controller);
     }
-    // 换手或重开桌后迟到的复核结果只用于归因，不再改写新回合的记录。
-    // tableEpoch 覆盖「重开桌后手数回到同值」的情况。
-    if (controller.signal.aborted) return;
-    if (this.handCounter !== handAtReview || this.tableEpoch !== tableAtReview) return;
+    // 换手或重开桌后迟到的复核结果不再改写新回合的记录。
+    // 但「记忆参考」在出牌时就已经累加：只要复核没有真正写入结论，
+    // 这一条引用就会永久多于三类结论之和（审查意见 P2）。
+    // 因此同桌换手造成的取消要按「归因未确认」计入整桌统计，
+    // 只有重开桌/离桌才连统计一起丢弃。
+    if (this.disposed || this.tableEpoch !== tableAtReview) return;
+    if (controller.signal.aborted || this.handCounter !== handAtReview) {
+      this.recordMemoryPair(record, {
+        status: 'skipped',
+        reason: 'aborted',
+        budgetMs: Math.max(0, remainingMs),
+        durationMs: 0
+      });
+      return;
+    }
     this.recordMemoryPair(record, review);
   }
 

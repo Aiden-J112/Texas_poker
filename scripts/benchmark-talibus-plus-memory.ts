@@ -15,6 +15,7 @@ import {
   type OpponentMemorySnapshot
 } from '../src/app/ai/learning/opponentMemory';
 import type { TalibusInference } from '../src/app/ai/talibus/policy';
+import { compareDecisionSamples } from '../src/app/ai/talibus/memoryPairReview';
 import {
   DEFAULT_OPPONENT_MEMORY_TUNING,
   describeOpponentEvidence,
@@ -23,6 +24,7 @@ import {
 import {
   DEFAULT_TALIBUS_PLUS_CONFIG,
   searchTalibusAction,
+  type TalibusDecisionSample,
   type TalibusSearchConfig,
   type TalibusSearchStatus,
   type TalibusWorld
@@ -1030,6 +1032,10 @@ function worldSignature(world: TalibusWorld): string {
   return `${hole}#${world.deck.map(card => `${card.rank}${card.suit}`).join(',')}`;
 }
 
+/**
+ * 按索引均匀跳取。注意：候选本身是「按运行顺序先收满 240 个」的，不是分层抽样，
+ * 所以跳取只是在运行顺序上铺开，并不代表各组等比例；报告必须按实测的组别构成描述。
+ */
 function sampleEvenly<T>(items: readonly T[], limit: number): T[] {
   if (limit <= 0) return [];
   if (items.length <= limit) return [...items];
@@ -1038,6 +1044,12 @@ function sampleEvenly<T>(items: readonly T[], limit: number): T[] {
     sampled.push(items[Math.floor(index * items.length / limit)]);
   }
   return sampled;
+}
+
+function countKinds(items: readonly PairCandidate[]): Record<SessionKind, number> {
+  const counts: Record<SessionKind, number> = { models: 0, style: 0 };
+  for (const item of items) counts[item.kind] += 1;
+  return counts;
 }
 
 interface PairResult {
@@ -1057,6 +1069,10 @@ interface PairResult {
   memoryReplayMatches: boolean;
   /** 两侧逐轮模拟发牌是否完全一致：不一致说明对照条件不成立。 */
   worldsMatch: boolean;
+  /** 两侧都出现、且抽样输入相同的模拟决策个数（审查意见 P1 的实测覆盖）。 */
+  sharedSamples: number;
+  /** 两侧对应模拟决策是否拿到同一 roll：不一致说明抽样仍受分支长度影响。 */
+  samplesMatch: boolean;
   confirmedChange: boolean;
 }
 
@@ -1067,10 +1083,14 @@ async function replayPairs(
   searchConfig: TalibusSearchConfig
 ): Promise<{
   candidates: number;
+  candidateKinds: Record<SessionKind, number>;
   selected: number;
+  selectedKinds: Record<SessionKind, number>;
   completed: number;
   memoryReplayMatches: number;
   worldsMatch: number;
+  samplesMatch: number;
+  sharedSamples: number;
   confirmedChanges: number;
   results: PairResult[];
 }> {
@@ -1081,6 +1101,8 @@ async function replayPairs(
     // 逐轮收集两侧假想世界指纹：审查要求验证「对应行动使用一致的抽样输入」。
     const memoryWorlds: string[] = [];
     const baselineWorlds: string[] = [];
+    const memorySamples: TalibusDecisionSample[] = [];
+    const baselineSamples: TalibusDecisionSample[] = [];
     const memoryResult = await searchTalibusAction({
       snapshot: candidate.snapshot,
       playerId: candidate.playerId,
@@ -1092,7 +1114,8 @@ async function replayPairs(
       config: searchConfig,
       opponentMemory: candidate.memorySnapshot,
       currentHand: candidate.currentHand,
-      onWorld: (_round, world) => memoryWorlds.push(worldSignature(world))
+      onWorld: (_round, world) => memoryWorlds.push(worldSignature(world)),
+      onDecisionSample: sample => memorySamples.push(sample)
     });
     const baselineResult = await searchTalibusAction({
       snapshot: candidate.snapshot,
@@ -1103,8 +1126,10 @@ async function replayPairs(
       random: seededRandom(candidate.searchSeed),
       worldSeed: candidate.worldSeed,
       config: searchConfig,
-      onWorld: (_round, world) => baselineWorlds.push(worldSignature(world))
+      onWorld: (_round, world) => baselineWorlds.push(worldSignature(world)),
+      onDecisionSample: sample => baselineSamples.push(sample)
     });
+    const sampleComparison = compareDecisionSamples(memorySamples, baselineSamples);
     const memoryAction = { action: memoryResult.action.action, amount: memoryResult.action.amount };
     const baselineAction = { action: baselineResult.action.action, amount: baselineResult.action.amount };
     results.push({
@@ -1124,6 +1149,8 @@ async function replayPairs(
       memoryReplayMatches: sameMove(memoryAction, candidate.final),
       worldsMatch: memoryWorlds.length === baselineWorlds.length
         && memoryWorlds.every((signature, index) => signature === baselineWorlds[index]),
+      sharedSamples: sampleComparison.shared,
+      samplesMatch: !sampleComparison.diverged,
       confirmedChange: !sameMove(memoryAction, baselineAction)
     });
   }
@@ -1132,16 +1159,24 @@ async function replayPairs(
     && result.baselineStatus !== 'failed' && result.baselineStatus !== 'skipped').length;
   const memoryReplayMatches = results.filter(result => result.memoryReplayMatches).length;
   const worldsMatch = results.filter(result => result.worldsMatch).length;
+  const samplesMatch = results.filter(result => result.samplesMatch).length;
+  const sharedSamples = results.reduce((sum, result) => sum + result.sharedSamples, 0);
   const confirmedChanges = results.filter(result => result.confirmedChange).length;
   assert.equal(completed, results.length, '配对回放存在失败或跳过的搜索');
   assert.equal(memoryReplayMatches, results.length, '配对回放的记忆侧与原始决策不一致');
   assert.equal(worldsMatch, results.length, '配对回放两侧的逐轮模拟发牌不一致');
+  assert.equal(samplesMatch, results.length, '配对回放两侧对应模拟决策的抽样不一致');
+  assert.ok(sharedSamples > 0, '配对回放没有产生任何共享的模拟决策，抽样不变量未被实际验证');
   return {
     candidates: candidates.length,
+    candidateKinds: countKinds(candidates),
     selected: selected.length,
+    selectedKinds: countKinds(selected),
     completed,
     memoryReplayMatches,
     worldsMatch,
+    samplesMatch,
+    sharedSamples,
     confirmedChanges,
     results
   };
@@ -1463,7 +1498,12 @@ async function main() {
           points: result.styleTrajectory
         }))
       },
-      captures: captures.length,
+      captures: {
+        count: captures.length,
+        // 候选是「按运行顺序先收满 240 个」，不是分层抽样：报告必须用这里的实测构成，
+        // 不能默认各组等比例。
+        kinds: countKinds(captures)
+      },
       dealsDetail,
       wallClockMs: performance.now() - startedAt
     };
@@ -1478,9 +1518,13 @@ async function main() {
         completedHands: report.completedHands,
         paired: {
           candidates: paired.candidates,
+          candidateKinds: paired.candidateKinds,
           selected: paired.selected,
+          selectedKinds: paired.selectedKinds,
           memoryReplayMatches: paired.memoryReplayMatches,
           worldsMatch: paired.worldsMatch,
+          samplesMatch: paired.samplesMatch,
+          sharedSamples: paired.sharedSamples,
           confirmedChanges: paired.confirmedChanges
         },
         chips: report.chips.difference,

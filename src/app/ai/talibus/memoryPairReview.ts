@@ -6,6 +6,7 @@ import type { TalibusInference } from './policy';
 import {
   DEFAULT_TALIBUS_PLUS_CONFIG,
   searchTalibusAction,
+  type TalibusDecisionSample,
   type TalibusSearchConfig,
   type TalibusSearchStatus,
   type TalibusWorld
@@ -24,6 +25,7 @@ export type MemoryPairReviewStatus = 'confirmed' | 'unconfirmed' | 'skipped';
  * - budget/timeout/error/aborted：复核本身没跑完；
  * - original-incomplete：原搜索没成功，不该拿来归因；
  * - memory-diverged：记忆侧复现不出实际出牌，抽样输入不可信；
+ * - sample-diverged：两侧对应模拟决策的抽样输入不一致，对照条件不成立；
  * - world-diverged：两侧逐轮模拟发牌不一致，对照条件不成立。
  */
 export type MemoryPairSkipReason =
@@ -33,6 +35,7 @@ export type MemoryPairSkipReason =
   | 'aborted'
   | 'original-incomplete'
   | 'memory-diverged'
+  | 'sample-diverged'
   | 'world-diverged';
 
 /**
@@ -52,6 +55,8 @@ export interface TalibusMemoryPairReview {
   /** 两侧实际跑完的模拟轮数，用于说明对照条件。 */
   memoryRounds?: number;
   baselineRounds?: number;
+  /** 两侧都出现、且抽样输入与随机数一致的模拟决策个数（抽样不变量的实测覆盖）。 */
+  sharedSamples?: number;
 }
 
 export interface MemoryPairReviewArgs {
@@ -98,6 +103,44 @@ function worldSignature(world: TalibusWorld): string {
   return `${hole}#${world.deck.map(card => `${card.rank}${card.suit}`).join(',')}`;
 }
 
+/** 一次模拟决策的定位键：同轮、同座位、同决策输入即视为「对应模拟决策」。 */
+export function decisionSampleKey(sample: TalibusDecisionSample): string {
+  return `${sample.round}:${sample.playerId}:${sample.inputKey}`;
+}
+
+/** 两侧对应模拟决策的抽样一致性统计。 */
+export interface DecisionSampleComparison {
+  /** 两侧都出现、且抽样输入相同的模拟决策个数。 */
+  shared: number;
+  /** 对应模拟决策是否出现过不同的 roll。 */
+  diverged: boolean;
+}
+
+/**
+ * 比对两侧对应模拟决策的抽样输入与随机数。
+ *
+ * 只有「同轮 + 同座位 + 同决策输入指纹」才算对应决策；对应决策必须拿到同一 roll，
+ * 否则说明抽样仍受前一分支长度影响（审查意见 P1 的验收条件）。
+ * 校准脚本复用同一实现，保证报告里的「抽样不变量」与产品内配对复核口径一致。
+ */
+export function compareDecisionSamples(
+  memory: readonly TalibusDecisionSample[],
+  baseline: readonly TalibusDecisionSample[]
+): DecisionSampleComparison {
+  const memoryRolls = new Map<string, number>();
+  for (const sample of memory) memoryRolls.set(decisionSampleKey(sample), sample.roll);
+  let shared = 0;
+  let diverged = false;
+  for (const sample of baseline) {
+    const key = decisionSampleKey(sample);
+    const counterpart = memoryRolls.get(key);
+    if (counterpart === undefined) continue;
+    shared++;
+    if (Math.abs(counterpart - sample.roll) > 1e-12) diverged = true;
+  }
+  return { shared, diverged };
+}
+
 /**
  * 在剩余预算内对同一次实际决策做记忆/基线两侧配对复核。
  *
@@ -141,6 +184,7 @@ export async function runMemoryPairReview(args: MemoryPairReviewArgs): Promise<T
 
   try {
     const memoryWorlds: string[] = [];
+    const memorySamples: TalibusDecisionSample[] = [];
     const memoryResult = await searchTalibusAction({
       ...base,
       random: createSeededRandom(args.seed),
@@ -148,7 +192,8 @@ export async function runMemoryPairReview(args: MemoryPairReviewArgs): Promise<T
       currentHand: args.currentHand,
       memoryTuning: args.memoryTuning,
       signal: args.signal,
-      onWorld: (_round, world) => memoryWorlds.push(worldSignature(world))
+      onWorld: (_round, world) => memoryWorlds.push(worldSignature(world)),
+      onDecisionSample: sample => memorySamples.push(sample)
     });
     if (args.signal?.aborted) {
       return { status: 'skipped', reason: 'aborted', budgetMs, durationMs: performance.now() - startedAt };
@@ -169,16 +214,19 @@ export async function runMemoryPairReview(args: MemoryPairReviewArgs): Promise<T
     }
 
     const baselineWorlds: string[] = [];
+    const baselineSamples: TalibusDecisionSample[] = [];
     const baselineResult = await searchTalibusAction({
       ...base,
       random: createSeededRandom(args.seed),
       signal: args.signal,
-      onWorld: (_round, world) => baselineWorlds.push(worldSignature(world))
+      onWorld: (_round, world) => baselineWorlds.push(worldSignature(world)),
+      onDecisionSample: sample => baselineSamples.push(sample)
     });
 
     const baseline = moveOf(baselineResult);
     const baselineStatus = baselineResult.status;
     const durationMs = performance.now() - startedAt;
+    const samples = compareDecisionSamples(memorySamples, baselineSamples);
     const review: TalibusMemoryPairReview = {
       status: 'skipped',
       budgetMs,
@@ -188,7 +236,8 @@ export async function runMemoryPairReview(args: MemoryPairReviewArgs): Promise<T
       memoryStatus,
       baselineStatus,
       memoryRounds: memoryWorlds.length,
-      baselineRounds: baselineWorlds.length
+      baselineRounds: baselineWorlds.length,
+      sharedSamples: samples.shared
     };
 
     if (memoryStatus === 'failed' || baselineStatus === 'failed') {
@@ -204,6 +253,11 @@ export async function runMemoryPairReview(args: MemoryPairReviewArgs): Promise<T
       || memoryWorlds.some((signature, index) => signature !== baselineWorlds[index])
     ) {
       review.reason = 'world-diverged';
+      return review;
+    }
+    // 两侧对应模拟决策必须拿到同一抽样随机数：否则差异可能来自抽样错位而非记忆（审查意见 P1）。
+    if (samples.diverged) {
+      review.reason = 'sample-diverged';
       return review;
     }
     // 记忆侧必须复现实际出牌，否则说明复核用的抽样输入与实际决策不同，

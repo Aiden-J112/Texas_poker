@@ -3136,7 +3136,8 @@ function describeOpponentEvidence(memory, context, tuning = DEFAULT_OPPONENT_MEM
   if (!player) return null;
   const phase = player[context.phase];
   const fold = estimateFoldTendency(phase.pressure, context, tuning);
-  const aggression = context.canRaise ? estimateContinuationRaiseTendency(phase.pressure, context, tuning) ?? estimateAggressionTendency(phase.aggression, context.currentHand, tuning) : null;
+  const facingPressure = context.facingPressure ?? context.pressure > 0;
+  const aggression = context.canRaise ? facingPressure ? estimateContinuationRaiseTendency(phase.pressure, context, tuning) : estimateAggressionTendency(phase.aggression, context.currentHand, tuning, false) : null;
   return fold || aggression ? { fold, aggression } : null;
 }
 function estimateFoldTendency(stats, context, tuning = DEFAULT_OPPONENT_MEMORY_TUNING) {
@@ -3182,20 +3183,24 @@ function estimateContinuationRaiseTendency(stats, context, tuning = DEFAULT_OPPO
     strength: evidenceStrength(weight, tuning.priorStrength)
   };
 }
-function estimateAggressionTendency(stats, currentHand, tuning = DEFAULT_OPPONENT_MEMORY_TUNING) {
+function estimateAggressionTendency(stats, currentHand, tuning = DEFAULT_OPPONENT_MEMORY_TUNING, facingPressure) {
   let weight = 0;
   let raiseWeight = 0;
+  let samples = 0;
   for (const observation of stats.observations) {
     if (observation.hand > currentHand) continue;
+    if (facingPressure !== void 0 && observation.facingPressure !== facingPressure) continue;
     const sampleWeight = recencyWeight(observation.hand, currentHand, tuning.recencyHalfLifeHands);
     weight += sampleWeight;
     if (observation.raised) raiseWeight += sampleWeight;
+    samples++;
   }
   if (weight <= 1e-9) return null;
+  const opportunities = facingPressure === void 0 ? stats.opportunities : facingPressure ? stats.facingOpportunities : stats.openingOpportunities;
   return {
     rate: raiseWeight / weight,
-    samples: stats.observations.length,
-    opportunities: stats.opportunities,
+    samples,
+    opportunities,
     weight,
     strength: evidenceStrength(weight, tuning.priorStrength)
   };
@@ -3287,10 +3292,42 @@ function cardId(card) {
 function cardFromId(id) {
   return { rank: deck[id].rank, suit: deck[id].suit };
 }
-function clampRandom(random) {
-  const value = random();
+function clampRoll(value) {
   if (!Number.isFinite(value)) return 0;
   return Math.min(0.999999999, Math.max(0, value));
+}
+function clampRandom(random) {
+  return clampRoll(random());
+}
+function hashDecisionInput(input) {
+  let hash = 2166136261 >>> 0;
+  const features = input.features;
+  const words = new Uint32Array(features.buffer, features.byteOffset, features.length);
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index];
+    for (let shift = 0; shift < 32; shift += 8) {
+      hash ^= word >>> shift & 255;
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+  }
+  const mask = input.actionMask;
+  for (let index = 0; index < mask.length; index++) {
+    hash ^= mask[index] > 0 ? 1 : 0;
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash >>> 0;
+}
+function deterministicRollSource(worldSeed) {
+  return {
+    deterministic: true,
+    roll: ({ round, playerId, inputKey }) => createSeededRandom(seedFrom(worldSeed, round, playerId, inputKey))()
+  };
+}
+function legacyRollSource(random) {
+  return {
+    deterministic: false,
+    roll: () => clampRandom(random)
+  };
 }
 function drawUnused2(available, used, random) {
   let remaining = 0;
@@ -3509,11 +3546,11 @@ async function inferDistribution(encoded, infer, signal, deadline, inferenceTime
     signal?.removeEventListener("abort", cancel);
   }
 }
-function pickDistributionAction(distribution, random) {
-  let roll = clampRandom(random);
+function pickDistributionAction(distribution, roll) {
+  let remaining = clampRoll(roll);
   for (const candidate of distribution) {
-    roll -= candidate.probability;
-    if (roll < 0) return { action: candidate.action, amount: candidate.amount };
+    remaining -= candidate.probability;
+    if (remaining < 0) return { action: candidate.action, amount: candidate.amount };
   }
   const last = distribution[distribution.length - 1];
   return { action: last.action, amount: last.amount };
@@ -3531,6 +3568,9 @@ function adjustForOpponentMemory(game, distribution, playerId, validActions, mem
     phase,
     pressure: snapshot.pot > 0 ? amountToCall / snapshot.pot : 0,
     canRaise: validActions.includes("raise"),
+    // 主动下注与面对下注是两种机会：按当前是否面对下注选取对应口径，
+    // 避免零压力场景拿「面对下注且只跟注」的样本（审查意见 P2）。
+    facingPressure: amountToCall > 0,
     currentHand: memory.currentHand
   };
   const evidence = describeOpponentEvidence(memory.memory, context, memory.tuning);
@@ -3563,7 +3603,7 @@ function adjustForOpponentMemory(game, distribution, playerId, validActions, mem
   reference("aggression", evidence.aggression);
   return adjusted;
 }
-async function playToSettlement(game, infer, random, signal, config, deadline, memory) {
+async function playToSettlement(game, infer, sampling, signal, config, deadline, memory) {
   let steps = 0;
   while (game.getState() !== "showdown") {
     if (game.getState() === "waiting") return { ok: false, reason: "unsupported-state" };
@@ -3586,7 +3626,15 @@ async function playToSettlement(game, infer, random, signal, config, deadline, m
     const distribution = await inferDistribution(encoded, infer, signal, deadline, config.inferenceTimeoutMs);
     if ("reason" in distribution) return { ok: false, reason: distribution.reason };
     const adjusted = memory && current.id !== memory.searcherId ? adjustForOpponentMemory(game, distribution, current.id, validActions, memory) : distribution;
-    const choice = pickDistributionAction(adjusted, random);
+    const inputKey = hashDecisionInput(encoded.input);
+    const roll = sampling.source.roll({
+      round: sampling.round,
+      step: steps,
+      playerId: current.id,
+      inputKey
+    });
+    sampling.onDecisionSample?.({ round: sampling.round, step: steps, playerId: current.id, inputKey, roll });
+    const choice = pickDistributionAction(adjusted, roll);
     if (!applyAction(game, current.id, choice)) return { ok: false, reason: "engine-rejected" };
     advanceAfterAction(game);
     steps++;
@@ -3677,6 +3725,7 @@ async function searchTalibusAction(args) {
   let completed = 0;
   let failure = null;
   let timedOut = false;
+  const rollSource = args.worldSeed === void 0 ? legacyRollSource(args.random) : deterministicRollSource(args.worldSeed);
   for (let round = 0; round < Math.max(0, config.rounds); round++) {
     if (deadlineReached()) {
       timedOut = true;
@@ -3691,11 +3740,15 @@ async function searchTalibusAction(args) {
     };
     let world;
     try {
-      const roundSeed = seedFrom(args.worldSeed ?? 0, round, args.playerId);
-      world = args.sampleWorld ? args.sampleWorld(context) : sampleTalibusWorld({
+      world = args.sampleWorld ? args.sampleWorld(context) : args.worldSeed === void 0 ? sampleTalibusWorld({
         snapshot: visible,
         playerId: args.playerId,
-        seed: roundSeed,
+        random: args.random,
+        rangeMode: config.rangeMode
+      }) : sampleTalibusWorld({
+        snapshot: visible,
+        playerId: args.playerId,
+        seed: seedFrom(args.worldSeed, round, args.playerId),
         rangeMode: config.rangeMode
       });
       if (world) args.onWorld?.(round, world);
@@ -3738,7 +3791,7 @@ async function searchTalibusAction(args) {
         const outcome = await playToSettlement(
           simulation,
           args.infer,
-          args.random,
+          { round, source: rollSource, onDecisionSample: args.onDecisionSample },
           args.signal,
           config,
           deadline,

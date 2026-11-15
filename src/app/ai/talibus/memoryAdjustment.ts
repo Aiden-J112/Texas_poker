@@ -43,6 +43,13 @@ export interface OpponentAdjustmentContext {
   /** 当前决策点的跟注额 / 底池。 */
   pressure: number;
   canRaise: boolean;
+  /**
+   * 当前决策点是否面对下注。
+   *
+   * 主动下注与面对下注是两种机会，折算加注倾向时必须取对应口径；
+   * 缺省时按 `pressure > 0` 推断，便于旧调用方保持原行为。
+   */
+  facingPressure?: boolean;
   /** 当前真实牌桌手牌序号，用于新旧程度加权。 */
   currentHand: number;
 }
@@ -92,12 +99,17 @@ export function describeOpponentEvidence(
   if (!player) return null;
   const phase = player[context.phase];
   const fold = estimateFoldTendency(phase.pressure, context, tuning);
-  // 再加注倾向优先用「有加注权且继续」的观察：把弃牌也算进分母会把
-  // 「面对压力更爱弃牌」误读成「继续时更不爱加注」，方向会反。
-  // 只有完全没有这类观察时，才退回含全部进攻机会的总体加注率。
+  const facingPressure = context.facingPressure ?? context.pressure > 0;
+  // 加注倾向必须取当前场景对应的机会口径：
+  // - 面对下注时看「有加注权且继续」的观察，把弃牌也算进分母会把
+  //   「面对压力更爱弃牌」误读成「继续时更不爱加注」，方向会反；
+  //   这类观察不足时沿用基线加注份额，不改用总体进攻率顶替。
+  // - 主动下注时只看主动进攻机会，否则会拿「面对下注且只跟注」的样本
+  //   把零压力场景读成 0% 进攻倾向。
   const aggression = context.canRaise
-    ? estimateContinuationRaiseTendency(phase.pressure, context, tuning)
-      ?? estimateAggressionTendency(phase.aggression, context.currentHand, tuning)
+    ? facingPressure
+      ? estimateContinuationRaiseTendency(phase.pressure, context, tuning)
+      : estimateAggressionTendency(phase.aggression, context.currentHand, tuning, false)
     : null;
   return fold || aggression ? { fold, aggression } : null;
 }
@@ -166,25 +178,42 @@ export function estimateContinuationRaiseTendency(
   };
 }
 
-/** 可以主动下注或加注时真正加注的倾向。 */
+/**
+ * 可以主动下注或加注时真正加注的倾向。
+ *
+ * `facingPressure` 指定取哪一类机会的分母：
+ * - `false` 只看主动下注机会（没有需要跟注的注额）；
+ * - `true` 只看面对下注时的加注机会；
+ * - 省略则沿用全部进攻机会的总体口径。
+ */
 export function estimateAggressionTendency(
   stats: AggressionStats,
   currentHand: number,
-  tuning: OpponentMemoryTuning = DEFAULT_OPPONENT_MEMORY_TUNING
+  tuning: OpponentMemoryTuning = DEFAULT_OPPONENT_MEMORY_TUNING,
+  facingPressure?: boolean
 ): MemoryEstimate | null {
   let weight = 0;
   let raiseWeight = 0;
+  let samples = 0;
   for (const observation of stats.observations) {
     if (observation.hand > currentHand) continue;
+    if (facingPressure !== undefined && observation.facingPressure !== facingPressure) continue;
     const sampleWeight = recencyWeight(observation.hand, currentHand, tuning.recencyHalfLifeHands);
     weight += sampleWeight;
     if (observation.raised) raiseWeight += sampleWeight;
+    samples++;
   }
   if (weight <= 1e-9) return null;
+  const opportunities =
+    facingPressure === undefined
+      ? stats.opportunities
+      : facingPressure
+        ? stats.facingOpportunities
+        : stats.openingOpportunities;
   return {
     rate: raiseWeight / weight,
-    samples: stats.observations.length,
-    opportunities: stats.opportunities,
+    samples,
+    opportunities,
     weight,
     strength: evidenceStrength(weight, tuning.priorStrength)
   };

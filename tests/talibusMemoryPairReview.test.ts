@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OpponentMemory, type OpponentMemorySnapshot } from '../src/app/ai/learning/opponentMemory';
-import { runMemoryPairReview, type TalibusMemoryPairReview } from '../src/app/ai/talibus/memoryPairReview';
-import { searchTalibusAction, type TalibusSearchResult, type TalibusWorld } from '../src/app/ai/talibus/search';
+import {
+  compareDecisionSamples,
+  decisionSampleKey,
+  runMemoryPairReview,
+  type TalibusMemoryPairReview
+} from '../src/app/ai/talibus/memoryPairReview';
+import {
+  searchTalibusAction,
+  type TalibusDecisionSample,
+  type TalibusSearchResult,
+  type TalibusWorld
+} from '../src/app/ai/talibus/search';
 import { createSeededRandom } from '../src/app/ai/talibus/seededRandom';
 import {
   buildHeadsUpTable,
@@ -165,6 +175,52 @@ test('配对复核：两侧逐轮模拟发牌完全一致，与行动分支长�
   assert.ok(memorySide.worlds.length > 1);
   assert.deepEqual(memorySide.worlds, baselineSide.worlds);
   assert.equal(memorySide.result.samples, baselineSide.result.samples);
+});
+
+test('配对复核：两侧对应模拟决策拿到同一抽样随机数，与行动分支长度无关', async () => {
+  const table = buildRiverTable();
+  const snapshot = table.getSnapshot();
+  const validActions = table.getValidActions(0);
+  const memory = pressureMemory(false, 20);
+  const base = {
+    snapshot,
+    playerId: 0,
+    validActions,
+    original: { action: 'fold' as const, amount: 0 },
+    infer: fixedInfer({ 0: 0.9, 2: 0.1 }),
+    config: fastConfig,
+    worldSeed: 7
+  };
+
+  const collect = async (args: Parameters<typeof searchTalibusAction>[0]): Promise<{
+    samples: TalibusDecisionSample[];
+    result: TalibusSearchResult;
+  }> => {
+    const samples: TalibusDecisionSample[] = [];
+    const result = await searchTalibusAction({
+      ...args,
+      random: createSeededRandom(7),
+      onDecisionSample: sample => samples.push(sample)
+    });
+    return { samples, result };
+  };
+
+  const memorySide = await collect({ ...base, opponentMemory: memory, currentHand: 20 });
+  const baselineSide = await collect(base);
+
+  assert.ok(memorySide.samples.length > 0);
+  const comparison = compareDecisionSamples(memorySide.samples, baselineSide.samples);
+  // 两侧都出现、且输入指纹相同的决策必须存在，否则这条验收没有实测覆盖。
+  assert.ok(comparison.shared > 0, '两侧没有出现任何对应的模拟决策');
+  assert.equal(comparison.diverged, false, '对应模拟决策拿到了不同的抽样随机数');
+  // 抽样独立于分支长度：同一条决策输入在任一侧都必须拿到同一 roll。
+  const rollsByKey = new Map<string, number>();
+  for (const sample of [...memorySide.samples, ...baselineSide.samples]) {
+    const key = decisionSampleKey(sample);
+    const known = rollsByKey.get(key);
+    if (known === undefined) rollsByKey.set(key, sample.roll);
+    else assert.equal(known, sample.roll, `决策输入 ${key} 在不同分支拿到了不同 roll`);
+  }
 });
 
 test('配对复核：同种子重跑结果稳定，且不改写真实牌桌与记忆', async () => {

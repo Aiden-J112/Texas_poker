@@ -96,6 +96,7 @@ try {
     /**
      * 配对复核在出牌后异步跑，读完统计要等它结算，否则会把「还没跑完」误读成「全部跳过」。
      * 结算判据：每条记忆参考都有了结论（确认改选 + 未改选 + 归因未确认 = 参考数）。
+     * 超时不能静默返回——那会把「计数不守恒」伪装成通过（审查意见 P2）。
      */
     const waitForPairs = async () => {
       const deadline = Date.now() + 20000;
@@ -105,7 +106,10 @@ try {
         await page.waitForTimeout(200);
         counts = await readCounts();
       }
-      return counts;
+      assert.fail(
+        `配对复核 20 秒内未结算：参考 ${counts.referenced}，确认改选 ${counts.confirmed}，` +
+          `未改选 ${counts.unconfirmed}，归因未确认 ${counts.skipped}`
+      );
     };
 
     for (let hand = 0; hand < hands; hand++) {

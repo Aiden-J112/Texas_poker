@@ -4,17 +4,19 @@ import { OpponentMemory, type OpponentMemorySnapshot } from '../src/app/ai/learn
 import { searchTalibusAction, type TalibusWorld } from '../src/app/ai/talibus/search';
 import { runMemoryPairReview } from '../src/app/ai/talibus/memoryPairReview';
 import { createSeededRandom } from '../src/app/ai/talibus/seededRandom';
+import { TALIBUS_ACTION_COUNT } from '../src/app/ai/talibus/modelContract';
 import {
   getTalibusMemoryBadge,
   getTalibusMemoryFacts,
   getTalibusMemoryPairFact
 } from '../src/app/components/poker/talibusSearchDisplay';
-import type { BotDecisionRecord } from '../src/app/adapters/SimpleGameAdapter';
+import { SimpleGameAdapter, type BotDecisionRecord } from '../src/app/adapters/SimpleGameAdapter';
 import {
   buildHeadsUpTable,
   card,
   fastConfig,
-  fixedInfer
+  fixedInfer,
+  seededRandom
 } from './helpers/talibusPlusFixtures';
 import type { Card } from '../src/app/types/gameTypes';
 
@@ -250,4 +252,144 @@ test('端到端验收：引擎回退到别的动作时不能算作记忆改选',
   };
   assert.deepEqual(getTalibusMemoryBadge(record), { tone: 'memory-pending', label: '归因未确认' });
   assert.equal(getTalibusMemoryPairFact(review)!.value, '归因未确认（记忆侧未复现实际出牌）');
+});
+
+const flushAsync = () => new Promise<void>(resolve => setImmediate(resolve));
+
+async function waitFor(probe: () => boolean, timeoutMs = 8000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (probe()) return;
+    await new Promise<void>(resolve => setTimeout(resolve, 5));
+  }
+  throw new Error('waitFor timeout');
+}
+
+/**
+ * 真实牌局的合法动作掩码按街变化，固定槽位的推理分布会因槽位不可用而整体为 0，
+ * 进而让引擎回退到 jax-fallback、根本不启动搜索。这里按掩码把概率落到当前可用的
+ * 槽位上，保证适配器路径真的走「Talibus+ 搜索 → 真实出牌 → 配对复核」。
+ */
+function adaptiveInfer(shape: { fold: number; raise: number }) {
+  return async (input: { features: Float32Array; actionMask: Float32Array }) => {
+    const values = new Float32Array(TALIBUS_ACTION_COUNT);
+    const mask = input.actionMask;
+    let raiseSlot = -1;
+    for (let slot = 3; slot < TALIBUS_ACTION_COUNT; slot++) {
+      if (mask[slot] > 0) {
+        raiseSlot = slot;
+        break;
+      }
+    }
+    const canFold = mask[0] > 0;
+    const checkSlot = mask[1] > 0 ? 1 : mask[2] > 0 ? 2 : -1;
+    let remaining = 1;
+    if (canFold) {
+      values[0] = shape.fold;
+      remaining -= shape.fold;
+    }
+    if (raiseSlot >= 0) {
+      values[raiseSlot] = shape.raise;
+      remaining -= shape.raise;
+    }
+    if (checkSlot >= 0) values[checkSlot] += Math.max(0, remaining);
+    else if (canFold) values[0] += Math.max(0, remaining);
+    return values;
+  };
+}
+
+/**
+ * #37 审查要求的适配器级验收：不再直接调用搜索与复核，而是让 `SimpleGameAdapter`
+ * 自己完成「传种子 → 搜索 → 经引擎真实出牌 → 复盘写回」。断言同时锁住三件事：
+ * 已提交动作与记忆侧结论一致、基线侧动作确实不同、复盘真的记下「确认改选」。
+ */
+test('适配器端到端验收：真实出牌落地后配对复核确认改选', async () => {
+  const original = Math.random;
+  Math.random = () => 0.999999;
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: adaptiveInfer({ fold: 0.9, raise: 0.05 }), random: seededRandom(11) },
+    talibusSearch: {
+      rounds: 8,
+      minSamples: 4,
+      batchSize: 2,
+      advantageThreshold: 1,
+      batchWinRatio: 0.6,
+      timeLimitMs: 4000
+    },
+    memoryPairReview: { budgetMs: 3000 }
+  });
+  try {
+    adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'], memorySeats: [true] });
+    const memory = (adapter as unknown as { opponentMemory: OpponentMemory }).opponentMemory;
+    for (let hand = 1; hand <= 20; hand++) {
+      memory.record({
+        playerId: 0,
+        hand,
+        street: 'flop',
+        action: 'call',
+        amountToCall: 60,
+        potBeforeAction: 100,
+        amount: 60,
+        validActions: ['fold', 'call', 'raise']
+      });
+    }
+
+    adapter.startGame();
+    for (let step = 0; step < 40; step++) {
+      const state = adapter.getCurrentState();
+      if (state.stage === 'showdown' || state.stage === 'idle') break;
+      if (state.currentPlayerId !== 0) {
+        await flushAsync();
+        await new Promise<void>(resolve => setTimeout(resolve, 5));
+        continue;
+      }
+      const actions = state.humanValidActions;
+      const choice = actions.includes('check') ? 'check' : actions.includes('call') ? 'call' : actions[0];
+      if (!adapter.playerAction(choice)) break;
+    }
+
+    await waitFor(() => adapter.getCurrentState().botDecisions.some(entry => entry.memoryPair !== undefined));
+
+    const state = adapter.getCurrentState();
+    const record = state.botDecisions.find(entry => entry.memoryPair !== undefined);
+    assert.ok(record, '适配器没有写回配对复核');
+    const review = record.memoryPair!;
+    assert.equal(review.status, 'confirmed');
+    assert.equal(review.reason, undefined);
+    assert.ok(review.sharedSamples && review.sharedSamples > 0, '两侧没有共享的模拟决策，抽样对照不成立');
+    assert.ok(review.memory, '复盘缺少记忆侧结论');
+    assert.ok(review.baseline, '复盘缺少基线侧结论');
+
+    // 已提交动作与金额必须与记忆侧结论一致。
+    assert.equal(review.memory.action, record.action);
+    assert.equal(review.memory.amount, record.amount);
+    // 基线侧必须真的不同，否则「确认改选」不成立。
+    assert.notEqual(
+      `${review.baseline.action}:${review.baseline.amount}`,
+      `${review.memory.action}:${review.memory.amount}`
+    );
+
+    // 真实牌桌记录的动作也要与复盘一致（捕获适配器落地接错）。
+    const publicAction = state.handActions[record.actionIndex];
+    assert.ok(publicAction, '复盘记录的行动序号没有对应的真实出牌');
+    assert.equal(publicAction.playerId, record.playerId);
+    assert.equal(publicAction.action, record.action);
+    assert.equal(publicAction.amount, record.amount);
+
+    assert.deepEqual(getTalibusMemoryBadge(record), { tone: 'memory-confirmed', label: '配对确认改选' });
+    assert.match(getTalibusMemoryPairFact(review)!.value, /^确认改选：记忆侧 .+ → 基线侧 /);
+
+    // 引用数与三类结论必须守恒：取消或换手也不允许让结论凭空消失。
+    const stats = state.talibusStats;
+    assert.ok(stats);
+    assert.equal(
+      stats.memoryReferenced,
+      stats.memoryPairConfirmed + stats.memoryPairUnconfirmed + stats.memoryPairSkipped
+    );
+    assert.equal(stats.memoryPairConfirmed, 1);
+  } finally {
+    adapter.dispose();
+    Math.random = original;
+  }
 });

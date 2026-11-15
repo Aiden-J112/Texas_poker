@@ -1,9 +1,21 @@
-﻿# BUG列表
+# BUG列表
 
 > 文档更新：AI（Codex）
 > 日期：2026-03-28
 > 补充日期：2026-11-06（#6 综合自动回归；下文保留各历史记录原日期）
 > 审查收尾：2026-11-07（本节使用独立证据，以下历史记录原日期不变）
+
+## Talibus+ 对手记忆复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · 复审意见 [6891832059](https://github.com/Aiden-J112/Texas_poker/pull/37#issuecomment-6891832059)
+
+- 模拟行动抽样（P1）：此前每个候选、每轮共享同一条 `args.random`，一侧提前弃牌后相同模拟决策会拿到错位的 roll。现在按「决策输入指纹」派生独立 roll：`hashDecisionInput` 对调整前的模型输入与合法动作掩码做 FNV-1a 哈希，`deterministicRollSource(worldSeed)` 用 `seedFrom(worldSeed, round, playerId, inputKey)` 派生该决策的随机数，抽样不再随分支长度漂移；`onDecisionSample` 收集两侧样本，配对复核新增 `sample-diverged` 判定，校准脚本对 32 条配对断言两侧对应决策抽样一致。
+- 零压力进攻倾向（P2-2）：`AggressionStats` 拆分 `openingOpportunities/openingRaises` 与 `facingOpportunities/facingRaises`，`record()` 按 `facingPressure` 分桶；`describeOpponentEvidence` 在零压力时用进攻机会口径，面对压力时用「有加注权且继续」的继续加注口径，面对压力无继续样本时加注维度沿用基线而不是回退总体进攻率。
+- 未启用配对时的随机契约（P2-3）：只有显式传入 `worldSeed` 才启用确定性派生，未传时发牌与行动抽样都回到调用方的 `random`，路线一调用者行为不变；补了「同一 random 流结果一致、不同 random 流牌序不同、传 worldSeed 后与 random 解耦」的兼容回归。
+- 换手取消的配对计数（P2-4）：引用次数在出牌时已累加，取消复核若直接返回会让侧栏出现「引用数 > 三类结论之和」。现在同桌换手或本回合取消一律记 `skipped/aborted`，重开桌与退出仍按手清理并丢弃；`dispose()` 置 `disposed` 后不再写统计；浏览器回归脚本 `waitForPairs` 超时改为断言失败，不再静默返回。
+- 真实出牌入口验收（P2-5）：新增从 `SimpleGameAdapter` 触发真实出牌的固定用例，核对提交到 `handActions` 的动作与金额等于记忆侧建议、基线侧确实不同、复盘记录收到「确认改选」、侧栏徽标与文案一致、`记忆参考 = 确认改选 + 未改选 + 归因未确认` 守恒。
+- 校准报告口径：配对候选如实写成「按运行顺序先收满的 240 个」（非分层抽样，实测全部落在 models 组），32 条抽样的组别构成、街分布、确认改选数与比例均按该批次实测值记录，并新增「两侧对应模拟决策抽样一致」实测行。
+- 验证：`npm test` 63 个测试文件通过、`npx tsc --noEmit`、`npm run build`、`npm run server:build`、`git diff --check` 通过；`npm run check:talibus-plus-memory` 通过（375px 3 手 6 次参考／2 确认改选／1 未改选／3 归因未确认，1366px 2 手 5 次参考／2 确认改选／1 未改选／2 归因未确认）；完整校准 6 组／120 手／240 桌次重跑，`dealtSha256 534c4e27…` 不变、`replaySha256 bff9844c…`（抽样修复导致随机流解耦，属预期变化），32 条配对中 13 条确认改选、两侧模拟发牌与抽样均 32/32 一致。数据见[校准报告](bot模型优化/Talibus+对手记忆校准报告_2026-11-15.md)。
 
 ## Talibus+ 验收异常路径修复（#26）
 
