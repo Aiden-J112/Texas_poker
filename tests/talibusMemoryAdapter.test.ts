@@ -130,6 +130,7 @@ test('开启记忆但没有观察时不注入配对种子，有观察后才注�
   assert.equal(emptySeen[0].searchRandom, undefined);
 
   // 制造一条可用观察后，同样的入口才注入配对种子。
+  // 注意必须记在「对手」座位上：行动者自己的记录不会被用来调整自己的分布（复审问题 1 剩余边界）。
   const withEvidence = new SimpleGameAdapter({
     stageTransitionDelayMs: 0,
     talibus: { infer: passiveInfer(), random: seededRandom(71) },
@@ -143,7 +144,7 @@ test('开启记忆但没有观察时不注入配对种子，有观察后才注�
     memorySeats: [true, true, true]
   });
   withEvidence['opponentMemory'].record({
-    playerId: 3,
+    playerId: 2,
     hand: 0,
     street: 'river',
     action: 'call',
@@ -157,6 +158,37 @@ test('开启记忆但没有观察时不注入配对种子，有观察后才注�
   await waitFor(() => seen.length > 0);
   assert.equal(typeof seen[0].worldSeed, 'number');
   assert.ok(seen[0].searchRandom);
+});
+
+test('只有行动者自身的记录时不注入配对种子', async t => {
+  // 首行动者是座位 3；搜索会跳过自身记忆，所以只有它自己的记录时等于没有可用证据。
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: passiveInfer(), random: seededRandom(73) },
+    memoryPairReview: { enabled: false }
+  });
+  t.after(() => adapter.dispose());
+  adapter.configurePlayers({
+    seatCount: 4,
+    botCount: 3,
+    botProfiles: ['talibus-plus', 'talibus-plus', 'talibus-plus'],
+    memorySeats: [true, true, true]
+  });
+  adapter['opponentMemory'].record({
+    playerId: 3,
+    hand: 0,
+    street: 'river',
+    action: 'call',
+    amountToCall: 60,
+    potBeforeAction: 100,
+    amount: 60,
+    validActions: ['fold', 'call', 'raise']
+  });
+  const seen = stubDecision(adapter);
+  assert.equal(adapter.startGame(), true);
+  await waitFor(() => seen.length > 0);
+  assert.equal(seen[0].worldSeed, undefined);
+  assert.equal(seen[0].searchRandom, undefined);
 });
 
 test('逐座位开关：非 Talibus+ 座位即使勾了开关也不参考记忆', async t => {

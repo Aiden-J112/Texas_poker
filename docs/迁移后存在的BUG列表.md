@@ -5,11 +5,18 @@
 > 补充日期：2026-11-06（#6 综合自动回归；下文保留各历史记录原日期）
 > 审查收尾：2026-11-07（本节使用独立证据，以下历史记录原日期不变）
 
+## Talibus+ 对手记忆第 5 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `4caeb18` 提出的剩余问题
+
+- 配对门槛仍把用不上的记录当证据（第 5 轮剩余问题）：上一轮用 `hasOpponentMemoryEvidence` 只检查全桌四个累计 `opportunities` 桶，只要有任何座位有记录就判定可配对。但 `adjustForOpponentMemory` 会跳过行动者自己，已弃牌/不在牌局的座位也不会被参考，搜索走不到的阶段同样用不上，于是「只有自身记录」「只有已弃牌玩家记录」「河牌搜索只有翻前观察」这些情况下仍会注入 `worldSeed`/`searchRandom`，白白架空调用方的 `random`（实测注入 `worldSeed: 208261063`，真实搜索却 `adjustments: 0`）。现在改由 `memoryAdjustment.ts` 的 `hasUsableOpponentMemoryEvidence(memory, { searcherId, phases, currentHand, opponentIds })` 判定：排除自身与不在牌局的座位，只统计 `usableMemoryPhases(stage)` 覆盖的阶段（翻前决策可推进到翻后，故翻前含两阶段，翻后只含翻后），并按 `recencyWeight` 累加权重、门槛与估计器一致（`weight > 1e-9`），观察衰减到不可用时不注入种子。`facingPressure`/`canRaise` 不放进门槛：它们由估计器按每个模拟决策现场判定，放进门槛会把「对手仍可能加注」误判成没有证据。
+- 回归覆盖：四座首行动为 Bot 的入口，空快照、只有自身记录两种情形 `worldSeed`/`searchRandom` 均为 `undefined`；把观察记到仍在牌局的对手座位后才注入。
+
 ## Talibus+ 对手记忆第 4 轮复审修复（#37）
 
 > 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `e4082f4` 提出的 3 个新问题
 
-- 空证据仍切换抽样契约（新问题 1）：`OpponentMemory.getSnapshot()` 在一条观察都没有时也返回 `{lastRecordedHand: 0, players: []}`，适配器原先用「快照非空」判断能否配对，导致开记忆但无证据时仍注入 `worldSeed`/`searchRandom`，架空了调用方的 `random`。现在新增 `hasOpponentMemoryEvidence(snapshot)`（检查四个 `opportunities` 桶），适配器改用 `memoryEvidence` 决定是否配对；记忆快照照常传给搜索，但空证据时不注入种子。回归覆盖四座首行动为 Bot 的入口：空证据时 `worldSeed`/`searchRandom` 均为 `undefined`，灌入一条观察后才注入。
+- 空证据仍切换抽样契约（新问题 1）：`OpponentMemory.getSnapshot()` 在一条观察都没有时也返回 `{lastRecordedHand: 0, players: []}`，适配器原先用「快照非空」判断能否配对，导致开记忆但无证据时仍注入 `worldSeed`/`searchRandom`，架空了调用方的 `random`。现在由 `hasUsableOpponentMemoryEvidence`（见上一节，第 5 轮已收紧到「本次搜索可用的对手证据」）决定是否配对；记忆快照照常传给搜索，但无可用证据时不注入种子。回归覆盖四座首行动为 Bot 的入口：空证据时 `worldSeed`/`searchRandom` 均为 `undefined`，灌入对手观察后才注入。
 - 抽样比较漏检（新问题 2）：`compareDecisionSamples` 原用 `Map<string, number>` 存记忆侧 roll，同键后出现的样本会覆盖先出现的样本；最小反例「记忆侧同键 `[0.1, 0.2]`、基线侧 `[0.2]`」原返回 `{shared: 1, diverged: false}`。现在改为 `Map<string, number[]>` 按出现顺序逐对比较，任一对 roll 不一致即 `diverged`；两侧没有任何对应样本时 `shared === 0`，配对复核记新增的 `sample-missing`（显示「归因未确认（两侧无对应模拟决策）」），不再让空比较算通过。校准脚本同时改为逐条断言每条配对 `sharedSamples > 0`，一条正常配对不能掩盖另一条空比较。
 - 报告表述收紧（新问题 3）：`captures` 在 JSON 里只有 `{count, kinds}` 汇总，报告不再声称含 240 条候选明细；40.6% 改为「这一批候选的样本比例（候选全部落在 models 组、以翻前为主）」，不再称为机制上界。
 - 措辞修正：P2-3 的结论改为「恢复路线一随机契约」，不再声称与 `da06a56` 逐字段一致。

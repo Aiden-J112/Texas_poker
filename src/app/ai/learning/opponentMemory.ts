@@ -117,24 +117,20 @@ export function opponentMemoryStreet(stage: GameStage): OpponentMemoryStreet | n
   return STREET_LABELS[stage] ?? null;
 }
 
-/**
- * 快照里是否真的存在可用观察。
- *
- * `getSnapshot()` 即使一条记录都没有也会返回对象（`players: []`），
- * 因此不能用「快照非空」判断记忆是否可用：没有证据时记忆不可能改变分布，
- * 调用方必须保持路线一的抽样契约（复审问题 1）。
- */
-export function hasOpponentMemoryEvidence(snapshot: OpponentMemorySnapshot): boolean {
-  return snapshot.players.some(player =>
-    player.preflop.pressure.opportunities > 0
-    || player.preflop.aggression.opportunities > 0
-    || player.postflop.pressure.opportunities > 0
-    || player.postflop.aggression.opportunities > 0
-  );
-}
-
 export function opponentMemoryPhase(street: OpponentMemoryStreet): OpponentMemoryPhase {
   return street === 'preflop' ? 'preflop' : 'postflop';
+}
+
+/**
+ * 从某个阶段开始搜索时，模拟过程可能走到的记忆阶段。
+ *
+ * 翻前决策之后的模拟会继续打翻牌/转牌/河牌，所以翻前也能用上翻后观察；
+ * 翻后决策不会再回到翻前，河牌决策也用不到更早街以外的翻前统计。
+ */
+export function usableMemoryPhases(stage: GameStage): OpponentMemoryPhase[] {
+  const street = opponentMemoryStreet(stage);
+  if (!street) return [];
+  return street === 'preflop' ? ['preflop', 'postflop'] : ['postflop'];
 }
 
 function createPressureStats(): PressureStats {

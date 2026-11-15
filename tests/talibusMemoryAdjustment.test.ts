@@ -7,8 +7,10 @@ import {
   estimateAggressionTendency,
   estimateContinuationRaiseTendency,
   estimateFoldTendency,
+  hasUsableOpponentMemoryEvidence,
   type MemoryDistributionEntry
 } from '../src/app/ai/talibus/memoryAdjustment';
+import { usableMemoryPhases } from '../src/app/ai/learning/opponentMemory';
 
 function pressureMemory(
   playerId: number,
@@ -281,4 +283,100 @@ test('记忆调整：面对下注没有继续样本时沿用基线加注份额�
   assert.ok(fold > 0.3, '弃牌倾向应当抬高弃牌概率');
   // 加注维度沿用基线份额：继续动作之间的加注比例保持 3/7。
   assert.ok(Math.abs(raise / (raise + call) - 0.3 / 0.7) < 1e-9);
+});
+
+test('配对门槛：只承认本次搜索真的能用上的对手观察', () => {
+  const empty = new OpponentMemory().getSnapshot();
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(empty, {
+      searcherId: 1,
+      phases: ['preflop', 'postflop'],
+      currentHand: 0,
+      opponentIds: [0, 2, 3]
+    }),
+    false,
+    '空快照不能算有证据'
+  );
+
+  // 只有行动者自己的记录：搜索会跳过自身记忆，等于没有证据。
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(pressureMemory(1, false, 5), {
+      searcherId: 1,
+      phases: ['preflop', 'postflop'],
+      currentHand: 5,
+      opponentIds: [0, 2, 3]
+    }),
+    false,
+    '自身记录不能被当成对手证据'
+  );
+
+  // 有记录的座位已经弃牌，不在 opponentIds 里，同样用不上。
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(pressureMemory(0, false, 5), {
+      searcherId: 1,
+      phases: ['preflop', 'postflop'],
+      currentHand: 5,
+      opponentIds: [2, 3]
+    }),
+    false,
+    '已弃牌座位的记录不能算证据'
+  );
+
+  // 仍在牌局的对手有观察时才成立。
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(pressureMemory(0, false, 5), {
+      searcherId: 1,
+      phases: ['preflop', 'postflop'],
+      currentHand: 5,
+      opponentIds: [0, 2, 3]
+    }),
+    true
+  );
+
+  // 河牌决策只可能用到翻后观察：只有翻前观察时用不上。
+  const preflopOnly = pressureMemory(0, false, 5, { street: 'betting' });
+  assert.deepEqual(usableMemoryPhases('river'), ['postflop']);
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(preflopOnly, {
+      searcherId: 1,
+      phases: usableMemoryPhases('river'),
+      currentHand: 5,
+      opponentIds: [0, 2, 3]
+    }),
+    false,
+    '河牌搜索用不到翻前观察'
+  );
+  // 翻前决策会推进到翻后，所以翻前观察可用。
+  assert.deepEqual(usableMemoryPhases('betting'), ['preflop', 'postflop']);
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(preflopOnly, {
+      searcherId: 1,
+      phases: usableMemoryPhases('betting'),
+      currentHand: 5,
+      opponentIds: [0, 2, 3]
+    }),
+    true
+  );
+
+  // 观察衰减到权重门槛以下时，估计器返回 null，门槛也必须判为不可用。
+  const stale = pressureMemory(0, false, 5, { firstHand: 1 });
+  const staleContext = {
+    searcherId: 1,
+    phases: ['preflop', 'postflop'] as const,
+    currentHand: 400,
+    opponentIds: [0, 2, 3]
+  };
+  assert.equal(hasUsableOpponentMemoryEvidence(stale, staleContext), false, '衰减到不可用的观察不能算证据');
+  assert.equal(
+    describeOpponentEvidence(stale, {
+      playerId: 0,
+      phase: 'postflop',
+      pressure: 0.6,
+      canRaise: true,
+      facingPressure: true,
+      currentHand: 400
+    }),
+    null,
+    '同一情形下估计器也应返回 null'
+  );
 });

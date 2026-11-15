@@ -11,10 +11,11 @@ import { applyTalibusAction, safeBotAction, tryBotDecision } from '../ai/engine/
 import type { TalibusInference } from '../ai/talibus/policy';
 import { AIConfig } from '../ai/config/aiConfig';
 import { type BotProfileId, getRuleProfileId, getSuggestionProfileId, normalizeBotProfileId, resizeBotProfiles } from '../ai/config/aiProfiles';
-import { OpponentMemory, hasOpponentMemoryEvidence, opponentMemoryStreet, type OpponentMemorySnapshot } from '../ai/learning/opponentMemory';
+import { OpponentMemory, opponentMemoryStreet, usableMemoryPhases, type OpponentMemorySnapshot } from '../ai/learning/opponentMemory';
 import type { TalibusMemoryPairReview } from '../ai/talibus/memoryPairReview';
 import { runMemoryPairReview } from '../ai/talibus/memoryPairReview';
 import type { TalibusSearchStatus } from '../ai/talibus/search';
+import { hasUsableOpponentMemoryEvidence } from '../ai/talibus/memoryAdjustment';
 import { isMemoryEnabledForSeat, memorySearchContext, normalizeMemorySeats } from '../ai/talibus/memorySeatPolicy';
 import { createSeededRandom, decisionSeed } from '../ai/talibus/seededRandom';
 import { GameStateManager } from '../services/GameStateManager';
@@ -613,8 +614,16 @@ export class SimpleGameAdapter {
     );
     const memorySnapshot = memoryEnabled ? this.opponentMemory.getSnapshot() : null;
     // `getSnapshot()` 在一条观察都没有时也会返回对象，所以「能不能配对」必须看是否真有证据。
-    // 没有证据时记忆不可能改变分布，此时必须保持路线一抽样契约（复审问题 1）。
-    const memoryEvidence = memorySnapshot !== null && hasOpponentMemoryEvidence(memorySnapshot);
+    // 判据还要收紧到「本次搜索真的可能用到」：排除自身记录、已经弃牌/不在牌局的座位，
+    // 以及本次搜索走不到的阶段；否则零可用证据时仍会切换抽样契约，架空调用方的 random（复审问题 1）。
+    const memoryEvidence = memorySnapshot !== null && hasUsableOpponentMemoryEvidence(memorySnapshot, {
+      searcherId: playerId,
+      phases: usableMemoryPhases(snapshot.state),
+      currentHand: this.handCounter,
+      opponentIds: snapshot.players
+        .filter(player => player.id !== playerId && player.inGame && player.isActive)
+        .map(player => player.id)
+    });
     const turn = new AbortController();
     this.pendingBotTurn = turn;
     try {

@@ -114,6 +114,51 @@ export function describeOpponentEvidence(
   return fold || aggression ? { fold, aggression } : null;
 }
 
+/** 判断「本次搜索能否用上记忆」所需的最小上下文。 */
+export interface UsableOpponentMemoryContext {
+  /** 正在搜索的座位：自身记录不会被用来调整自己的分布。 */
+  searcherId: number;
+  /** 本次搜索可能走到的阶段；翻前决策还可能推进到翻后。 */
+  phases: readonly OpponentMemoryPhase[];
+  /** 当前真实牌桌手数，用于新旧程度衰减。 */
+  currentHand: number;
+  /** 当前仍在牌局中、之后仍可能行动的对手座位。 */
+  opponentIds: readonly number[];
+}
+
+/**
+ * 记忆里是否存在「本次搜索真的可能用到」的对手观察。
+ *
+ * `getSnapshot()` 即使一条记录都没有也会返回对象，所以不能用「快照非空」判断；
+ * 也不能只看全桌累计机会数——已弃牌或不在牌局的玩家、行动者自己、
+ * 以及本次搜索走不到的阶段都不会进入 `adjustForOpponentMemory`。
+ * 判据与估计器一致：按新旧程度累加权重，衰减到阈值以下同样视为不可用。
+ *
+ * 这里只做「阶段 + 座位 + 新旧」这层过滤，不预判每个模拟决策的
+ * `facingPressure`/`canRaise`：那两项由估计器按当次决策现场判定，
+ * 放在这里只会把「对手仍可能加注」的正常情形误判成没有证据。
+ */
+export function hasUsableOpponentMemoryEvidence(
+  memory: OpponentMemorySnapshot,
+  context: UsableOpponentMemoryContext,
+  tuning: OpponentMemoryTuning = DEFAULT_OPPONENT_MEMORY_TUNING
+): boolean {
+  const opponents = new Set(context.opponentIds);
+  for (const player of memory.players) {
+    if (player.playerId === context.searcherId || !opponents.has(player.playerId)) continue;
+    for (const phase of context.phases) {
+      const stats = player[phase];
+      let weight = 0;
+      for (const observation of [...stats.pressure.observations, ...stats.aggression.observations]) {
+        if (observation.hand > context.currentHand) continue;
+        weight += recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands);
+        if (weight > 1e-9) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** 面对压力时弃牌的倾向。 */
 export function estimateFoldTendency(
   stats: PressureStats,
