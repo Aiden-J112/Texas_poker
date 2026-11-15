@@ -640,3 +640,67 @@ test('配对门槛：多个压力峰时不能只看网格选中的那一个峰',
     '有任意决策压力能让估计器给出证据时，门槛就必须判为可用'
   );
 });
+
+test('配对门槛：网格加单次二分在多零点区间里仍会漏判', () => {
+  // 48 条观察让有效权重曲线在 [0.99965, 1.00043] 这一段里既有峰又贴近阈值；
+  // 固定网格只会在其中一段触发二分，而首个中点的导数并不为零，二分停在略低于
+  // 阈值的一侧，把真正越线的峰漏掉（复审第 10 轮反例）。
+  const memory = new OpponentMemory();
+  const currentHand = 1100;
+  const potBeforeAction = 1073741824;
+  const ages = [310, 330, 340, 360, 370, 380, 400, 470, 540, 550, 560, 570, 580, 590, 600, 610, 620, 640, 670, 740, 750, 770, 810];
+  const events: Array<{
+    hand: number;
+    street: 'river' | 'flop' | 'turn';
+    action: 'fold' | 'call';
+    amountToCall: number;
+  }> = [
+    { hand: 1, street: 'river', action: 'fold', amountToCall: 1352808272 },
+    { hand: 470, street: 'river', action: 'call', amountToCall: 856767920 }
+  ];
+  for (const age of ages) {
+    events.push({ hand: currentHand - age, street: 'flop', action: 'call', amountToCall: 856767920 });
+    events.push({ hand: currentHand - age, street: 'turn', action: 'call', amountToCall: 1290715728 });
+  }
+  events.sort((left, right) => left.hand - right.hand);
+  for (const event of events) {
+    memory.record({
+      playerId: 0,
+      hand: event.hand,
+      street: event.street,
+      action: event.action,
+      amountToCall: event.amountToCall,
+      potBeforeAction,
+      amount: 0,
+      validActions: ['fold', 'call', 'raise']
+    });
+  }
+  const snapshot = memory.getSnapshot();
+  const player = snapshot.players.find(entry => entry.playerId === 0)!;
+  assert.ok(player.postflop.pressure.observations.length > 0);
+
+  const pressure = 0.9997426124254287;
+  const evidence = describeOpponentEvidence(snapshot, {
+    playerId: 0,
+    phase: 'postflop',
+    pressure,
+    canRaise: true,
+    facingPressure: true,
+    currentHand
+  });
+  assert.notEqual(evidence, null, '估计器在 0.99974 附近确实能给出弃牌倾向');
+  assert.ok(
+    evidence!.fold.weight > 1e-9,
+    `估计器有效权重 ${evidence!.fold.weight} 应越过 1e-9 门槛`
+  );
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(snapshot, {
+      searcherId: 1,
+      phases: ['postflop'],
+      currentHand,
+      opponentIds: [0]
+    }),
+    true,
+    '有任意决策压力能让估计器给出证据时，门槛就必须判为可用'
+  );
+});

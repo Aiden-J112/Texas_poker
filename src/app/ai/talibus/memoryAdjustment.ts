@@ -186,12 +186,18 @@ function reachesRecencyThreshold(
  *
  * 压力估计器还会按 `1/(1+distance²)` 折扣压力不相似的样本，而门槛不知道搜索过程中会遇到
  * 多大的压力，所以真正要回答的是「是否存在某个决策压力，使估计器的有效权重越过 `1e-9`」。
- * 这个总和是若干单峰函数的叠加、可以有多峰，只在网格最优点附近细化会漏掉略高的另一个峰
- * （复审第 9 轮反例：两簇样本的峰几乎等高，网格误差把略低的那个选成最优，结果漏判）。
+ * 这个总和是若干单峰函数的叠加、可以有多峰，任何「先挑一个峰再局部细化」的做法都可能
+ * 停在略低的峰上（复审第 8、9 轮各给出一个反例）。
  *
- * 改为对导数做符号扫描 + 二分求全部极值点：连续可导函数在闭区间上的最大值必在端点或
- * 导数为零处，且局部极大一定伴随导数由正变负。单样本导数的特征尺度由 `pressureScale`
- * 决定（相邻极值间距约 `0.4 × scale`），远大于网格步长，所以扫描不会跨过成对的零点。
+ * 这里改用分支定界求全局最大值：对区间 `[low, high]`，每项的 sup 就在离该样本压力最近的
+ * 点取到，因此 `U = Σ wᵢ/(1+mᵢ²)`（`mᵢ` 为样本压力到区间的距离）是**严格上界**。
+ * 只要 `U ≤ 阈值` 就能剪掉整段；否则二分后继续检查，命中就返回 `true`。
+ *
+ * 数值边界：`F(p)` 的求和误差在 `1e-15` 相对量级，而「恰好等于阈值」的输入在双精度下
+ * 本来就没有稳定答案（复审第 9 轮的构造反例只比阈值高 `5e-14` 相对量）。因此判定阈值
+ * 下调 `1e-12` 相对量，并且当区间窄到函数变化已低于该分辨率、仍无法排除时保守判为可用：
+ * 门槛与估计器只在阈值两侧 `1e-12` 相对量以内可能不一致，此时权重 `≈1e-9` 对分布的影响
+ * 本身也低于双精度可分辨的范围（`evidenceStrength(1e-9) ≈ 1e-9 / priorStrength`）。
  */
 function hasUsablePressureEvidence(
   observations: readonly PressureObservation[],
@@ -199,6 +205,8 @@ function hasUsablePressureEvidence(
   tuning: OpponentMemoryTuning
 ): boolean {
   const scale = Math.max(0.01, tuning.pressureScale);
+  const threshold = 1e-9;
+  const target = threshold * (1 - 1e-12);
   const samples: Array<{ pressure: number; weight: number }> = [];
   let total = 0;
   for (const observation of observations) {
@@ -210,10 +218,10 @@ function hasUsablePressureEvidence(
   if (!samples.length) return false;
   // 折扣项 `1/(1+distance²)` 不超过 1，所以有效权重不会超过新旧权重之和；
   // 陈旧到连上界都低于门槛时不存在任何决策压力能让估计器给出证据。
-  if (total <= 1e-9) return false;
+  if (total <= target) return false;
   // 当前决策压力正好落在某个样本上时，该样本的权重就是有效权重。
   for (const sample of samples) {
-    if (sample.weight > 1e-9) return true;
+    if (sample.weight >= target) return true;
   }
 
   const weightAt = (pressure: number): number => {
@@ -224,55 +232,40 @@ function hasUsablePressureEvidence(
     }
     return sum;
   };
-  // `dF/dp = (2/scale) · Σ wᵢ·uᵢ/(1+uᵢ²)²`，常数因子为正，只取符号即可。
-  const derivativeAt = (pressure: number): number => {
+  const upperBound = (low: number, high: number): number => {
     let sum = 0;
     for (const sample of samples) {
-      const u = (sample.pressure - pressure) / scale;
-      const denominator = 1 + u * u;
-      sum += (sample.weight * u) / (denominator * denominator);
+      const distance =
+        sample.pressure < low
+          ? (low - sample.pressure) / scale
+          : sample.pressure > high
+            ? (sample.pressure - high) / scale
+            : 0;
+      sum += sample.weight / (1 + distance * distance);
     }
     return sum;
   };
 
   const lowest = Math.min(...samples.map(sample => sample.pressure));
   const highest = Math.max(...samples.map(sample => sample.pressure));
-  if (highest - lowest < 1e-12) return weightAt(lowest) > 1e-9;
+  if (highest - lowest < 1e-12) return weightAt(lowest) >= target;
   // 区间外的总和单调（越远离样本越小），最大值必落在样本压力区间内。
-  const steps = Math.max(600, Math.ceil((highest - lowest) / (scale / 50)));
-  let best = weightAt(lowest);
-  let previousPressure = lowest;
-  let previousDerivative = derivativeAt(lowest);
-  for (let index = 1; index <= steps; index++) {
-    const pressure = lowest + ((highest - lowest) * index) / steps;
-    const derivative = derivativeAt(pressure);
-    best = Math.max(best, weightAt(pressure));
-    if (previousDerivative > 0 !== derivative > 0) {
-      let left = previousPressure;
-      let right = pressure;
-      let leftDerivative = previousDerivative;
-      for (let iteration = 0; iteration < 100; iteration++) {
-        const middle = (left + right) / 2;
-        const middleDerivative = derivativeAt(middle);
-        if (middleDerivative === 0) {
-          left = middle;
-          right = middle;
-          break;
-        }
-        if (middleDerivative > 0 === leftDerivative > 0) {
-          left = middle;
-          leftDerivative = middleDerivative;
-        } else {
-          right = middle;
-        }
-      }
-      best = Math.max(best, weightAt((left + right) / 2));
-    }
-    if (best > 1e-9) return true;
-    previousPressure = pressure;
-    previousDerivative = derivative;
+  const minWidth = 1e-12;
+  const maxIntervals = 200000;
+  const stack: Array<{ low: number; high: number }> = [{ low: lowest, high: highest }];
+  let visited = 0;
+  while (stack.length) {
+    const interval = stack.pop()!;
+    if (++visited > maxIntervals) return true;
+    const middle = (interval.low + interval.high) / 2;
+    if (weightAt(middle) >= target) return true;
+    // 区间已窄到函数变化低于数值分辨率，此时上界与中点的差不足以区分阈值两侧；
+    // 权重贴着阈值时保守判为可用，避免「门槛说不可用、估计器却读出证据」。
+    if (interval.high - interval.low <= minWidth) return true;
+    if (upperBound(interval.low, interval.high) <= target) continue;
+    stack.push({ low: interval.low, high: middle }, { low: middle, high: interval.high });
   }
-  return best > 1e-9;
+  return false;
 }
 
 /** 面对压力时弃牌的倾向。 */
