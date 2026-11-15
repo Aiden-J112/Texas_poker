@@ -5,13 +5,21 @@
 > 补充日期：2026-11-06（#6 综合自动回归；下文保留各历史记录原日期）
 > 审查收尾：2026-11-07（本节使用独立证据，以下历史记录原日期不变）
 
+## Talibus+ 对手记忆第 7 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `1e95b5c` 提出的剩余问题
+
+- 进攻桶内部仍混合两种机会口径（剩余 P2）：`hasUsableOpponentMemoryEvidence` 上一轮只做到「压力桶与进攻桶分别累加」，但进攻桶自己内部也混着两类观察——估计器 `estimateAggressionTendency(..., false)` 只读 `facingPressure === false` 的主动下注观察，面对下注的加注机会走的是压力桶，这一类进攻桶观察不会被任何估计器读取。复现：同一对手 `hand=1` 记一次转牌无压力 check、再一次河牌有加注权的 call，`currentHand=301`、默认半衰期时压力桶 `9.31e-10`、进攻桶主动下注 `9.31e-10`、进攻桶面对下注 `9.31e-10`，进攻桶合计 `1.86e-9` 越过门槛，而 `estimateFoldTendency`/`estimateContinuationRaiseTendency`/`estimateAggressionTendency(..., false)` 与两种场景的 `describeOpponentEvidence` 全为 `null`；真实适配器里首行动 Bot 拿到 `worldSeed=2633797040`，搜索 `status: kept`、`memory.adjustments: 0`。
+- 修复：`memoryAdjustment.ts` 的 `hasUsableOpponentMemoryEvidence` 把进攻桶先 `filter(observation => !observation.facingPressure)` 再判门槛，并抽出 `reachesUsableWeight(observations, context, tuning)` 辅助函数统一「按新旧程度累加、越过 `1e-9` 即可用」的逻辑；压力桶整桶累加（弃牌倾向与面对下注的继续加注都读它），进攻桶只算主动下注那一类。门槛现在与三个估计器实际读取的数据一一对应。
+- 回归：`tests/talibusMemoryAdjustment.test.ts` 新增「配对门槛：进攻桶内部也要按机会口径分开，面对下注的加注机会不计入主动进攻」——断言两类观察分别落桶、`currentHand=301` 时门槛 `false` 且 `describeOpponentEvidence` 为 `null`、`currentHand=1` 时为 `true`。
+
 ## Talibus+ 对手记忆第 6 轮复审修复（#37）
 
 > 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `768cef5` 提出的 2 个新问题
 
 - 已 all-in 的对手仍被算作可用证据（新问题 1）：`opponentIds` 原先只筛 `inGame && isActive`，而 all-in 玩家这两个标志仍为 `true`，只有 `chips === 0`。复现是四座桌给座位 2 历史观察、让它带 10 筹码开局发大盲后 all-in，首行动 Bot 仍拿到 `worldSeed`/`searchRandom`，真实搜索却 `memory.adjustments: 0`。现在 `SimpleGameAdapter` 的 `opponentIds` 过滤加上 `player.chips > 0`，与 `GameStateManager.canPlayerActInCurrentRound`（`inGame && isActive && chips > 0`）口径一致；新增用例断言 all-in 对手的记录不会触发种子注入。
 - 跨桶累加让已失效观察重新越过阈值（新问题 2）：`hasUsableOpponentMemoryEvidence` 原先把 `pressure.observations` 与 `aggression.observations` 合并累加，而三个估计器分别检查各自桶；同一次「有加注权的跟注」会同时写入两个桶，于是一次 `hand=1` 的河牌跟注在 `currentHand=301` 时每桶权重 `9.31e-10`（低于 `1e-9` 门槛）、合并后 `1.86e-9`（高于门槛），门槛判为有证据而 `describeOpponentEvidence` 实际返回 `null`。现在改为**按桶分别累加**，任一桶自身越过门槛才返回 `true`；新增临界用例（`currentHand=301` 断言 `false`、`currentHand=1` 断言 `true`）并同时断言同一情形下 `describeOpponentEvidence` 为 `null`。
-- 说明：第 5 轮章节里「门槛与估计器一致」的表述现已真正成立（此前跨桶累加使其不成立）。
+- 说明：第 5 轮章节里「门槛与估计器一致」的表述在本轮（按桶分别累加）后只对压力桶成立；进攻桶内部还要按机会口径过滤，第 7 轮才补上，见上一节。
 
 ## Talibus+ 对手记忆第 5 轮复审修复（#37）
 

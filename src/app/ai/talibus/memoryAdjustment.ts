@@ -134,11 +134,15 @@ export interface UsableOpponentMemoryContext {
  * 行动者自己、以及本次搜索走不到的阶段都不会进入 `adjustForOpponentMemory`。
  * 判据与估计器一致：按新旧程度累加权重，衰减到阈值以下同样视为不可用。
  *
- * 注意必须**按桶分别累加**：估计器里弃牌/继续再加注只读 `pressure`，主动进攻只读
- * `aggression`，同一次「有加注权的跟注」会同时写进两个桶；合并累加会把两个各自
- * 都已衰减到门槛以下的桶凑成「有证据」，而估计器实际返回 `null`（复审第 6 轮问题 2）。
+ * 注意门槛必须与估计器读的数据一一对应，不能把不同口径的观察凑在一起：
+ * - 压力桶（`pressure.observations`）：弃牌倾向、面对下注时的继续加注都只读它，
+ *   任何一次面对下注的决策都可能用到，所以整桶累加。
+ * - 进攻桶（`aggression.observations`）：估计器只读 `facingPressure === false` 的
+ *   「主动下注」那一类；面对下注的加注机会走的是压力桶，这一类观察不会被任何估计器
+ *   读取，混进来只会把两类各自都已衰减到门槛以下的权重凑成「有证据」
+ *   （复审第 6 轮问题 2 的同类错误，第 7 轮指出进攻桶内部仍有这个缺口）。
  *
- * 这里只做「阶段 + 座位 + 新旧」这层过滤，不预判每个模拟决策的
+ * 这里只做「阶段 + 座位 + 新旧 + 口径」这层过滤，不预判每个模拟决策的
  * `facingPressure`/`canRaise`：那两项由估计器按当次决策现场判定，
  * 放在这里只会把「对手仍可能加注」的正常情形误判成没有证据。
  */
@@ -152,15 +156,25 @@ export function hasUsableOpponentMemoryEvidence(
     if (player.playerId === context.searcherId || !opponents.has(player.playerId)) continue;
     for (const phase of context.phases) {
       const stats = player[phase];
-      for (const observations of [stats.pressure.observations, stats.aggression.observations]) {
-        let weight = 0;
-        for (const observation of observations) {
-          if (observation.hand > context.currentHand) continue;
-          weight += recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands);
-          if (weight > 1e-9) return true;
-        }
-      }
+      if (reachesUsableWeight(stats.pressure.observations, context, tuning)) return true;
+      const openingObservations = stats.aggression.observations.filter(observation => !observation.facingPressure);
+      if (reachesUsableWeight(openingObservations, context, tuning)) return true;
     }
+  }
+  return false;
+}
+
+/** 单个口径的观察按新旧程度累加，越过估计器门槛即视为可用。 */
+function reachesUsableWeight(
+  observations: readonly { hand: number }[],
+  context: UsableOpponentMemoryContext,
+  tuning: OpponentMemoryTuning
+): boolean {
+  let weight = 0;
+  for (const observation of observations) {
+    if (observation.hand > context.currentHand) continue;
+    weight += recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands);
+    if (weight > 1e-9) return true;
   }
   return false;
 }

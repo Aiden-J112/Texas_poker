@@ -434,3 +434,70 @@ test('配对门槛：压力桶与进攻桶不能合并累加（同一次跟注�
     true
   );
 });
+
+test('配对门槛：进攻桶内部也要按机会口径分开，面对下注的加注机会不计入主动进攻', () => {
+  // 估计器只读 `aggression` 里 `facingPressure === false` 的主动下注观察；
+  // 面对下注的加注机会走的是压力桶。两类各自在 currentHand=301 时都是 9.31e-10，
+  // 混在一起会凑成 1.86e-9 越过门槛，而三个估计器与 describeOpponentEvidence 都返回 null
+  // （复审第 7 轮：进攻桶内部仍混合累计两种机会）。
+  const memory = new OpponentMemory();
+  memory.record({
+    playerId: 0,
+    hand: 1,
+    street: 'turn',
+    action: 'check',
+    amountToCall: 0,
+    potBeforeAction: 100,
+    amount: 0,
+    validActions: ['fold', 'check', 'raise']
+  });
+  memory.record({
+    playerId: 0,
+    hand: 1,
+    street: 'river',
+    action: 'call',
+    amountToCall: 60,
+    potBeforeAction: 100,
+    amount: 60,
+    validActions: ['fold', 'call', 'raise']
+  });
+  const snapshot = memory.getSnapshot();
+  const player = snapshot.players.find(entry => entry.playerId === 0)!;
+  const opening = player.postflop.aggression.observations.filter(observation => !observation.facingPressure);
+  const facing = player.postflop.aggression.observations.filter(observation => observation.facingPressure);
+  assert.equal(opening.length, 1, '主动下注观察应在进攻桶里单独一类');
+  assert.equal(facing.length, 1, '面对下注的加注机会也在进攻桶里，但估计器不读');
+  assert.equal(player.postflop.pressure.observations.length, 1);
+
+  const currentHand = 301;
+  const noPressureContext = {
+    playerId: 0,
+    phase: 'postflop' as const,
+    pressure: 0,
+    canRaise: true,
+    facingPressure: false,
+    currentHand
+  };
+  assert.equal(describeOpponentEvidence(snapshot, noPressureContext), null, '主动进攻样本已衰减到门槛以下');
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(snapshot, {
+      searcherId: 1,
+      phases: ['postflop'],
+      currentHand,
+      opponentIds: [0]
+    }),
+    false,
+    '进攻桶内部混合两类机会会越过门槛，必须按估计器实际读取的口径累加'
+  );
+
+  // 拉近到仍有有效权重时，主动下注这一类才真正可用。
+  assert.equal(
+    hasUsableOpponentMemoryEvidence(snapshot, {
+      searcherId: 1,
+      phases: ['postflop'],
+      currentHand: 1,
+      opponentIds: [0]
+    }),
+    true
+  );
+});
