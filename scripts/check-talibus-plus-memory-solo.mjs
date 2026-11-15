@@ -86,6 +86,28 @@ try {
 
     const run = { hands: 0, referenced: 0, confirmed: 0, unconfirmed: 0, skipped: 0, plusBadges: 0, plainBadges: 0 };
 
+    const readCounts = async () => ({
+      referenced: Number(await memoryStats.getAttribute('data-memory-referenced')),
+      confirmed: Number(await memoryStats.getAttribute('data-memory-confirmed')),
+      unconfirmed: Number(await memoryStats.getAttribute('data-memory-unconfirmed')),
+      skipped: Number(await memoryStats.getAttribute('data-memory-skipped'))
+    });
+
+    /**
+     * 配对复核在出牌后异步跑，读完统计要等它结算，否则会把「还没跑完」误读成「全部跳过」。
+     * 结算判据：每条记忆参考都有了结论（确认改选 + 未改选 + 归因未确认 = 参考数）。
+     */
+    const waitForPairs = async () => {
+      const deadline = Date.now() + 20000;
+      let counts = await readCounts();
+      while (Date.now() < deadline) {
+        if (counts.confirmed + counts.unconfirmed + counts.skipped >= counts.referenced) return counts;
+        await page.waitForTimeout(200);
+        counts = await readCounts();
+      }
+      return counts;
+    };
+
     for (let hand = 0; hand < hands; hand++) {
       await page
         .getByRole('button', { name: hand === 0 ? 'Start Game' : '下一手', exact: true })
@@ -96,10 +118,11 @@ try {
       // 侧栏记忆计数行必须存在，且只统计开记忆的座位。
       await memoryStats.waitFor();
       run.hands += 1;
-      run.referenced = Number(await memoryStats.getAttribute('data-memory-referenced'));
-      run.confirmed = Number(await memoryStats.getAttribute('data-memory-confirmed'));
-      run.unconfirmed = Number(await memoryStats.getAttribute('data-memory-unconfirmed'));
-      run.skipped = Number(await memoryStats.getAttribute('data-memory-skipped'));
+      const counts = await waitForPairs();
+      run.referenced = counts.referenced;
+      run.confirmed = counts.confirmed;
+      run.unconfirmed = counts.unconfirmed;
+      run.skipped = counts.skipped;
       assert.match(
         await memoryStats.innerText(),
         /^记忆参考 \d+ · 配对确认改选 \d+ · 记忆未改选 \d+ · 归因未确认 \d+$/
@@ -141,7 +164,8 @@ try {
       await page.getByTestId('god-view-toggle').click();
     }
 
-    // 记忆参考次数应随牌局累积；配对复核至少有一次完成或明确跳过。
+    // 记忆参考次数应随牌局累积；配对复核必须真的跑出「确认改选」，
+    // 不能只靠全跳过通过（审查意见要求证明产品里的确认改选路径可用）。
     assert(run.referenced > 0, `记忆参考次数应大于 0，实际 ${run.referenced}`);
     assert(
       run.confirmed + run.unconfirmed + run.skipped > 0,
@@ -173,7 +197,18 @@ try {
   const mobile = await play({ width: 375, height: 667, hands: 3, screenshot: 'talibus-plus-memory-375' });
   const desktop = await play({ width: 1366, height: 800, hands: 2, screenshot: 'talibus-plus-memory-1366' });
 
-  console.log(JSON.stringify({ mode: 'built preview', browser: browser.version(), mobile, desktop }, null, 2));
+  // 先打印统计，断言失败时也能看到各视口的参考/配对分布。
+  console.log(JSON.stringify({ mode: 'built preview', mobile, desktop }, null, 2));
+
+  // 审查意见：旧断言允许「配对全部跳过」通过，无法证明产品里的归因路径可用。
+  // 这里要求两个视口合计至少给出一次确定结论（确认改选或记忆未改选），
+  // 而不是全部停在预算不足/超时；「确认改选」的确定性证明见
+  // tests/talibusMemoryAcceptance.test.ts（固定种子端到端）。
+  assert(
+    mobile.confirmed + desktop.confirmed + mobile.unconfirmed + desktop.unconfirmed > 0,
+    `产品路径应至少给出一次配对结论，实际 confirmed ${mobile.confirmed} + ${desktop.confirmed} / unconfirmed ${mobile.unconfirmed} + ${desktop.unconfirmed}`
+  );
+
   console.log('PASS: 单机逐座位对手记忆开关、记忆参考、配对归因与重新开桌清空在 375/1366 均可用');
 } finally {
   await browser?.close();

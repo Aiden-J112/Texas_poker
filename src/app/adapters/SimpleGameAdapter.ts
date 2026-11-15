@@ -14,8 +14,9 @@ import { type BotProfileId, getRuleProfileId, getSuggestionProfileId, normalizeB
 import { OpponentMemory, opponentMemoryStreet, type OpponentMemorySnapshot } from '../ai/learning/opponentMemory';
 import type { TalibusMemoryPairReview } from '../ai/talibus/memoryPairReview';
 import { runMemoryPairReview } from '../ai/talibus/memoryPairReview';
+import type { TalibusSearchStatus } from '../ai/talibus/search';
 import { isMemoryEnabledForSeat, memorySearchContext, normalizeMemorySeats } from '../ai/talibus/memorySeatPolicy';
-import { decisionSeed } from '../ai/talibus/seededRandom';
+import { createSeededRandom, decisionSeed } from '../ai/talibus/seededRandom';
 import { GameStateManager } from '../services/GameStateManager';
 import { computeShowdownSettlement, type ShowdownSettlement } from '../services/showdownSettlement';
 import type { LocalGameOptions } from '../types/localGameOptions';
@@ -156,6 +157,8 @@ export class SimpleGameAdapter {
   private readonly maxAutoActionsPerTurn = 24;
   private pendingStageTransition: ReturnType<typeof setTimeout> | null = null;
   private pendingBotTurn: AbortController | null = null;
+  /** 后台配对复核；换手、重开桌与离桌时必须一并取消，避免继续发推理请求。 */
+  private readonly pendingMemoryReviews = new Set<AbortController>();
   private talibusStats: TalibusStats = {
     model: 0,
     fallback: 0,
@@ -613,11 +616,16 @@ export class SimpleGameAdapter {
         this.botDecisionService.setProfile('jax');
       }
       const startedAt = performance.now();
+      // 本回合的固定种子：实际搜索与配对复核共用同一条动作抽样流与发牌种子，
+      // 复核才能复用实际决策的抽样输入（审查意见 P1）。
+      const turnSeed = decisionSeed(handAtStart, playerId, context.actionIndex);
       const proposed = await (isTalibusPlus
         ? this.botDecisionService.decideTalibusPlusAction(snapshot, playerId, validActions, {
             ...this.options.talibus,
             search: this.options.talibusSearch,
             signal: turn.signal,
+            worldSeed: turnSeed,
+            searchRandom: createSeededRandom(turnSeed),
             ...(memorySnapshot ? memorySearchContext(memorySnapshot, this.handCounter) : {})
           })
         : this.botDecisionService.decideBotAction(snapshot, playerId, validActions, {
@@ -651,16 +659,19 @@ export class SimpleGameAdapter {
       this.progressAfterSuccessfulAction();
 
       // 出牌已完成，配对复核只用剩余预算在后台补归因；超时/预算不足都不影响本回合。
+      // 复核复用实际决策的种子与实际落地动作，只有记忆侧复现这次出牌时才可能确认改选。
       if (memoryEnabled && memorySnapshot && applied.search?.memory?.adjustments) {
         void this.reviewMemoryPair(record, {
           snapshot,
           playerId,
           validActions,
           original: applied.search.original,
+          final: { action: applied.action, amount: applied.amount },
+          originalStatus: applied.search.status,
           memorySnapshot,
           currentHand: handAtStart,
           searchDurationMs: performance.now() - startedAt,
-          seed: decisionSeed(handAtStart, playerId, context.actionIndex)
+          seed: turnSeed
         });
       }
     } catch (error) {
@@ -761,6 +772,8 @@ export class SimpleGameAdapter {
       playerId: number;
       validActions: readonly string[];
       original: { action: AIAction; amount: number };
+      final: { action: AIAction; amount: number };
+      originalStatus: TalibusSearchStatus;
       memorySnapshot: OpponentMemorySnapshot;
       currentHand: number;
       searchDurationMs: number;
@@ -785,20 +798,33 @@ export class SimpleGameAdapter {
       return;
     }
 
-    const review = await runMemoryPairReview({
-      snapshot: args.snapshot,
-      playerId: args.playerId,
-      validActions: args.validActions,
-      original: args.original,
-      infer,
-      config: this.options.talibusSearch,
-      opponentMemory: args.memorySnapshot,
-      currentHand: args.currentHand,
-      budgetMs: remainingMs,
-      seed: args.seed
-    });
+    // 复核挂在自己的 AbortController 上：换手、重开桌与离桌都会取消它，
+    // 避免过期任务继续发推理请求或回填旧统计。
+    const controller = new AbortController();
+    this.pendingMemoryReviews.add(controller);
+    let review: TalibusMemoryPairReview;
+    try {
+      review = await runMemoryPairReview({
+        snapshot: args.snapshot,
+        playerId: args.playerId,
+        validActions: args.validActions,
+        original: args.original,
+        final: args.final,
+        originalStatus: args.originalStatus,
+        infer,
+        config: this.options.talibusSearch,
+        opponentMemory: args.memorySnapshot,
+        currentHand: args.currentHand,
+        budgetMs: remainingMs,
+        seed: args.seed,
+        signal: controller.signal
+      });
+    } finally {
+      this.pendingMemoryReviews.delete(controller);
+    }
     // 换手或重开桌后迟到的复核结果只用于归因，不再改写新回合的记录。
     // tableEpoch 覆盖「重开桌后手数回到同值」的情况。
+    if (controller.signal.aborted) return;
     if (this.handCounter !== handAtReview || this.tableEpoch !== tableAtReview) return;
     this.recordMemoryPair(record, review);
   }
@@ -828,12 +854,19 @@ export class SimpleGameAdapter {
     } else {
       this.talibusStats.searchIncomplete++;
     }
-    if (search.memory?.adjustments) this.talibusStats.memoryReferenced++;
+    if (search.memory?.shifted) this.talibusStats.memoryReferenced++;
   }
 
   private cancelBotTurn(): void {
     this.pendingBotTurn?.abort();
     this.pendingBotTurn = null;
+    this.cancelMemoryReviews();
+  }
+
+  /** 换手、重开桌与离桌时取消所有仍在跑的配对复核。 */
+  private cancelMemoryReviews(): void {
+    for (const controller of this.pendingMemoryReviews) controller.abort();
+    this.pendingMemoryReviews.clear();
   }
 
   private executeAction(

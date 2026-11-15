@@ -24,6 +24,7 @@ import {
   type MemoryEstimate,
   type OpponentMemoryTuning
 } from './memoryAdjustment';
+import { createSeededRandom, seedFrom } from './seededRandom';
 
 export type TalibusSearchAction = AIAction;
 
@@ -154,6 +155,13 @@ export interface TalibusSearchArgs {
   /** 当前真实牌桌手牌序号，用于记忆新旧加权。 */
   currentHand?: number;
   memoryTuning?: Partial<OpponentMemoryTuning>;
+  /**
+   * 假想世界抽样的种子基数。每轮用「种子基数 + 轮次」派生独立随机流，
+   * 使发牌结果只取决于局面与轮次，不受模拟行动分支长度影响。
+   */
+  worldSeed?: number;
+  /** 每轮抽样出假想世界后的回调，供配对复核校验两侧发牌是否一致。 */
+  onWorld?: (round: number, world: TalibusWorld) => void;
 }
 
 interface OpponentMemorySearchContext {
@@ -267,10 +275,20 @@ function makeCumulativeWeights(
 export function sampleTalibusWorld(args: {
   snapshot: GameStateSnapshot;
   playerId: number;
-  random: () => number;
+  /** 抽样随机流；给了 seed 时忽略它，改用 seed 新建的独立流。 */
+  random?: () => number;
+  /**
+   * 独立抽样种子：同一局面与同一种子必然抽出同一假想世界，
+   * 与模拟行动的随机消耗完全隔离（配对复核与校准复现都依赖这一点）。
+   */
+  seed?: number;
   rangeMode?: 'jax' | 'uniform';
 }): TalibusWorld | null {
-  const { snapshot, playerId, random } = args;
+  const { snapshot, playerId } = args;
+  const random = args.seed === undefined
+    ? args.random
+    : createSeededRandom(args.seed);
+  if (!random) return null;
   const hero = snapshot.players.find(player => player.id === playerId);
   const opponents = activeOpponents(snapshot, playerId);
   const board = snapshot.communityCards;
@@ -502,7 +520,15 @@ function adjustForOpponentMemory(
   const evidence = describeOpponentEvidence(memory.memory, context, memory.tuning);
   if (!evidence) return distribution;
 
+  const adjusted = adjustOpponentDistribution(distribution, memory.memory, context, memory.tuning);
+  // 只有概率真的被改动，才算「参考生效」：审查要求按实际生效的调整计数与展示。
+  const shifted = adjusted.some(
+    (entry, index) => Math.abs(entry.probability - distribution[index].probability) > 1e-12
+  );
+  if (!shifted) return distribution;
+
   memory.usage.adjustments += 1;
+  memory.usage.shifted += 1;
   memory.usage.opponents.add(playerId);
   const reference = (stat: TalibusMemoryStat, estimate: MemoryEstimate | null) => {
     if (!estimate) return;
@@ -522,11 +548,6 @@ function adjustForOpponentMemory(
   };
   reference('fold', evidence.fold);
   reference('aggression', evidence.aggression);
-
-  const adjusted = adjustOpponentDistribution(distribution, memory.memory, context, memory.tuning);
-  if (adjusted.some((entry, index) => Math.abs(entry.probability - distribution[index].probability) > 1e-12)) {
-    memory.usage.shifted += 1;
-  }
   return adjusted;
 }
 
@@ -697,14 +718,18 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
     };
     let world: TalibusWorld | null;
     try {
+      // 每轮用「世界种子基数 + 轮次」新建独立随机流：发牌只取决于局面与轮次，
+      // 不再与模拟行动共用一条流，一侧提前弃牌不会改变后续轮次的假想牌。
+      const roundSeed = seedFrom(args.worldSeed ?? 0, round, args.playerId);
       world = args.sampleWorld
         ? args.sampleWorld(context)
         : sampleTalibusWorld({
             snapshot: visible,
             playerId: args.playerId,
-            random: args.random,
+            seed: roundSeed,
             rangeMode: config.rangeMode
           });
+      if (world) args.onWorld?.(round, world);
     } catch {
       failure = 'decision-error';
       break;

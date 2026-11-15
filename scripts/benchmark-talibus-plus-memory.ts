@@ -24,7 +24,8 @@ import {
   DEFAULT_TALIBUS_PLUS_CONFIG,
   searchTalibusAction,
   type TalibusSearchConfig,
-  type TalibusSearchStatus
+  type TalibusSearchStatus,
+  type TalibusWorld
 } from '../src/app/ai/talibus/search';
 import { GameStateManager } from '../src/app/services/GameStateManager';
 import { settleShowdownHand } from '../src/app/services/showdownSettlement';
@@ -80,20 +81,29 @@ function seededRandom(scope: string): () => number {
   };
 }
 
+/** 由作用域名派生的 32 位种子：假想发牌与动作抽样都用它复现。 */
+function seedNumber(scope: string): number {
+  return createHash('sha256').update(scope).digest().readUInt32LE();
+}
+
 interface DecisionSeeds {
   action: () => number;
   search: () => number;
+  /** 假想发牌种子基数：与搜索动作流分离，配对回放才能逐轮对上。 */
+  world: number;
   /** 第一次调用取原模型动作随机数，其后一律取搜索随机流。 */
   combined: () => number;
 }
 
 function decisionSeeds(scope: string, street: Street, seat: number, occurrence: number): DecisionSeeds {
   const action = seededRandom(`${scope}/action/${street}/${seat}/${occurrence}`);
-  const search = seededRandom(`${scope}/search/${street}/${seat}/${occurrence}`);
+  const searchScope = `${scope}/search/${street}/${seat}/${occurrence}`;
+  const search = seededRandom(searchScope);
   let drawn = false;
   return {
     action,
     search,
+    world: seedNumber(searchScope),
     combined: () => {
       if (drawn) return search();
       drawn = true;
@@ -381,6 +391,8 @@ interface PairCandidate {
   street: Street;
   playerId: number;
   searchSeed: string;
+  /** 假想发牌种子基数；配对回放两侧必须一致，否则发牌会分叉。 */
+  worldSeed: number;
   snapshot: GameStateSnapshot;
   validActions: string[];
   original: Move;
@@ -715,6 +727,8 @@ async function playHand(
           timeoutMs: Number.POSITIVE_INFINITY,
           infer,
           random: seeds.combined,
+          searchRandom: seeds.search,
+          worldSeed: seeds.world,
           search: searchConfig,
           opponentMemory: memorySnapshot,
           currentHand: hand
@@ -763,6 +777,7 @@ async function playHand(
               street,
               playerId: player.id,
               searchSeed: `${scope}/search/${street}/${player.id}/${occurrence}`,
+              worldSeed: seeds.world,
               snapshot: structuredClone(visible),
               validActions: [...valid],
               original: { ...search.original },
@@ -1006,6 +1021,15 @@ function sameMove(left: Move, right: Move): boolean {
   return left.action === right.action && left.amount === right.amount;
 }
 
+/** 逐轮假想世界指纹：对手底牌与后续发牌顺序，用于验证两侧抽样输入一致。 */
+function worldSignature(world: TalibusWorld): string {
+  const hole = [...world.holeCards.entries()]
+    .sort((left, right) => left[0] - right[0])
+    .map(([playerId, cards]) => `${playerId}:${cards.map(card => `${card.rank}${card.suit}`).join(',')}`)
+    .join('|');
+  return `${hole}#${world.deck.map(card => `${card.rank}${card.suit}`).join(',')}`;
+}
+
 function sampleEvenly<T>(items: readonly T[], limit: number): T[] {
   if (limit <= 0) return [];
   if (items.length <= limit) return [...items];
@@ -1031,6 +1055,8 @@ interface PairResult {
   memoryStatus: TalibusSearchStatus;
   baselineStatus: TalibusSearchStatus;
   memoryReplayMatches: boolean;
+  /** 两侧逐轮模拟发牌是否完全一致：不一致说明对照条件不成立。 */
+  worldsMatch: boolean;
   confirmedChange: boolean;
 }
 
@@ -1044,6 +1070,7 @@ async function replayPairs(
   selected: number;
   completed: number;
   memoryReplayMatches: number;
+  worldsMatch: number;
   confirmedChanges: number;
   results: PairResult[];
 }> {
@@ -1051,6 +1078,9 @@ async function replayPairs(
   const results: PairResult[] = [];
   for (const candidate of selected) {
     console.error(`[配对] ${candidate.kind} session ${candidate.session} hand ${candidate.hand} seat ${candidate.playerId}`);
+    // 逐轮收集两侧假想世界指纹：审查要求验证「对应行动使用一致的抽样输入」。
+    const memoryWorlds: string[] = [];
+    const baselineWorlds: string[] = [];
     const memoryResult = await searchTalibusAction({
       snapshot: candidate.snapshot,
       playerId: candidate.playerId,
@@ -1058,9 +1088,11 @@ async function replayPairs(
       original: candidate.original,
       infer,
       random: seededRandom(candidate.searchSeed),
+      worldSeed: candidate.worldSeed,
       config: searchConfig,
       opponentMemory: candidate.memorySnapshot,
-      currentHand: candidate.currentHand
+      currentHand: candidate.currentHand,
+      onWorld: (_round, world) => memoryWorlds.push(worldSignature(world))
     });
     const baselineResult = await searchTalibusAction({
       snapshot: candidate.snapshot,
@@ -1069,7 +1101,9 @@ async function replayPairs(
       original: candidate.original,
       infer,
       random: seededRandom(candidate.searchSeed),
-      config: searchConfig
+      worldSeed: candidate.worldSeed,
+      config: searchConfig,
+      onWorld: (_round, world) => baselineWorlds.push(worldSignature(world))
     });
     const memoryAction = { action: memoryResult.action.action, amount: memoryResult.action.amount };
     const baselineAction = { action: baselineResult.action.action, amount: baselineResult.action.amount };
@@ -1088,6 +1122,8 @@ async function replayPairs(
       memoryStatus: memoryResult.status,
       baselineStatus: baselineResult.status,
       memoryReplayMatches: sameMove(memoryAction, candidate.final),
+      worldsMatch: memoryWorlds.length === baselineWorlds.length
+        && memoryWorlds.every((signature, index) => signature === baselineWorlds[index]),
       confirmedChange: !sameMove(memoryAction, baselineAction)
     });
   }
@@ -1095,14 +1131,17 @@ async function replayPairs(
     result.memoryStatus !== 'failed' && result.memoryStatus !== 'skipped'
     && result.baselineStatus !== 'failed' && result.baselineStatus !== 'skipped').length;
   const memoryReplayMatches = results.filter(result => result.memoryReplayMatches).length;
+  const worldsMatch = results.filter(result => result.worldsMatch).length;
   const confirmedChanges = results.filter(result => result.confirmedChange).length;
   assert.equal(completed, results.length, '配对回放存在失败或跳过的搜索');
   assert.equal(memoryReplayMatches, results.length, '配对回放的记忆侧与原始决策不一致');
+  assert.equal(worldsMatch, results.length, '配对回放两侧的逐轮模拟发牌不一致');
   return {
     candidates: candidates.length,
     selected: selected.length,
     completed,
     memoryReplayMatches,
+    worldsMatch,
     confirmedChanges,
     results
   };
@@ -1440,6 +1479,8 @@ async function main() {
         paired: {
           candidates: paired.candidates,
           selected: paired.selected,
+          memoryReplayMatches: paired.memoryReplayMatches,
+          worldsMatch: paired.worldsMatch,
           confirmedChanges: paired.confirmedChanges
         },
         chips: report.chips.difference,

@@ -7,7 +7,8 @@ import {
   DEFAULT_TALIBUS_PLUS_CONFIG,
   searchTalibusAction,
   type TalibusSearchConfig,
-  type TalibusSearchStatus
+  type TalibusSearchStatus,
+  type TalibusWorld
 } from './search';
 import { createSeededRandom } from './seededRandom';
 
@@ -18,11 +19,25 @@ export interface MemoryPairMove {
 
 export type MemoryPairReviewStatus = 'confirmed' | 'unconfirmed' | 'skipped';
 
-export type MemoryPairSkipReason = 'budget' | 'timeout' | 'error' | 'aborted';
+/**
+ * 归因未确认的具体原因：
+ * - budget/timeout/error/aborted：复核本身没跑完；
+ * - original-incomplete：原搜索没成功，不该拿来归因；
+ * - memory-diverged：记忆侧复现不出实际出牌，抽样输入不可信；
+ * - world-diverged：两侧逐轮模拟发牌不一致，对照条件不成立。
+ */
+export type MemoryPairSkipReason =
+  | 'budget'
+  | 'timeout'
+  | 'error'
+  | 'aborted'
+  | 'original-incomplete'
+  | 'memory-diverged'
+  | 'world-diverged';
 
 /**
  * 同条件配对复核结果：记忆侧与基线侧使用同一随机种子、同一搜索预算和同一完整轮数，
- * 只有两侧最终动作确实不同时才记为 confirmed。
+ * 只有两侧最终动作确实不同、且记忆侧复现了实际出牌时，才记为 confirmed。
  */
 export interface TalibusMemoryPairReview {
   status: MemoryPairReviewStatus;
@@ -34,6 +49,9 @@ export interface TalibusMemoryPairReview {
   baseline?: MemoryPairMove;
   memoryStatus?: TalibusSearchStatus;
   baselineStatus?: TalibusSearchStatus;
+  /** 两侧实际跑完的模拟轮数，用于说明对照条件。 */
+  memoryRounds?: number;
+  baselineRounds?: number;
 }
 
 export interface MemoryPairReviewArgs {
@@ -41,6 +59,10 @@ export interface MemoryPairReviewArgs {
   playerId: number;
   validActions: readonly string[];
   original: { action: AIAction; amount: number };
+  /** 真实牌桌最终落地的动作与金额；记忆侧必须复现它才算有效对照。 */
+  final: MemoryPairMove;
+  /** 原搜索状态：只有 changed/kept 才说明实际决策确实由这次搜索产生。 */
+  originalStatus: TalibusSearchStatus;
   infer: TalibusInference;
   config?: Partial<TalibusSearchConfig>;
   opponentMemory: OpponentMemorySnapshot;
@@ -67,9 +89,24 @@ function completed(status: TalibusSearchStatus): boolean {
   return status === 'changed' || status === 'kept';
 }
 
+/** 逐轮假想世界的指纹：底牌与后续发牌顺序。 */
+function worldSignature(world: TalibusWorld): string {
+  const hole = [...world.holeCards.entries()]
+    .sort((left, right) => left[0] - right[0])
+    .map(([playerId, cards]) => `${playerId}:${cards.map(card => `${card.rank}${card.suit}`).join(',')}`)
+    .join('|');
+  return `${hole}#${world.deck.map(card => `${card.rank}${card.suit}`).join(',')}`;
+}
+
 /**
  * 在剩余预算内对同一次实际决策做记忆/基线两侧配对复核。
- * 预算被平分为两侧的搜索时限；任何一侧超时或失败都只把结论留为未完成，绝不阻塞出牌。
+ *
+ * 复核的可信前提（审查意见 P1）：
+ * 1. 原搜索必须成功（changed/kept），否则实际出牌不由这次搜索产生；
+ * 2. 记忆侧必须复现实际出牌的动作与金额，说明抽样输入可复用；
+ * 3. 两侧逐轮模拟发牌必须一致，说明发牌没有因为分支长度而分叉；
+ * 4. 两侧都完整跑完。
+ * 任一条不满足时结论保持「归因未确认」，绝不阻塞出牌。
  */
 export async function runMemoryPairReview(args: MemoryPairReviewArgs): Promise<TalibusMemoryPairReview> {
   const startedAt = performance.now();
@@ -80,13 +117,16 @@ export async function runMemoryPairReview(args: MemoryPairReviewArgs): Promise<T
     ...args.config,
     timeLimitMs: perSideMs
   };
+  // 两侧共用同一世界种子基数：每轮发牌由「种子基数 + 轮次」独立派生，
+  // 因此模拟行动分支长短不会改变后续轮次的假想牌。
   const base = {
     snapshot: args.snapshot,
     playerId: args.playerId,
     validActions: args.validActions,
     original: args.original,
     infer: args.infer,
-    config
+    config,
+    worldSeed: args.seed
   };
 
   if (budgetMs <= 0) {
@@ -95,27 +135,49 @@ export async function runMemoryPairReview(args: MemoryPairReviewArgs): Promise<T
   if (args.signal?.aborted) {
     return { status: 'skipped', reason: 'aborted', budgetMs, durationMs: 0 };
   }
+  if (!completed(args.originalStatus)) {
+    return { status: 'skipped', reason: 'original-incomplete', budgetMs, durationMs: 0 };
+  }
 
   try {
+    const memoryWorlds: string[] = [];
     const memoryResult = await searchTalibusAction({
       ...base,
       random: createSeededRandom(args.seed),
       opponentMemory: args.opponentMemory,
       currentHand: args.currentHand,
       memoryTuning: args.memoryTuning,
-      signal: args.signal
+      signal: args.signal,
+      onWorld: (_round, world) => memoryWorlds.push(worldSignature(world))
     });
     if (args.signal?.aborted) {
       return { status: 'skipped', reason: 'aborted', budgetMs, durationMs: performance.now() - startedAt };
     }
+    const memory = moveOf(memoryResult);
+    const memoryStatus = memoryResult.status;
+    // 第一侧没跑完就停：继续启动基线侧只会白耗推理请求（审查意见 P2）。
+    if (!completed(memoryStatus)) {
+      return {
+        status: 'skipped',
+        reason: memoryStatus === 'failed' ? 'error' : 'timeout',
+        budgetMs,
+        durationMs: performance.now() - startedAt,
+        memory,
+        memoryStatus,
+        memoryRounds: memoryWorlds.length
+      };
+    }
+
+    const baselineWorlds: string[] = [];
     const baselineResult = await searchTalibusAction({
       ...base,
       random: createSeededRandom(args.seed),
-      signal: args.signal
+      signal: args.signal,
+      onWorld: (_round, world) => baselineWorlds.push(worldSignature(world))
     });
 
-    const memory = moveOf(memoryResult);
     const baseline = moveOf(baselineResult);
+    const baselineStatus = baselineResult.status;
     const durationMs = performance.now() - startedAt;
     const review: TalibusMemoryPairReview = {
       status: 'skipped',
@@ -123,16 +185,31 @@ export async function runMemoryPairReview(args: MemoryPairReviewArgs): Promise<T
       durationMs,
       memory,
       baseline,
-      memoryStatus: memoryResult.status,
-      baselineStatus: baselineResult.status
+      memoryStatus,
+      baselineStatus,
+      memoryRounds: memoryWorlds.length,
+      baselineRounds: baselineWorlds.length
     };
 
-    if (memoryResult.status === 'failed' || baselineResult.status === 'failed') {
+    if (memoryStatus === 'failed' || baselineStatus === 'failed') {
       review.reason = 'error';
       return review;
     }
-    if (!completed(memoryResult.status) || !completed(baselineResult.status)) {
+    if (!completed(baselineStatus)) {
       review.reason = 'timeout';
+      return review;
+    }
+    if (
+      memoryWorlds.length !== baselineWorlds.length
+      || memoryWorlds.some((signature, index) => signature !== baselineWorlds[index])
+    ) {
+      review.reason = 'world-diverged';
+      return review;
+    }
+    // 记忆侧必须复现实际出牌，否则说明复核用的抽样输入与实际决策不同，
+    // 两侧差异不能归因给记忆。
+    if (!sameMove(memory, args.final)) {
+      review.reason = 'memory-diverged';
       return review;
     }
 

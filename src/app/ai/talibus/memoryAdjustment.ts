@@ -75,6 +75,10 @@ function evidenceStrength(weight: number, priorStrength: number): number {
 
 export interface OpponentEvidenceDescription {
   fold: MemoryEstimate | null;
+  /**
+   * 「已经选择继续」时的再加注倾向：分母只含有加注权且继续的观察，
+   * 与模拟分布里「继续动作之间的加注份额」口径一致。
+   */
   aggression: MemoryEstimate | null;
 }
 
@@ -88,8 +92,12 @@ export function describeOpponentEvidence(
   if (!player) return null;
   const phase = player[context.phase];
   const fold = estimateFoldTendency(phase.pressure, context, tuning);
+  // 再加注倾向优先用「有加注权且继续」的观察：把弃牌也算进分母会把
+  // 「面对压力更爱弃牌」误读成「继续时更不爱加注」，方向会反。
+  // 只有完全没有这类观察时，才退回含全部进攻机会的总体加注率。
   const aggression = context.canRaise
-    ? estimateAggressionTendency(phase.aggression, context.currentHand, tuning)
+    ? estimateContinuationRaiseTendency(phase.pressure, context, tuning)
+      ?? estimateAggressionTendency(phase.aggression, context.currentHand, tuning)
     : null;
   return fold || aggression ? { fold, aggression } : null;
 }
@@ -117,6 +125,42 @@ export function estimateFoldTendency(
     rate: foldWeight / weight,
     samples: stats.observations.length,
     opportunities: stats.opportunities,
+    weight,
+    strength: evidenceStrength(weight, tuning.priorStrength)
+  };
+}
+
+/**
+ * 面对压力且已经选择继续时，进一步再加注的倾向。
+ *
+ * 分母只取「有加注权且未弃牌」的观察，避免把弃牌算进分母：
+ * 面对压力更爱弃牌的对手不该被读成「继续时更不爱加注」。
+ */
+export function estimateContinuationRaiseTendency(
+  stats: PressureStats,
+  context: Pick<OpponentAdjustmentContext, 'pressure' | 'currentHand'>,
+  tuning: OpponentMemoryTuning = DEFAULT_OPPONENT_MEMORY_TUNING
+): MemoryEstimate | null {
+  const scale = Math.max(0.01, tuning.pressureScale);
+  let weight = 0;
+  let raiseWeight = 0;
+  let samples = 0;
+  for (const observation of stats.observations) {
+    if (observation.continuation === null) continue;
+    if (observation.hand > context.currentHand) continue;
+    const distance = (observation.pressure - context.pressure) / scale;
+    const sampleWeight =
+      recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands) /
+      (1 + distance * distance);
+    weight += sampleWeight;
+    if (observation.continuation === 'raise') raiseWeight += sampleWeight;
+    samples++;
+  }
+  if (weight <= 1e-9) return null;
+  return {
+    rate: raiseWeight / weight,
+    samples,
+    opportunities: stats.calls + stats.raises,
     weight,
     strength: evidenceStrength(weight, tuning.priorStrength)
   };

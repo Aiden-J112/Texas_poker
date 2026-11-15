@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OpponentMemory, type OpponentMemorySnapshot } from '../src/app/ai/learning/opponentMemory';
 import { runMemoryPairReview, type TalibusMemoryPairReview } from '../src/app/ai/talibus/memoryPairReview';
+import { searchTalibusAction, type TalibusSearchResult, type TalibusWorld } from '../src/app/ai/talibus/search';
+import { createSeededRandom } from '../src/app/ai/talibus/seededRandom';
 import {
   buildHeadsUpTable,
   card,
@@ -54,6 +56,9 @@ function review(
     playerId: 0,
     validActions: table.getValidActions(0),
     original: { action: 'fold', amount: 0 },
+    // 真实出牌默认就是原动作；需要校验复现时再显式传入。
+    final: { action: 'fold', amount: 0 },
+    originalStatus: 'kept',
     infer: fixedInfer({ 0: 0.9, 2: 0.1 }),
     config: fastConfig,
     opponentMemory: pressureMemory(false, 20),
@@ -63,6 +68,9 @@ function review(
     ...overrides
   });
 }
+
+const sameMove = (left: { action: string; amount: number }, right: { action: string; amount: number }) =>
+  left.action === right.action && left.amount === right.amount;
 
 test('配对复核：预算耗尽时跳过，不阻塞出牌', async () => {
   const skipped = await review({ budgetMs: 0 });
@@ -81,19 +89,82 @@ test('配对复核：已取消的回合直接跳过', async () => {
   assert.equal(skipped.reason, 'aborted');
 });
 
-test('配对复核：同条件两侧都完成，改选结论与两侧动作一致', async () => {
-  const result = await review();
+test('配对复核：原搜索未完成时不做归因，也不启动两侧搜索', async () => {
+  for (const status of ['skipped', 'failed'] as const) {
+    const result = await review({ originalStatus: status });
+    assert.equal(result.status, 'skipped');
+    assert.equal(result.reason, 'original-incomplete');
+    assert.equal(result.memory, undefined);
+    assert.equal(result.baseline, undefined);
+  }
+});
+
+test('配对复核：记忆侧复现实际出牌后才给出改选结论', async () => {
+  // 先探出记忆侧的确定性结果，再把它当作真实出牌，验证复核认可这次复现。
+  const probe = await review();
+  assert.ok(probe.memory);
+  const result = await review({ final: probe.memory! });
 
   assert.notEqual(result.status, 'skipped');
+  assert.deepEqual(result.memory, probe.memory);
   assert.ok(result.memoryStatus === 'changed' || result.memoryStatus === 'kept');
   assert.ok(result.baselineStatus === 'changed' || result.baselineStatus === 'kept');
-  assert.ok(result.memory);
   assert.ok(result.baseline);
   assert.ok(result.durationMs >= 0);
+  assert.equal(result.status, sameMove(result.memory!, result.baseline!) ? 'unconfirmed' : 'confirmed');
+});
 
-  const sameMove = result.memory!.action === result.baseline!.action
-    && result.memory!.amount === result.baseline!.amount;
-  assert.equal(result.status, sameMove ? 'unconfirmed' : 'confirmed');
+test('配对复核：记忆侧复现不出实际出牌时保持归因未确认', async () => {
+  const probe = await review();
+  assert.ok(probe.memory);
+  // 换成一个记忆侧不可能给出的动作，模拟「实际出牌与回放不符」。
+  const diverged = await review({
+    final: { action: probe.memory!.action === 'fold' ? 'raise' : 'fold', amount: 0 }
+  });
+  assert.equal(diverged.status, 'skipped');
+  assert.equal(diverged.reason, 'memory-diverged');
+  assert.ok(diverged.memory);
+  assert.ok(diverged.baseline);
+});
+
+test('配对复核：两侧逐轮模拟发牌完全一致，与行动分支长度无关', async () => {
+  const table = buildRiverTable();
+  const snapshot = table.getSnapshot();
+  const validActions = table.getValidActions(0);
+  const memory = pressureMemory(false, 20);
+  const base = {
+    snapshot,
+    playerId: 0,
+    validActions,
+    original: { action: 'fold' as const, amount: 0 },
+    infer: fixedInfer({ 0: 0.9, 2: 0.1 }),
+    config: fastConfig,
+    worldSeed: 7
+  };
+
+  const signature = (world: TalibusWorld) => JSON.stringify({
+    hole: [...world.holeCards.entries()].sort((left, right) => left[0] - right[0]),
+    deck: world.deck
+  });
+  const collect = async (args: Parameters<typeof searchTalibusAction>[0]): Promise<{
+    worlds: string[];
+    result: TalibusSearchResult;
+  }> => {
+    const worlds: string[] = [];
+    const result = await searchTalibusAction({
+      ...args,
+      random: createSeededRandom(7),
+      onWorld: (_round, world) => worlds.push(signature(world))
+    });
+    return { worlds, result };
+  };
+
+  const memorySide = await collect({ ...base, opponentMemory: memory, currentHand: 20 });
+  const baselineSide = await collect(base);
+
+  assert.ok(memorySide.worlds.length > 1);
+  assert.deepEqual(memorySide.worlds, baselineSide.worlds);
+  assert.equal(memorySide.result.samples, baselineSide.result.samples);
 });
 
 test('配对复核：同种子重跑结果稳定，且不改写真实牌桌与记忆', async () => {
@@ -108,6 +179,8 @@ test('配对复核：同种子重跑结果稳定，且不改写真实牌桌与�
     playerId: 0,
     validActions: table.getValidActions(0),
     original: { action: 'fold' as const, amount: 0 },
+    final: { action: 'fold' as const, amount: 0 },
+    originalStatus: 'kept' as const,
     infer: fixedInfer({ 0: 0.9, 2: 0.1 }),
     config: fastConfig,
     opponentMemory: memory,

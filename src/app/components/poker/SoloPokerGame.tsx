@@ -10,7 +10,7 @@ import type { TalibusFallbackReason } from '@/app/ai/engine/AIDecisionService';
 import type { PublicHandAction } from '@/app/types/gameTypes';
 import { createTalibusBrowserRuntime } from '@/app/ai/talibus/browserRuntime';
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
-import { ACTION_LABELS, formatActionAmount, getTalibusMemoryBadge, getTalibusMemoryFacts, getTalibusMemoryPairFact, getTalibusSearchBadge, getTalibusSearchFacts } from './talibusSearchDisplay';
+import { ACTION_LABELS, formatActionAmount, getTalibusMemoryBadge, getTalibusMemoryFacts, getTalibusMemoryPairFact, getTalibusSearchBadge, getTalibusSearchFacts, type TalibusPlayerNameResolver } from './talibusSearchDisplay';
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
@@ -334,8 +334,11 @@ const TalibusMemoryBadgeView: React.FC<{ record: BotDecisionRecord }> = ({ recor
 };
 
 /** 记忆参考明细：参考对手、倾向与观察数；没有参考到记忆时整块不渲染。 */
-const TalibusMemoryFactsView: React.FC<{ record: BotDecisionRecord }> = ({ record }) => {
-  const facts = record.search ? getTalibusMemoryFacts(record.search) : [];
+const TalibusMemoryFactsView: React.FC<{
+  record: BotDecisionRecord;
+  resolveName: TalibusPlayerNameResolver;
+}> = ({ record, resolveName }) => {
+  const facts = record.search ? getTalibusMemoryFacts(record.search, resolveName) : [];
   const pairFact = getTalibusMemoryPairFact(record.memoryPair);
   if (facts.length === 0 && !pairFact) return null;
   return (
@@ -709,6 +712,9 @@ export const SoloPokerGame: React.FC = () => {
   const seatPositions = getSeatPositions(seatCount);
   const playersBySeat = new Map(legacyPlayers.map(player => [player.seatIndex, player]));
   const humanPlayer = legacyPlayers.find(player => player.id === 0);
+  // 复盘里的记忆归因要写牌桌玩家名称，真人座位也显示名字而不是 Bot 0。
+  const resolvePlayerName: TalibusPlayerNameResolver = playerId =>
+    legacyPlayers.find(player => player.id === playerId)?.name;
   const handPreview = buildHandPreview(humanPlayer?.cards || [], gameState.communityCards || []);
   const canStartGame = gameState.canStartHand;
   const suggestion = gameState.humanSuggestion;
@@ -1407,7 +1413,7 @@ export const SoloPokerGame: React.FC = () => {
               <DecisionSignalRows record={selectedDecision} />
             </div>
 
-            <TalibusMemoryFactsView record={selectedDecision} />
+            <TalibusMemoryFactsView record={selectedDecision} resolveName={resolvePlayerName} />
 
             <div className="poker-decision-section">
               <div className="poker-decision-section-title">理由</div>
@@ -1478,7 +1484,7 @@ export const SoloPokerGame: React.FC = () => {
                       <div className="poker-timeline-facts">
                         <BotDecisionFacts record={entry.record} />
                         <TalibusSearchFactsView record={entry.record} />
-                        <TalibusMemoryFactsView record={entry.record} />
+                        <TalibusMemoryFactsView record={entry.record} resolveName={resolvePlayerName} />
                       </div>
                     </details>
                   ) : (

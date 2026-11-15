@@ -149,6 +149,43 @@ test('记忆校准：压力越接近当前局面，参考权重越高', () => {
   assert.ok(probabilities[4] > closest);
 });
 
+test('记忆校准：面对压力时用「继续后加注」口径，不被高弃牌率反向拉低', () => {
+  // 90 次弃牌、10 次再加注、0 次跟注：这个对手弃牌很多，但一旦继续就全是再加注。
+  // 旧口径拿「含弃牌的总体加注率 10%」去比「继续里的加注份额 40%」，会把它读成更不爱加注。
+  const memory = new OpponentMemory();
+  for (let hand = 1; hand <= 100; hand++) {
+    const folded = hand <= 90;
+    memory.record({
+      playerId: 1,
+      hand,
+      street: 'river',
+      action: folded ? 'fold' : 'raise',
+      amountToCall: 60,
+      potBeforeAction: 100,
+      amount: folded ? 0 : 200,
+      validActions: ['fold', 'call', 'raise']
+    });
+  }
+  const base: MemoryDistributionEntry[] = [
+    { action: 'fold', amount: 0, probability: 0.5 },
+    { action: 'call', amount: 0, probability: 0.3 },
+    { action: 'raise', amount: 50, probability: 0.2 }
+  ];
+  const context = { ...CONTEXT, pressure: PRESSURE, currentHand: 100 };
+  const raiseShare = (entries: MemoryDistributionEntry[]) => {
+    const raise = entries.find(entry => entry.action === 'raise')!.probability;
+    const continueMass = entries
+      .filter(entry => entry.action !== 'fold')
+      .reduce((sum, entry) => sum + entry.probability, 0);
+    return raise / continueMass;
+  };
+  const adjusted = adjustOpponentDistribution(base, memory.getSnapshot(), context);
+  assert.ok(
+    raiseShare(adjusted) > raiseShare(base),
+    '继续后全是再加注的对手，继续动作里的加注份额应被上调而不是下调'
+  );
+});
+
 test('记忆校准：调整不新增路线一之外的候选动作', () => {
   const memory = new OpponentMemory();
   recordPressure(memory, { from: 1, to: 16, folded: false });

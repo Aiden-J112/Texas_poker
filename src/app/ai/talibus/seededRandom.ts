@@ -12,10 +12,10 @@ export function createSeededRandom(seed: number): () => number {
   };
 }
 
-/** 由手牌序号、座位与行动序号折算出稳定的决策种子。 */
-export function decisionSeed(hand: number, playerId: number, actionIndex: number): number {
+/** 把若干非负整数折成一个稳定种子（FNV-1a，按小端字节展开）。 */
+export function seedFrom(...values: readonly number[]): number {
   let hash = 2166136261 >>> 0;
-  for (const value of [hand, playerId, actionIndex]) {
+  for (const value of values) {
     const normalized = Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
     for (let shift = 0; shift < 32; shift += 8) {
       hash ^= (normalized >>> shift) & 0xff;
@@ -23,4 +23,9 @@ export function decisionSeed(hand: number, playerId: number, actionIndex: number
     }
   }
   return hash >>> 0;
+}
+
+/** 由手牌序号、座位与行动序号折算出稳定的决策种子。 */
+export function decisionSeed(hand: number, playerId: number, actionIndex: number): number {
+  return seedFrom(hand, playerId, actionIndex);
 }

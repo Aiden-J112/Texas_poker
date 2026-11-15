@@ -46,7 +46,10 @@ const MEMORY_PAIR_REASON_LABELS: Record<MemoryPairSkipReason, string> = {
   budget: '预算不足',
   timeout: '配对超时',
   error: '配对异常',
-  aborted: '已取消'
+  aborted: '已取消',
+  'original-incomplete': '原搜索未完成',
+  'memory-diverged': '记忆侧未复现实际出牌',
+  'world-diverged': '两侧模拟发牌不一致'
 };
 
 export const ACTION_LABELS: Record<BotDecisionRecord['action'], string> = {
@@ -102,22 +105,34 @@ export const getTalibusSearchFacts = (search: TalibusSearchMetadata): TalibusSea
   return facts;
 };
 
+/** 把座位号解析成牌桌上的玩家名称；拿不到时退回 `Bot N`。 */
+export type TalibusPlayerNameResolver = (playerId: number) => string | undefined;
+
+const playerName = (resolveName: TalibusPlayerNameResolver | undefined, playerId: number): string =>
+  resolveName?.(playerId) || `Bot ${playerId}`;
+
 /**
  * 记忆参考事实：参考了哪些对手、哪些倾向、各有多少次观察。
  * 没有参考到任何记忆时返回空数组，保证原有三条搜索事实不变。
  */
-export const getTalibusMemoryFacts = (search: TalibusSearchMetadata): TalibusSearchFact[] => {
+export const getTalibusMemoryFacts = (
+  search: TalibusSearchMetadata,
+  resolveName?: TalibusPlayerNameResolver
+): TalibusSearchFact[] => {
   const memory = search.memory;
   if (!memory || memory.adjustments <= 0) return [];
 
   const facts: TalibusSearchFact[] = [
     {
       label: '参考对手',
-      value: memory.opponents.length ? memory.opponents.map(id => `Bot ${id}`).join('、') : '无'
+      value: memory.opponents.length
+        ? memory.opponents.map(id => playerName(resolveName, id)).join('、')
+        : '无'
     },
     {
       label: '模拟调整',
-      value: `${memory.adjustments} 次参考 · ${memory.shifted} 次改变模拟概率`
+      // 只统计概率真的被改动的模拟行动：光有证据但分布没变不算参考。
+      value: `${memory.adjustments} 次模拟行动的概率被记忆调整`
     }
   ];
 
@@ -128,7 +143,7 @@ export const getTalibusMemoryFacts = (search: TalibusSearchMetadata): TalibusSea
         ? `${reference.samples} 次观察 / ${reference.opportunities} 次机会`
         : `${reference.samples} 次观察`;
     facts.push({
-      label: `Bot ${reference.playerId} ${MEMORY_PHASE_LABELS[reference.phase]}${MEMORY_STAT_LABELS[reference.stat]}`,
+      label: `${playerName(resolveName, reference.playerId)} ${MEMORY_PHASE_LABELS[reference.phase]}${MEMORY_STAT_LABELS[reference.stat]}`,
       value: `${Math.round(reference.rate * 100)}%（${sampleText} · 强度 ${reference.strength.toFixed(2)}）`
     });
   }
