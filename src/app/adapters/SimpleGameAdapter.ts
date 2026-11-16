@@ -17,7 +17,7 @@ import { runMemoryPairReview } from '../ai/talibus/memoryPairReview';
 import type { TalibusSearchStatus } from '../ai/talibus/search';
 import { hasUsableOpponentMemoryEvidence } from '../ai/talibus/memoryAdjustment';
 import { isMemoryEnabledForSeat, memorySearchContext, normalizeMemorySeats } from '../ai/talibus/memorySeatPolicy';
-import { createSeededRandom, decisionSeed } from '../ai/talibus/seededRandom';
+import { createSeededRandom, drawSeed } from '../ai/talibus/seededRandom';
 import { GameStateManager } from '../services/GameStateManager';
 import { computeShowdownSettlement, type ShowdownSettlement } from '../services/showdownSettlement';
 import type { LocalGameOptions } from '../types/localGameOptions';
@@ -613,10 +613,10 @@ export class SimpleGameAdapter {
       playerId
     );
     const memorySnapshot = memoryEnabled ? this.opponentMemory.getSnapshot() : null;
-    // `getSnapshot()` 在一条观察都没有时也会返回对象，所以「能不能配对」必须看是否真有证据。
-    // 判据还要收紧到「本次搜索真的可能用到」：排除自身记录、已经弃牌/不在牌局的座位、
-    // all-in 后没有筹码再行动的座位，以及本次搜索走不到的阶段；
-    // 否则零可用证据时仍会切换抽样契约，架空调用方的 random（复审问题 1）。
+    // `getSnapshot()` 在一条观察都没有时也会返回对象，所以「能不能参考记忆」必须看是否真有证据。
+    // 判据收紧到「本次搜索真的可能用到」：排除自身记录、已经弃牌/不在牌局的座位、
+    // all-in 后没有筹码再行动的座位，以及本次搜索走不到的阶段。
+    // 注意：这个判据只决定「要不要把记忆交给搜索」，不再决定抽样契约（第 11 轮复审）。
     const memoryEvidence = memorySnapshot !== null && hasUsableOpponentMemoryEvidence(memorySnapshot, {
       searcherId: playerId,
       phases: usableMemoryPhases(snapshot.state),
@@ -634,13 +634,13 @@ export class SimpleGameAdapter {
         this.botDecisionService.setProfile('jax');
       }
       const startedAt = performance.now();
-      // 只有启用配对复核的座位才注入固定种子：复核必须复用实际决策的抽样输入（审查意见 P1）。
-      // 其余调用保持路线一契约——模拟发牌与模拟行动都从调用方注入的 random 流取数，
-      // 不传世界种子，因此外部随机注入仍能控制抽样（审查意见 P3）。
-      const pairingEnabled = memoryEvidence;
-      const turnSeed = pairingEnabled
-        ? decisionSeed(handAtStart, playerId, context.actionIndex)
-        : undefined;
+      // 抽样契约与记忆证据彻底解耦（第 11 轮复审）：Talibus+ 座位每个决策点都先从调用方注入的
+      // random 流里抽一个 32 位种子，原模型动作的 roll 与模拟发牌/模拟动作抽样全部由这条流派生。
+      // 于是「同一公开局面 + 同一模型输出 + 同一注入流」下，记忆开关与证据都不再影响抽样：
+      // 零调整时两侧必然落到同一个动作与金额；换一条注入流仍会给出另一个种子，外部随机注入照旧决定结果。
+      // 代价是路线一「固定随机输入逐位复现」的行为不再成立（同一流现在先抽种子再派生），
+      // 但结果依然完全由注入流决定，且不再被记忆开关左右。
+      const turnSeed = isTalibusPlus ? drawSeed(this.options.talibus?.random ?? Math.random) : undefined;
       const proposed = await (isTalibusPlus
         ? this.botDecisionService.decideTalibusPlusAction(snapshot, playerId, validActions, {
             ...this.options.talibus,
@@ -649,7 +649,11 @@ export class SimpleGameAdapter {
             ...(turnSeed === undefined
               ? {}
               : { worldSeed: turnSeed, searchRandom: createSeededRandom(turnSeed) }),
-            ...(memorySnapshot ? memorySearchContext(memorySnapshot, this.handCounter) : {})
+            // 记忆上下文只在「本次搜索真可能用到」时才交给搜索；这只影响搜索要不要参考记忆，
+            // 不影响上面的抽样种子（否则零证据又会把抽样契约切回去）。
+            ...(memorySnapshot && memoryEvidence
+              ? memorySearchContext(memorySnapshot, this.handCounter)
+              : {})
           })
         : this.botDecisionService.decideBotAction(snapshot, playerId, validActions, {
             ...this.options.talibus,
@@ -683,7 +687,7 @@ export class SimpleGameAdapter {
 
       // 出牌已完成，配对复核只用剩余预算在后台补归因；超时/预算不足都不影响本回合。
       // 复核复用实际决策的种子与实际落地动作，只有记忆侧复现这次出牌时才可能确认改选。
-      if (pairingEnabled && memorySnapshot && turnSeed !== undefined && applied.search?.memory?.adjustments) {
+      if (memorySnapshot && memoryEvidence && turnSeed !== undefined && applied.search?.memory?.adjustments) {
         void this.reviewMemoryPair(record, {
           snapshot,
           playerId,

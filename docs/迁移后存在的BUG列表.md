@@ -5,6 +5,15 @@
 > 补充日期：2026-11-06（#6 综合自动回归；下文保留各历史记录原日期）
 > 审查收尾：2026-11-07（本节使用独立证据，以下历史记录原日期不变）
 
+## Talibus+ 对手记忆第 11 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `f287e48` 提出的剩余问题
+
+- 记忆开关在「零调整」时仍会改变实际出牌（P1，第 10 轮遗留）：配对门槛第 5–10 轮一路收紧，但 `SimpleGameAdapter` 仍把 `pairingEnabled = memoryEvidence` 同时当成「要不要把记忆交给搜索」和「要不要切抽样契约」两个开关——只要门槛判定为真，`worldSeed` 就从 `decisionSeed(hand, playerId, actionIndex)` 派生，门槛为假时才退回调用方的 `random`。于是**同一个公开局面、同一模型输出、同一条注入随机流**下，开关两侧的抽样来源不同：开记忆时用确定性种子，关记忆时用注入流，两者即使「没有任何记忆调整」也会落到不同动作。复审给的反例即此形态（河牌、真人下注 60、Bot 恰剩 60 只能弃牌或跟注全下、搜索 `status: kept`、`memory.adjustments: 0`），验收条件为「同一公开局面、同一模型输出和随机输入下，若没有任何记忆调整，开关应得到相同的实际动作和金额」。
+- 修复：`seededRandom.ts` 新增 `drawSeed(random)`，把调用方随机流的一次采样折成 32 位种子；`SimpleGameAdapter` 的 Talibus+ 分支**每个决策点无条件**先 `drawSeed(this.options.talibus?.random ?? Math.random)`，再把 `worldSeed` 与 `searchRandom = createSeededRandom(turnSeed)` 交给 `decideTalibusPlusAction`，原模型动作的 roll 与全部模拟发牌/模拟动作抽样都由这条流派生。记忆证据从此只决定「要不要把记忆上下文交给搜索」（`memorySnapshot && memoryEvidence`），不再决定抽样契约，`pairingEnabled` 随之删除，配对复核门槛改写为 `memorySnapshot && memoryEvidence && turnSeed !== undefined && applied.search?.memory?.adjustments`。死代码 `decisionSeed` 一并移除（唯一调用点已换成 `drawSeed`）。
+- 兼容性取舍（明确记录）：路线一「固定随机输入逐位复现」不再成立——同一条注入流现在先被消耗一次用于抽种子，再派生模型 roll 与模拟抽样。但结果依然**完全由注入流决定**（换一条流即换一个种子、换一套模拟牌），且不再被记忆开关左右；`tests/talibusPlusSearch.test.ts` 里「不传 `worldSeed` 时保持调用方随机契约」的搜索层用例不受影响（那是直接调 `searchTalibusAction` 的口径，适配器现在总会传 `worldSeed`）。
+- 回归：`tests/talibusMemoryAdapter.test.ts` 新增「河牌短码：没有任何记忆调整时，开关不改变实际出牌与金额」——用 `buildHeadsUpTable` 把适配器的 `gameStateManager` 换成河牌局面（真人下注 60、Bot 恰剩 60，合法动作仅 `fold`/`call`），给开记忆一侧灌入一条「无压力加注」观察让门槛成立（此时 Bot 不能加注，`adjustments` 必为 0），断言两侧 `search.status`、`action`、`amount` 全等。**关键点：这条用例必须包住 `decideTalibusPlusAction` 记录实际传入的抽样契约**，只看最终动作会漏判——旧实现两侧碰巧都 `kept` 时动作相同，差异藏在抽样来源里；因此断言关闭侧 `worldSeed` 也必须是数字、且与开启侧相等，另加 `calls.length === 1` 保证真的走到搜索入口。`git stash` 回退源码修复后该用例确实失败（报「关闭记忆也必须从调用方随机流抽种子」，`actual: undefined`），连原有 4 条种子用例共 5 条失败，说明能捕获原缺陷。原有 4 条种子相关用例同步改写：`worldSeed`/`searchRandom` 恒存在，且**同一条注入流在开关两侧给出同一个种子**；空证据/仅自身记录时改为断言 `opponentMemory === undefined`（不再断言种子缺失）。
+
 ## Talibus+ 对手记忆第 10 轮复审修复（#37）
 
 > 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `b07ec6b` 提出的剩余问题

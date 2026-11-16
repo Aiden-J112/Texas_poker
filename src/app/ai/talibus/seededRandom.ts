@@ -25,7 +25,15 @@ export function seedFrom(...values: readonly number[]): number {
   return hash >>> 0;
 }
 
-/** 由手牌序号、座位与行动序号折算出稳定的决策种子。 */
-export function decisionSeed(hand: number, playerId: number, actionIndex: number): number {
-  return seedFrom(hand, playerId, actionIndex);
+/**
+ * 从调用方的随机流里抽一个 32 位种子。
+ *
+ * Talibus+ 每个决策点都先抽一个种子，原模型动作与模拟发牌/动作抽样全部由它派生：
+ * 同一条注入流必然给出同一个种子，因此记忆开关、记忆证据都不会改变抽样契约；
+ * 换成另一条注入流又会给出另一个种子，外部随机注入仍然完全决定结果。
+ */
+export function drawSeed(random: () => number): number {
+  const value = random();
+  const clamped = Number.isFinite(value) ? Math.min(1 - Number.EPSILON, Math.max(0, value)) : 0;
+  return Math.floor(clamped * 0x100000000) >>> 0;
 }
