@@ -635,30 +635,44 @@ export class SimpleGameAdapter {
       }
       const startedAt = performance.now();
       // 抽样契约与记忆证据彻底解耦（第 11 轮复审）：Talibus+ 座位每个决策点都先从调用方注入的
-      // random 流里抽一个 32 位种子，原模型动作的 roll 与模拟发牌/模拟动作抽样全部由这条流派生。
+      // random 流里抽一个 32 位种子，搜索侧（模拟发牌与模拟动作抽样）全部由它派生。
       // 于是「同一公开局面 + 同一模型输出 + 同一注入流」下，记忆开关与证据都不再影响抽样：
       // 零调整时两侧必然落到同一个动作与金额；换一条注入流仍会给出另一个种子，外部随机注入照旧决定结果。
-      // 代价是路线一「固定随机输入逐位复现」的行为不再成立（同一流现在先抽种子再派生），
-      // 但结果依然完全由注入流决定，且不再被记忆开关左右。
-      const turnSeed = isTalibusPlus ? drawSeed(this.options.talibus?.random ?? Math.random) : undefined;
-      const proposed = await (isTalibusPlus
-        ? this.botDecisionService.decideTalibusPlusAction(snapshot, playerId, validActions, {
-            ...this.options.talibus,
-            search: this.options.talibusSearch,
-            signal: turn.signal,
-            ...(turnSeed === undefined
-              ? {}
-              : { worldSeed: turnSeed, searchRandom: createSeededRandom(turnSeed) }),
-            // 记忆上下文只在「本次搜索真可能用到」时才交给搜索；这只影响搜索要不要参考记忆，
-            // 不影响上面的抽样种子（否则零证据又会把抽样契约切回去）。
-            ...(memorySnapshot && memoryEvidence
-              ? memorySearchContext(memorySnapshot, this.handCounter)
-              : {})
-          })
-        : this.botDecisionService.decideBotAction(snapshot, playerId, validActions, {
-            ...this.options.talibus,
-            signal: turn.signal
-          })
+      // 注意实际口径（第 12 轮据实现校正）：原模型动作的 roll 仍是直接读注入流的下一个值，
+      // 不经种子派生——所以同一决策点会连取两个值（先种子、后 roll），
+      // 这正是「相同随机输入下历史路线一逐位结果会变」的原因：流被多消耗一次，而非模型 roll 换了来源。
+      // 取种本身抛错时不能让回合卡死在行动位（第 12 轮复审）：不再调用决策服务，
+      // proposed 保持 null，走 applyTalibusAction 既有的安全出牌路径提交 check/call/fold，回合照常推进。
+      // 注意不能落到 decideBotAction 分支——它同样会拿到这条坏 random 并再次抛错。
+      let turnSeed: number | undefined;
+      if (isTalibusPlus) {
+        try {
+          turnSeed = drawSeed(this.options.talibus?.random ?? Math.random);
+        } catch (error) {
+          if (!turn.signal.aborted) console.error('Talibus turn seed failed:', error);
+          turnSeed = undefined;
+        }
+      }
+      const seedFailed = isTalibusPlus && turnSeed === undefined;
+      const proposed = await (seedFailed
+        ? Promise.resolve(null)
+        : isTalibusPlus && turnSeed !== undefined
+          ? this.botDecisionService.decideTalibusPlusAction(snapshot, playerId, validActions, {
+              ...this.options.talibus,
+              search: this.options.talibusSearch,
+              signal: turn.signal,
+              worldSeed: turnSeed,
+              searchRandom: createSeededRandom(turnSeed),
+              // 记忆上下文只在「本次搜索真可能用到」时才交给搜索；这只影响搜索要不要参考记忆，
+              // 不影响上面的抽样种子（否则零证据又会把抽样契约切回去）。
+              ...(memorySnapshot && memoryEvidence
+                ? memorySearchContext(memorySnapshot, this.handCounter)
+                : {})
+            })
+          : this.botDecisionService.decideBotAction(snapshot, playerId, validActions, {
+              ...this.options.talibus,
+              signal: turn.signal
+            })
       ).catch(() => null);
 
       // 搜索开始后换手/重置/退出都可能发生：过期结果绝不能再落到牌桌上。

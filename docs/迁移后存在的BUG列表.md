@@ -5,13 +5,23 @@
 > 补充日期：2026-11-06（#6 综合自动回归；下文保留各历史记录原日期）
 > 审查收尾：2026-11-07（本节使用独立证据，以下历史记录原日期不变）
 
+## Talibus+ 对手记忆第 12 轮复审修复（#37）
+
+> 2026-11-16 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `3f52a42` 提出的剩余问题
+
+- 抽种子异常会让 Bot 卡在行动位（P2）：第 11 轮把 `drawSeed` 放在异步决策的异常回退之前同步执行，向 Talibus+ 适配器注入一条抛错的 `random` 时，异常直接冒出 `runTalibusAction`，本版只打印错误并清空 `pending`，公开行动日志没有 Bot 动作，回合停在 Bot。对照上一版，同类错误能经 `.catch(() => null)` 提交安全跟注并推进。
+- 修复：`SimpleGameAdapter.runTalibusAction` 给取种单独包 try/catch——抛错时记一条 `Talibus turn seed failed` 日志、`turnSeed` 保持 `undefined`，并且**不再调用决策服务**（`decideBotAction` 分支同样会拿到这条坏 `random`，会在模型 roll 上再抛一次），让 `proposed` 保持 `null` 落到 `applyTalibusAction` 既有的安全出牌路径：提交 `check`/`call`/`fold` 之一、写入 `botDecisions`（`source: 'safe-fallback'`、`fallbackReason: 'decision-error'`），随后照常 `progressAfterSuccessfulAction()` 推进回合。取种成功路径的抽样契约完全不变。
+- 回归：`tests/talibusMemoryAdapter.test.ts` 新增「抽种抛错时 Bot 走安全出牌并推进回合，不卡在行动位」——两人桌注入每次调用都抛错的 `random`，真人翻牌前跟注后等待 Bot 行动；断言决策记录为安全出牌、动作写入公开动作流（`actionIndex` 对齐）、`model` 统计为 0（没有走模型决策），并等待回合推进（行动交回真人或进入下一街）。日志中翻牌后 Bot 再次决策时同样安全落地，说明整手牌都能推进到底。
+- 同一轮复审的另两项结论：兼容性说明经实现比对**发现原叙述与代码不符，已按实际口径重写**（见上一节「实际抽样口径」——模型 roll 直接读注入流下一值，种子只派生搜索侧；历史固定随机输入的逐位结果会变，是因为流被多消耗一次）；同桌浏览器配对可观察性回归因环境超时未在本轮复现，保持待真人试玩验收口径。
+
 ## Talibus+ 对手记忆第 11 轮复审修复（#37）
 
 > 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `f287e48` 提出的剩余问题
 
 - 记忆开关在「零调整」时仍会改变实际出牌（P1，第 10 轮遗留）：配对门槛第 5–10 轮一路收紧，但 `SimpleGameAdapter` 仍把 `pairingEnabled = memoryEvidence` 同时当成「要不要把记忆交给搜索」和「要不要切抽样契约」两个开关——只要门槛判定为真，`worldSeed` 就从 `decisionSeed(hand, playerId, actionIndex)` 派生，门槛为假时才退回调用方的 `random`。于是**同一个公开局面、同一模型输出、同一条注入随机流**下，开关两侧的抽样来源不同：开记忆时用确定性种子，关记忆时用注入流，两者即使「没有任何记忆调整」也会落到不同动作。复审给的反例即此形态（河牌、真人下注 60、Bot 恰剩 60 只能弃牌或跟注全下、搜索 `status: kept`、`memory.adjustments: 0`），验收条件为「同一公开局面、同一模型输出和随机输入下，若没有任何记忆调整，开关应得到相同的实际动作和金额」。
-- 修复：`seededRandom.ts` 新增 `drawSeed(random)`，把调用方随机流的一次采样折成 32 位种子；`SimpleGameAdapter` 的 Talibus+ 分支**每个决策点无条件**先 `drawSeed(this.options.talibus?.random ?? Math.random)`，再把 `worldSeed` 与 `searchRandom = createSeededRandom(turnSeed)` 交给 `decideTalibusPlusAction`，原模型动作的 roll 与全部模拟发牌/模拟动作抽样都由这条流派生。记忆证据从此只决定「要不要把记忆上下文交给搜索」（`memorySnapshot && memoryEvidence`），不再决定抽样契约，`pairingEnabled` 随之删除，配对复核门槛改写为 `memorySnapshot && memoryEvidence && turnSeed !== undefined && applied.search?.memory?.adjustments`。死代码 `decisionSeed` 一并移除（唯一调用点已换成 `drawSeed`）。
-- 兼容性取舍（明确记录）：路线一「固定随机输入逐位复现」不再成立——同一条注入流现在先被消耗一次用于抽种子，再派生模型 roll 与模拟抽样。但结果依然**完全由注入流决定**（换一条流即换一个种子、换一套模拟牌），且不再被记忆开关左右；`tests/talibusPlusSearch.test.ts` 里「不传 `worldSeed` 时保持调用方随机契约」的搜索层用例不受影响（那是直接调 `searchTalibusAction` 的口径，适配器现在总会传 `worldSeed`）。
+- 修复：`seededRandom.ts` 新增 `drawSeed(random)`，把调用方随机流的一次采样折成 32 位种子；`SimpleGameAdapter` 的 Talibus+ 分支**每个决策点无条件**先 `drawSeed(this.options.talibus?.random ?? Math.random)`，再把 `worldSeed` 与 `searchRandom = createSeededRandom(turnSeed)` 交给 `decideTalibusPlusAction`。记忆证据从此只决定「要不要把记忆上下文交给搜索」（`memorySnapshot && memoryEvidence`），不再决定抽样契约，`pairingEnabled` 随之删除，配对复核门槛改写为 `memorySnapshot && memoryEvidence && turnSeed !== undefined && applied.search?.memory?.adjustments`。死代码 `decisionSeed` 一并移除（唯一调用点已换成 `drawSeed`）。
+- **实际抽样口径（第 12 轮据实现校正）**：种子只负责搜索侧。`decideBotAction` 里原模型动作的 roll 仍是 `(options.random ?? Math.random)()`，即**直接读取注入流的下一个值**，不经种子派生；由 `searchRandom` 派生的只有搜索的模拟发牌与模拟动作抽样。所以同一决策点会从注入流连取两个值：第一个折成搜索种子，第二个作模型 roll。这也正是「相同随机输入下历史路线一结果会变」的原因——流被多消耗了一次，而非模型 roll 改了来源。
+- 兼容性取舍（明确记录）：路线一「固定随机输入逐位复现」不再成立——同一条注入流现在先被消耗一次用于抽种子（种子只派生搜索侧 `worldSeed`/`searchRandom`；原模型动作的 roll 仍直接读注入流的下一个值，详见第 12 轮「实际抽样口径」）。但结果依然**完全由注入流决定**（换一条流即换一个种子、换一套模拟牌），且不再被记忆开关左右；`tests/talibusPlusSearch.test.ts` 里「不传 `worldSeed` 时保持调用方随机契约」的搜索层用例不受影响（那是直接调 `searchTalibusAction` 的口径，适配器现在总会传 `worldSeed`）。
 - 回归：`tests/talibusMemoryAdapter.test.ts` 新增「河牌短码：没有任何记忆调整时，开关不改变实际出牌与金额」——用 `buildHeadsUpTable` 把适配器的 `gameStateManager` 换成河牌局面（真人下注 60、Bot 恰剩 60，合法动作仅 `fold`/`call`），给开记忆一侧灌入一条「无压力加注」观察让门槛成立（此时 Bot 不能加注，`adjustments` 必为 0），断言两侧 `search.status`、`action`、`amount` 全等。**关键点：这条用例必须包住 `decideTalibusPlusAction` 记录实际传入的抽样契约**，只看最终动作会漏判——旧实现两侧碰巧都 `kept` 时动作相同，差异藏在抽样来源里；因此断言关闭侧 `worldSeed` 也必须是数字、且与开启侧相等，另加 `calls.length === 1` 保证真的走到搜索入口。`git stash` 回退源码修复后该用例确实失败（报「关闭记忆也必须从调用方随机流抽种子」，`actual: undefined`），连原有 4 条种子用例共 5 条失败，说明能捕获原缺陷。原有 4 条种子相关用例同步改写：`worldSeed`/`searchRandom` 恒存在，且**同一条注入流在开关两侧给出同一个种子**；空证据/仅自身记录时改为断言 `opponentMemory === undefined`（不再断言种子缺失）。
 
 ## Talibus+ 对手记忆第 10 轮复审修复（#37）

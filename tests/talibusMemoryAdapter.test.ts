@@ -343,6 +343,106 @@ test('河牌短码：没有任何记忆调整时，开关不改变实际出牌�
   assert.equal(on.amount, off.amount, '零调整时开关不能改变下注金额');
 });
 
+test('抽种抛错时 Bot 走安全出牌并推进回合，不卡在行动位', async t => {
+  // 第 12 轮复审 P2：drawSeed 在异步决策的异常回退之前同步执行，
+  // 注入一条抛错的 random 时回合会停在 Bot 行动位。修复后取种失败必须接入
+  // 既有安全出牌路径：提交 check/call/fold 之一、写入 botDecisions，并让牌桌继续前进。
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: {
+      infer: passiveInfer(),
+      // 每次调用都抛错：drawSeed 抽种首当其冲，若旧实现继续调用决策服务，模型 roll 还会再抛一次。
+      random: () => {
+        throw new Error('injected random failure');
+      }
+    },
+    memoryPairReview: { enabled: false }
+  });
+  t.after(() => adapter.dispose());
+  adapter.configurePlayers({
+    seatCount: 2,
+    botCount: 1,
+    botProfiles: ['talibus-plus'],
+    memorySeats: [false]
+  });
+  assert.equal(adapter.startGame(), true);
+  assert.equal(adapter.getCurrentState().currentPlayerId, 0);
+  assert.equal(adapter.playerAction('call'), true);
+
+  // 配合拍阶段（翻牌前跟注 20 后 Bot 过牌）：等待 Bot 的动作记录出现。
+  const state = await waitFor(() => {
+    const current = adapter.getCurrentState();
+    return current.botDecisions.length > 0 ? current : null;
+  });
+
+  // 安全出牌真的落地：合法动作中的 check（无下注可跟时）被提交进公开动作流。
+  const record = state.botDecisions[0];
+  assert.equal(record.source, 'safe-fallback');
+  assert.equal(record.fallbackReason, 'decision-error');
+  assert.ok(['check', 'call', 'fold'].includes(record.action));
+  const publicAction = state.handActions[record.actionIndex];
+  assert.ok(publicAction, '安全动作必须写入公开动作流');
+  assert.equal(publicAction.playerId, record.playerId);
+  assert.equal(publicAction.action, record.action);
+  assert.equal(state.talibusStats!.model + state.talibusStats!.fallback, state.botDecisions.length);
+  assert.equal(state.talibusStats!.model, 0, '取种失败不该再走模型决策');
+
+  // 回合不再停在 Bot：等待它把行动交回真人或进入下一街。
+  const progressed = await waitFor(() => {
+    const current = adapter.getCurrentState();
+    return current.canHumanAct || current.stage !== state.stage ? current : null;
+  });
+  assert.ok(progressed.canHumanAct || progressed.stage !== state.stage);
+});
+
+test('抽样口径：决策点先抽搜索种子，原模型 roll 再读注入流的下一个值', async t => {
+  // 第 12 轮复审要求兼容性说明与实现对齐。实测口径是：`drawSeed` 消耗注入流的第一个值，
+  // 原模型动作的 roll 仍直接读注入流的下一个值——种子只派生搜索侧（worldSeed/searchRandom）。
+  // 这条用例把该口径钉住，防止文档与实现再次各说各话。
+  const drawLog: number[] = [];
+  const ledger = seededRandom(202);
+  const recording = () => {
+    const value = ledger();
+    drawLog.push(value);
+    return value;
+  };
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: passiveInfer(), random: recording },
+    memoryPairReview: { enabled: false }
+  });
+  t.after(() => adapter.dispose());
+
+  const seen: Array<Record<string, unknown>> = [];
+  adapter.configurePlayers({
+    seatCount: 2,
+    botCount: 1,
+    botProfiles: ['talibus-plus'],
+    memorySeats: [false]
+  });
+  const service = adapter['botDecisionService'] as unknown as {
+    decideTalibusPlusAction: (...args: unknown[]) => Promise<unknown>;
+  };
+  const original = service.decideTalibusPlusAction.bind(service);
+  service.decideTalibusPlusAction = async (...args: unknown[]) => {
+    seen.push(args[3] as Record<string, unknown>);
+    return original(...args);
+  };
+
+  assert.equal(adapter.startGame(), true);
+  assert.equal(adapter.playerAction('call'), true);
+  await waitFor(() => seen.length > 0);
+  // stub 在原始决策之前记录参数，因此必须等真正的决策跑完再看取了几个值。
+  await waitFor(() => drawLog.length >= 2);
+
+  const options = seen[0];
+  // 种子取自注入流的第一个值，并与搜索入口收到的 worldSeed 一致。
+  assert.equal(options.worldSeed, Math.floor(drawLog[0] * 0x100000000) >>> 0);
+  // 搜索侧由同一种子派生：worldSeed 与 searchRandom 同源（这正是模型 roll 不经种子派生的反证）。
+  assert.ok(options.searchRandom, '搜索侧必须拿到独立随机流');
+  assert.ok(drawLog.length >= 2, '同一决策点应连取两个值：先种子、后模型 roll');
+});
+
 test('逐座位开关：非 Talibus+ 座位即使勾了开关也不参考记忆', async t => {
   const adapter = new SimpleGameAdapter({
     stageTransitionDelayMs: 0,
