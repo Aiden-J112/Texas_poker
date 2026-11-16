@@ -1,9 +1,96 @@
-﻿# BUG列表
+# BUG列表
 
 > 文档更新：AI（Codex）
 > 日期：2026-03-28
 > 补充日期：2026-11-06（#6 综合自动回归；下文保留各历史记录原日期）
 > 审查收尾：2026-11-07（本节使用独立证据，以下历史记录原日期不变）
+
+## Talibus+ 对手记忆第 12 轮复审修复（#37）
+
+> 2026-11-16 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `3f52a42` 提出的剩余问题
+
+- 抽种子异常会让 Bot 卡在行动位（P2）：第 11 轮把 `drawSeed` 放在异步决策的异常回退之前同步执行，向 Talibus+ 适配器注入一条抛错的 `random` 时，异常直接冒出 `runTalibusAction`，本版只打印错误并清空 `pending`，公开行动日志没有 Bot 动作，回合停在 Bot。对照上一版，同类错误能经 `.catch(() => null)` 提交安全跟注并推进。
+- 修复：`SimpleGameAdapter.runTalibusAction` 给取种单独包 try/catch——抛错时记一条 `Talibus turn seed failed` 日志、`turnSeed` 保持 `undefined`，并且**不再调用决策服务**（`decideBotAction` 分支同样会拿到这条坏 `random`，会在模型 roll 上再抛一次），让 `proposed` 保持 `null` 落到 `applyTalibusAction` 既有的安全出牌路径：提交 `check`/`call`/`fold` 之一、写入 `botDecisions`（`source: 'safe-fallback'`、`fallbackReason: 'decision-error'`），随后照常 `progressAfterSuccessfulAction()` 推进回合。取种成功路径的抽样契约完全不变。
+- 回归：`tests/talibusMemoryAdapter.test.ts` 新增「抽种抛错时 Bot 走安全出牌并推进回合，不卡在行动位」——两人桌注入每次调用都抛错的 `random`，真人翻牌前跟注后等待 Bot 行动；断言决策记录为安全出牌、动作写入公开动作流（`actionIndex` 对齐）、`model` 统计为 0（没有走模型决策），并等待回合推进（行动交回真人或进入下一街）。日志中翻牌后 Bot 再次决策时同样安全落地，说明整手牌都能推进到底。
+- 同一轮复审的另两项结论：兼容性说明经实现比对**发现原叙述与代码不符，已按实际口径重写**（见上一节「实际抽样口径」——模型 roll 直接读注入流下一值，种子只派生搜索侧；历史固定随机输入的逐位结果会变，是因为流被多消耗一次）；同桌浏览器配对可观察性回归因环境超时未在本轮复现，保持待真人试玩验收口径。
+
+## Talibus+ 对手记忆第 11 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `f287e48` 提出的剩余问题
+
+- 记忆开关在「零调整」时仍会改变实际出牌（P1，第 10 轮遗留）：配对门槛第 5–10 轮一路收紧，但 `SimpleGameAdapter` 仍把 `pairingEnabled = memoryEvidence` 同时当成「要不要把记忆交给搜索」和「要不要切抽样契约」两个开关——只要门槛判定为真，`worldSeed` 就从 `decisionSeed(hand, playerId, actionIndex)` 派生，门槛为假时才退回调用方的 `random`。于是**同一个公开局面、同一模型输出、同一条注入随机流**下，开关两侧的抽样来源不同：开记忆时用确定性种子，关记忆时用注入流，两者即使「没有任何记忆调整」也会落到不同动作。复审给的反例即此形态（河牌、真人下注 60、Bot 恰剩 60 只能弃牌或跟注全下、搜索 `status: kept`、`memory.adjustments: 0`），验收条件为「同一公开局面、同一模型输出和随机输入下，若没有任何记忆调整，开关应得到相同的实际动作和金额」。
+- 修复：`seededRandom.ts` 新增 `drawSeed(random)`，把调用方随机流的一次采样折成 32 位种子；`SimpleGameAdapter` 的 Talibus+ 分支**每个决策点无条件**先 `drawSeed(this.options.talibus?.random ?? Math.random)`，再把 `worldSeed` 与 `searchRandom = createSeededRandom(turnSeed)` 交给 `decideTalibusPlusAction`。记忆证据从此只决定「要不要把记忆上下文交给搜索」（`memorySnapshot && memoryEvidence`），不再决定抽样契约，`pairingEnabled` 随之删除，配对复核门槛改写为 `memorySnapshot && memoryEvidence && turnSeed !== undefined && applied.search?.memory?.adjustments`。死代码 `decisionSeed` 一并移除（唯一调用点已换成 `drawSeed`）。
+- **实际抽样口径（第 12 轮据实现校正）**：种子只负责搜索侧。`decideBotAction` 里原模型动作的 roll 仍是 `(options.random ?? Math.random)()`，即**直接读取注入流的下一个值**，不经种子派生；由 `searchRandom` 派生的只有搜索的模拟发牌与模拟动作抽样。所以同一决策点会从注入流连取两个值：第一个折成搜索种子，第二个作模型 roll。这也正是「相同随机输入下历史路线一结果会变」的原因——流被多消耗了一次，而非模型 roll 改了来源。
+- 兼容性取舍（明确记录）：路线一「固定随机输入逐位复现」不再成立——同一条注入流现在先被消耗一次用于抽种子（种子只派生搜索侧 `worldSeed`/`searchRandom`；原模型动作的 roll 仍直接读注入流的下一个值，详见第 12 轮「实际抽样口径」）。但结果依然**完全由注入流决定**（换一条流即换一个种子、换一套模拟牌），且不再被记忆开关左右；`tests/talibusPlusSearch.test.ts` 里「不传 `worldSeed` 时保持调用方随机契约」的搜索层用例不受影响（那是直接调 `searchTalibusAction` 的口径，适配器现在总会传 `worldSeed`）。
+- 回归：`tests/talibusMemoryAdapter.test.ts` 新增「河牌短码：没有任何记忆调整时，开关不改变实际出牌与金额」——用 `buildHeadsUpTable` 把适配器的 `gameStateManager` 换成河牌局面（真人下注 60、Bot 恰剩 60，合法动作仅 `fold`/`call`），给开记忆一侧灌入一条「无压力加注」观察让门槛成立（此时 Bot 不能加注，`adjustments` 必为 0），断言两侧 `search.status`、`action`、`amount` 全等。**关键点：这条用例必须包住 `decideTalibusPlusAction` 记录实际传入的抽样契约**，只看最终动作会漏判——旧实现两侧碰巧都 `kept` 时动作相同，差异藏在抽样来源里；因此断言关闭侧 `worldSeed` 也必须是数字、且与开启侧相等，另加 `calls.length === 1` 保证真的走到搜索入口。`git stash` 回退源码修复后该用例确实失败（报「关闭记忆也必须从调用方随机流抽种子」，`actual: undefined`），连原有 4 条种子用例共 5 条失败，说明能捕获原缺陷。原有 4 条种子相关用例同步改写：`worldSeed`/`searchRandom` 恒存在，且**同一条注入流在开关两侧给出同一个种子**；空证据/仅自身记录时改为断言 `opponentMemory === undefined`（不再断言种子缺失）。
+
+## Talibus+ 对手记忆第 10 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `b07ec6b` 提出的剩余问题
+
+- 固定网格加单次二分仍不保证全局最优（剩余 P2）：第 9 轮改用「导数符号扫描 + 在符号变化的那一格内二分求极值点」，但一格内可能同时存在两个零点，而二分只能收敛到其中一个；一旦收敛点略低于门槛、同一格内另一零点已越线，就会漏判。复现（默认 tuning、同一对手、`currentHand=1100`、`potBeforeAction=1073741824`）：48 条观察叠出的曲线在压力 `0.9997426124254287` 处 `fold.weight = 1.0000000000000495e-9` 已越过 `1e-9`，门槛却返回 `false`；唯一触发二分的那一格是 `[0.9996557673811912, 1.0004257233440876]`，首个中点导数 `2.826807025338717e-20`（非零），二分落点 `1.0002352231703164` 处权重 `9.999999999999504e-10` 恰好落在门槛下方。
+- 修复：`memoryAdjustment.ts` 的 `hasUsablePressureEvidence` 改为**分支定界**求全局最大值。对区间 `[low, high]`，每一项的 sup 在离该样本压力最近处取到，因此 `U = Σ wᵢ/(1+mᵢ²)`（`mᵢ` 为样本压力到区间的距离）是严格上界：`U ≤ 门槛` 即可剪掉整段，否则二分继续检查，中点越线立即返回 `true`。判定阈值下调 `1e-12` 相对量（`target = 1e-9 × (1 - 1e-12)`），因为复审构造的反例只比阈值高 `5e-14` 相对量、双精度下「恰好等于阈值」本来没有稳定答案；区间窄到函数变化低于该分辨率仍无法排除时保守判为可用，此时权重 `≈1e-9` 对分布的影响本身低于双精度可分辨范围（`evidenceStrength(1e-9) ≈ 1e-9 / priorStrength`）。保留两个快路径：任一样本自身权重越门槛直接可用、新旧权重之和 `≤ target` 直接不可用。
+- 回归：`tests/talibusMemoryAdjustment.test.ts` 新增「配对门槛：网格加单次二分在多零点区间里仍会漏判」——用上述 48 条观察断言压力 `0.9997426124254287` 处 `describeOpponentEvidence` 非 `null` 且 `fold.weight > 1e-9`、门槛为 `true`；把实现 `git stash` 回第 9 轮版本后该用例确实失败（13 通过 1 失败），说明能捕获原缺陷。另用临时脚本复跑两个复审反例（第 9 轮四条观察 → `true`、第 10 轮 48 条 → `true`）与分散压力反例（仍 `false`）；性能上 240 条陈旧散布 0.07–0.13 ms、240 条密集铺满 `[0, 3]` 0.5–1.9 ms、贴近阈值的稀疏 8/16/32/64 条 0.01–0.03 ms，最坏剪枝没有退化。
+
+## Talibus+ 对手记忆第 9 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `69a2fbb` 提出的剩余问题
+
+- 压力桶门槛的极值搜索不保证取到全局最大（剩余 P2）：第 8 轮用「600 点等距网格选最优点 + 最优点相邻一格内三分细化」估计最大有效权重。总和是若干单峰函数的叠加、可以有多峰，网格误差一旦把略低的峰选成最优，三分法就留在那个峰附近，另一座已越过门槛的峰永远看不到。复现（默认 tuning、同一对手、`currentHand=307`）：四条河牌弃牌、`potBeforeAction` 均 `1000000`、`amountToCall` 分别 `332791/767209/2013821/2586179`（压力 `0.332791/0.767209/2.013821/2.586179`）时门槛返回 `false`、估得最大权重 `9.99998796308241e-10`，而压力 `0.6872489729674369` 处 `describeOpponentEvidence` 非 `null`、`fold.weight = 1.000000449381391e-9` 已越过 `1e-9`。
+- 修复：`memoryAdjustment.ts` 用 `hasUsablePressureEvidence(observations, context, tuning)` 替换 `maxPressureEvidenceWeight`。仍保留两个快路径（任一样本自身权重越门槛直接可用；新旧权重之和 `≤ 1e-9` 时因折扣项 `≤ 1` 直接判不可用），之后改为**对导数做符号扫描 + 二分求全部极值点**：`F(p) = Σ wᵢ/(1+uᵢ²)`、`dF/dp = (2/scale)·Σ wᵢuᵢ/(1+uᵢ²)²`，常数因子为正只取符号；在样本压力区间上按 `max(600, ceil(区间/scale*50))` 步扫描，遇到导数符号变化就在该步区间内二分 100 次求极值点并计入最大值，一旦最大值越过 `1e-9` 立即返回。依据：连续可导函数在闭区间的最大值必在端点或导数为零处，局部极大一定伴随导数由正变负；单样本导数特征尺度约 `0.4 × pressureScale`，远大于网格步长，扫描不会跨过成对零点。**注意：一个扫描步内可能同时有两个零点，二分只收敛到其中一个，这条做法不保证取到全局最大值；第 10 轮已改为分支定界，见上一节。**
+- 回归：`tests/talibusMemoryAdjustment.test.ts` 新增「配对门槛：多个压力峰时不能只看网格选中的那一个峰」——用上述四条观察断言压力值、`currentHand=307` 时 `describeOpponentEvidence` 在 `0.6872489729674369` 处非 `null` 且 `fold.weight > 1e-9`、门槛为 `true`；另用旧实现脚本复跑确认该反例在旧方法下确实返回 `9.99998796308241e-10` / `false`，说明用例能捕获原缺陷。此外用 120 组随机压力样本与 200 万步暴力扫描做差分，门槛判定与「是否存在过阈值的决策压力」完全一致（0 漏判、0 误判）。
+
+## Talibus+ 对手记忆第 8 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `722d2a2` 提出的剩余问题
+
+- 压力桶门槛忽略压力相似度（剩余 P2）：上一轮把门槛拆成「压力桶整桶、进攻桶只算主动下注」后，压力桶仍只累计 `recencyWeight`，而读它的 `estimateFoldTendency`、`estimateContinuationRaiseTendency` 还会除以 `1 + distance²`（`distance = (observation.pressure - context.pressure) / pressureScale`，`pressureScale = 0.35`）。于是一组压力分散但都已陈旧的观察能凑过门槛，却没有任何一个当前压力真能读出证据。复现：同一对手两次河牌弃牌、底池均 100、跟注额 10 与 90（压力 `0.1`/`0.9`）、`currentHand=307` 时两条新旧权重 `6.14e-10`、`6.59e-10`，合计 `1.27e-9` 越过 `1e-9` 门槛，但任意当前压力都至少距其中一个样本 `0.4`，弃牌估计器有效权重上界 `max(权重) × [1 + 1/(1 + (0.4/0.35)²)] ≈ 9.44e-10` 仍低于门槛，两条 `continuation` 均为 `null`、主动进攻观察为零；真实适配器里首行动 Bot 拿到 `worldSeed=2754620642`，搜索 `status: kept`、`memory.adjustments: 0`。
+- 修复：`memoryAdjustment.ts` 新增 `maxPressureEvidenceWeight(observations, context, tuning)` 估计「当前可用的最大有效权重」——任一样本自身权重越过门槛时直接返回（常见快路径）；折扣项 `1/(1+distance²) ≤ 1`，故新旧权重之和低于门槛时直接判不可用；否则在样本压力区间 `[最低, 最高]` 上以 600 个等距网格点求 `Σ weightᵢ / (1 + dᵢ²)` 的最大值，再在最优点相邻一格内三分法细化 80 次（每个样本的折扣项关于自身压力单峰、区间外单调，总和最大值必落在样本压力区间内）。门槛改为 `maxPressureEvidenceWeight(...) > 1e-9`，与估计器的有效权重口径一致；进攻桶仍用 `reachesRecencyThreshold`（估计器 `estimateAggressionTendency(..., false)` 不做压力折扣）。**注意：这条「网格 + 最优点细化」的做法不保证取到全局最大值，第 9 轮已改为导数符号扫描 + 二分求全部极值点，见上一节。**
+- 回归：`tests/talibusMemoryAdjustment.test.ts` 新增「配对门槛：压力桶也要算上压力相似度折扣，不能只累计新旧权重」——断言两条压力 `0.1`/`0.9` 的观察在 `currentHand=307` 时门槛 `false`、`describeOpponentEvidence` 在 `[0, 0.1, 0.5, 0.9, 1.5]` 各压力下全为 `null`；压力相近（跟注均 60）的观察门槛为 `true`。适配器端复跑确认：压力分散的记录不再注入 `worldSeed`/`searchRandom`。
+
+## Talibus+ 对手记忆第 7 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `1e95b5c` 提出的剩余问题
+
+- 进攻桶内部仍混合两种机会口径（剩余 P2）：`hasUsableOpponentMemoryEvidence` 上一轮只做到「压力桶与进攻桶分别累加」，但进攻桶自己内部也混着两类观察——估计器 `estimateAggressionTendency(..., false)` 只读 `facingPressure === false` 的主动下注观察，面对下注的加注机会走的是压力桶，这一类进攻桶观察不会被任何估计器读取。复现：同一对手 `hand=1` 记一次转牌无压力 check、再一次河牌有加注权的 call，`currentHand=301`、默认半衰期时压力桶 `9.31e-10`、进攻桶主动下注 `9.31e-10`、进攻桶面对下注 `9.31e-10`，进攻桶合计 `1.86e-9` 越过门槛，而 `estimateFoldTendency`/`estimateContinuationRaiseTendency`/`estimateAggressionTendency(..., false)` 与两种场景的 `describeOpponentEvidence` 全为 `null`；真实适配器里首行动 Bot 拿到 `worldSeed=2633797040`，搜索 `status: kept`、`memory.adjustments: 0`。
+- 修复：`memoryAdjustment.ts` 的 `hasUsableOpponentMemoryEvidence` 把进攻桶先 `filter(observation => !observation.facingPressure)` 再判门槛，并抽出 `reachesUsableWeight(observations, context, tuning)` 辅助函数统一「按新旧程度累加、越过 `1e-9` 即可用」的逻辑；压力桶整桶累加（弃牌倾向与面对下注的继续加注都读它），进攻桶只算主动下注那一类。门槛现在与三个估计器实际读取的数据一一对应。
+- 回归：`tests/talibusMemoryAdjustment.test.ts` 新增「配对门槛：进攻桶内部也要按机会口径分开，面对下注的加注机会不计入主动进攻」——断言两类观察分别落桶、`currentHand=301` 时门槛 `false` 且 `describeOpponentEvidence` 为 `null`、`currentHand=1` 时为 `true`。
+
+## Talibus+ 对手记忆第 6 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `768cef5` 提出的 2 个新问题
+
+- 已 all-in 的对手仍被算作可用证据（新问题 1）：`opponentIds` 原先只筛 `inGame && isActive`，而 all-in 玩家这两个标志仍为 `true`，只有 `chips === 0`。复现是四座桌给座位 2 历史观察、让它带 10 筹码开局发大盲后 all-in，首行动 Bot 仍拿到 `worldSeed`/`searchRandom`，真实搜索却 `memory.adjustments: 0`。现在 `SimpleGameAdapter` 的 `opponentIds` 过滤加上 `player.chips > 0`，与 `GameStateManager.canPlayerActInCurrentRound`（`inGame && isActive && chips > 0`）口径一致；新增用例断言 all-in 对手的记录不会触发种子注入。
+- 跨桶累加让已失效观察重新越过阈值（新问题 2）：`hasUsableOpponentMemoryEvidence` 原先把 `pressure.observations` 与 `aggression.observations` 合并累加，而三个估计器分别检查各自桶；同一次「有加注权的跟注」会同时写入两个桶，于是一次 `hand=1` 的河牌跟注在 `currentHand=301` 时每桶权重 `9.31e-10`（低于 `1e-9` 门槛）、合并后 `1.86e-9`（高于门槛），门槛判为有证据而 `describeOpponentEvidence` 实际返回 `null`。现在改为**按桶分别累加**，任一桶自身越过门槛才返回 `true`；新增临界用例（`currentHand=301` 断言 `false`、`currentHand=1` 断言 `true`）并同时断言同一情形下 `describeOpponentEvidence` 为 `null`。
+- 说明：第 5 轮章节里「门槛与估计器一致」的表述在本轮（按桶分别累加）后只对「累加范围」成立；压力桶还要计入压力相似度折扣（第 8 轮补上），进攻桶内部还要按机会口径过滤（第 7 轮补上），见前两节。
+
+## Talibus+ 对手记忆第 5 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `4caeb18` 提出的剩余问题
+
+- 配对门槛仍把用不上的记录当证据（第 5 轮剩余问题）：上一轮用 `hasOpponentMemoryEvidence` 只检查全桌四个累计 `opportunities` 桶，只要有任何座位有记录就判定可配对。但 `adjustForOpponentMemory` 会跳过行动者自己，已弃牌/不在牌局的座位也不会被参考，搜索走不到的阶段同样用不上，于是「只有自身记录」「只有已弃牌玩家记录」「河牌搜索只有翻前观察」这些情况下仍会注入 `worldSeed`/`searchRandom`，白白架空调用方的 `random`（实测注入 `worldSeed: 208261063`，真实搜索却 `adjustments: 0`）。现在改由 `memoryAdjustment.ts` 的 `hasUsableOpponentMemoryEvidence(memory, { searcherId, phases, currentHand, opponentIds })` 判定：排除自身与不在牌局的座位，只统计 `usableMemoryPhases(stage)` 覆盖的阶段（翻前决策可推进到翻后，故翻前含两阶段，翻后只含翻后），并按 `recencyWeight` 累加权重、门槛与估计器一致（`weight > 1e-9`），观察衰减到不可用时不注入种子。`facingPressure`/`canRaise` 不放进门槛：它们由估计器按每个模拟决策现场判定，放进门槛会把「对手仍可能加注」误判成没有证据。
+- 回归覆盖：四座首行动为 Bot 的入口，空快照、只有自身记录两种情形 `worldSeed`/`searchRandom` 均为 `undefined`；把观察记到仍在牌局的对手座位后才注入。
+
+## Talibus+ 对手记忆第 4 轮复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `e4082f4` 提出的 3 个新问题
+
+- 空证据仍切换抽样契约（新问题 1）：`OpponentMemory.getSnapshot()` 在一条观察都没有时也返回 `{lastRecordedHand: 0, players: []}`，适配器原先用「快照非空」判断能否配对，导致开记忆但无证据时仍注入 `worldSeed`/`searchRandom`，架空了调用方的 `random`。现在由 `hasUsableOpponentMemoryEvidence`（见上一节，第 5 轮已收紧到「本次搜索可用的对手证据」）决定是否配对；记忆快照照常传给搜索，但无可用证据时不注入种子。回归覆盖四座首行动为 Bot 的入口：空证据时 `worldSeed`/`searchRandom` 均为 `undefined`，灌入对手观察后才注入。
+- 抽样比较漏检（新问题 2）：`compareDecisionSamples` 原用 `Map<string, number>` 存记忆侧 roll，同键后出现的样本会覆盖先出现的样本；最小反例「记忆侧同键 `[0.1, 0.2]`、基线侧 `[0.2]`」原返回 `{shared: 1, diverged: false}`。现在改为 `Map<string, number[]>` 按出现顺序逐对比较，任一对 roll 不一致即 `diverged`；两侧没有任何对应样本时 `shared === 0`，配对复核记新增的 `sample-missing`（显示「归因未确认（两侧无对应模拟决策）」），不再让空比较算通过。校准脚本同时改为逐条断言每条配对 `sharedSamples > 0`，一条正常配对不能掩盖另一条空比较。
+- 报告表述收紧（新问题 3）：`captures` 在 JSON 里只有 `{count, kinds}` 汇总，报告不再声称含 240 条候选明细；40.6% 改为「这一批候选的样本比例（候选全部落在 models 组、以翻前为主）」，不再称为机制上界。
+- 措辞修正：P2-3 的结论改为「恢复路线一随机契约」，不再声称与 `da06a56` 逐字段一致。
+
+## Talibus+ 对手记忆复审修复（#37）
+
+> 2026-11-15 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · 复审意见 [6891832059](https://github.com/Aiden-J112/Texas_poker/pull/37#issuecomment-6891832059)
+
+- 模拟行动抽样（P1）：此前每个候选、每轮共享同一条 `args.random`，一侧提前弃牌后相同模拟决策会拿到错位的 roll。现在按「决策输入指纹」派生独立 roll：`hashDecisionInput` 对调整前的模型输入与合法动作掩码做 FNV-1a 哈希，`deterministicRollSource(worldSeed)` 用 `seedFrom(worldSeed, round, playerId, inputKey)` 派生该决策的随机数，抽样不再随分支长度漂移；`onDecisionSample` 收集两侧样本，配对复核新增 `sample-diverged` 判定，校准脚本对 32 条配对断言两侧对应决策抽样一致。
+- 零压力进攻倾向（P2-2）：`AggressionStats` 拆分 `openingOpportunities/openingRaises` 与 `facingOpportunities/facingRaises`，`record()` 按 `facingPressure` 分桶；`describeOpponentEvidence` 在零压力时用进攻机会口径，面对压力时用「有加注权且继续」的继续加注口径，面对压力无继续样本时加注维度沿用基线而不是回退总体进攻率。
+- 未启用配对时的随机契约（P2-3）：只有显式传入 `worldSeed` 才启用确定性派生，未传时发牌与行动抽样都回到调用方的 `random`，路线一调用者行为不变；补了「同一 random 流结果一致、不同 random 流牌序不同、传 worldSeed 后与 random 解耦」的兼容回归。
+- 换手取消的配对计数（P2-4）：引用次数在出牌时已累加，取消复核若直接返回会让侧栏出现「引用数 > 三类结论之和」。现在同桌换手或本回合取消一律记 `skipped/aborted`，重开桌与退出仍按手清理并丢弃；`dispose()` 置 `disposed` 后不再写统计；浏览器回归脚本 `waitForPairs` 超时改为断言失败，不再静默返回。
+- 真实出牌入口验收（P2-5）：新增从 `SimpleGameAdapter` 触发真实出牌的固定用例，核对提交到 `handActions` 的动作与金额等于记忆侧建议、基线侧确实不同、复盘记录收到「确认改选」、侧栏徽标与文案一致、`记忆参考 = 确认改选 + 未改选 + 归因未确认` 守恒。
+- 校准报告口径：配对候选如实写成「按运行顺序先收满的 240 个」（非分层抽样，实测全部落在 models 组），32 条抽样的组别构成、街分布、确认改选数与比例均按该批次实测值记录，并新增「两侧对应模拟决策抽样一致」实测行。
+- 验证：`npm test` 63 个测试文件通过、`npx tsc --noEmit`、`npm run build`、`npm run server:build`、`git diff --check` 通过；`npm run check:talibus-plus-memory` 通过（最近一次：375px 3 手 8 次参考／0 确认改选／1 未改选／7 归因未确认，1366px 2 手 7 次参考／1 确认改选／4 未改选／2 归因未确认；计数随机器负载波动，脚本要求每视口「确认改选 + 未改选 > 0」）；完整校准 6 组／120 手／240 桌次重跑，`dealtSha256 534c4e27…` 不变、`replaySha256 bff9844c…`（抽样修复导致随机流解耦，属预期变化），32 条配对中 13 条确认改选、两侧模拟发牌与抽样均 32/32 一致，逐条复核每条配对都有 ≥64 个共享模拟决策。数据见[校准报告](bot模型优化/Talibus+对手记忆校准报告_2026-11-15.md)。
 
 ## Talibus+ 验收异常路径修复（#26）
 

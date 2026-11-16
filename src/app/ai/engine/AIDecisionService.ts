@@ -7,9 +7,12 @@ import { estimateJaxEquity, type JaxRangeEquityInsights } from '../evaluation/ja
 import { OpponentModel } from '../learning/opponentModel';
 import { AIStyleProfile } from '../strategy/styleProfile';
 import { encodeTalibusDecision, getTalibusDistribution, type TalibusInference } from '../talibus/policy';
+import type { OpponentMemorySnapshot } from '../learning/opponentMemory';
+import type { OpponentMemoryTuning } from '../talibus/memoryAdjustment';
 import {
   searchTalibusAction,
   type TalibusSearchConfig,
+  type TalibusMemoryUsage,
   type TalibusSearchReason,
   type TalibusSearchResult,
   type TalibusSearchStatus,
@@ -85,11 +88,20 @@ export interface TalibusSearchMetadata {
   changed: boolean;
   durationMs: number;
   candidates?: TalibusSearchCandidate[];
+  /** 启用对手记忆时的模拟参考统计，供决策记录与校准报告使用。 */
+  memory?: TalibusMemoryUsage;
 }
 
 export interface TalibusPlusDecisionOptions extends TalibusDecisionOptions {
   search?: Partial<TalibusSearchConfig>;
   sampleWorld?: TalibusWorldSampler;
+  opponentMemory?: OpponentMemorySnapshot;
+  currentHand?: number;
+  memoryTuning?: Partial<OpponentMemoryTuning>;
+  /** 假想世界抽样种子基数；配对复核两侧传同一个值以固定每轮发牌。 */
+  worldSeed?: number;
+  /** 搜索内部的动作抽样流；与 `random` 分开，配对复核才能复用同一条抽样输入。 */
+  searchRandom?: () => number;
 }
 
 export type TalibusDecision = {
@@ -225,10 +237,16 @@ export class AIDecisionService {
         validActions,
         original: originalChoice,
         infer: options.infer,
-        random: options.random ?? Math.random,
+        // 搜索的动作抽样用独立随机流：原模型的动作 roll 不消耗它，
+        // 配对复核才能从同一种子从头复现同一次搜索的抽样输入。
+        random: options.searchRandom ?? options.random ?? Math.random,
         signal: options.signal,
         config: options.search,
-        sampleWorld: options.sampleWorld
+        sampleWorld: options.sampleWorld,
+        opponentMemory: options.opponentMemory,
+        currentHand: options.currentHand,
+        memoryTuning: options.memoryTuning,
+        worldSeed: options.worldSeed
       });
     } catch {
       result = {
@@ -274,7 +292,8 @@ export class AIDecisionService {
         amount: candidate.amount,
         averageProfit: candidate.averageProfit,
         samples: candidate.samples
-      }))
+      })),
+      memory: result.memory
     };
   }
 

@@ -10,7 +10,7 @@ import type { TalibusFallbackReason } from '@/app/ai/engine/AIDecisionService';
 import type { PublicHandAction } from '@/app/types/gameTypes';
 import { createTalibusBrowserRuntime } from '@/app/ai/talibus/browserRuntime';
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
-import { ACTION_LABELS, formatActionAmount, getTalibusSearchBadge, getTalibusSearchFacts } from './talibusSearchDisplay';
+import { ACTION_LABELS, formatActionAmount, getTalibusMemoryBadge, getTalibusMemoryFacts, getTalibusMemoryPairFact, getTalibusSearchBadge, getTalibusSearchFacts, type TalibusPlayerNameResolver } from './talibusSearchDisplay';
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
@@ -102,6 +102,8 @@ interface GameStateData {
   humanValidActions: string[];
   humanSuggestion: HumanSuggestion | null;
   botProfiles: BotProfileId[];
+  /** 逐座位「对手记忆」开关，按 Bot 槽位排列；默认全部关闭。 */
+  memorySeats: boolean[];
   talibusStats: TalibusStats | null;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
@@ -207,6 +209,7 @@ const initialGameState: GameStateData = {
   humanValidActions: [],
   humanSuggestion: null,
   botProfiles: resizeBotProfiles(undefined, 2),
+  memorySeats: [],
   talibusStats: null,
   showdownWinnerId: null,
   showdownReason: null,
@@ -315,6 +318,48 @@ const TalibusSearchFactsView: React.FC<{ record: BotDecisionRecord }> = ({ recor
   );
 };
 
+/** 记忆归因徽标：已参考记忆 / 配对确认改选 / 归因未确认。 */
+const TalibusMemoryBadgeView: React.FC<{ record: BotDecisionRecord }> = ({ record }) => {
+  const badge = getTalibusMemoryBadge(record);
+  if (!badge) return null;
+  return (
+    <span
+      className={`poker-timeline-search-badge poker-timeline-search-${badge.tone}`}
+      data-testid="hand-decision-memory-badge"
+      data-memory-tone={badge.tone}
+    >
+      {badge.label}
+    </span>
+  );
+};
+
+/** 记忆参考明细：参考对手、倾向与观察数；没有参考到记忆时整块不渲染。 */
+const TalibusMemoryFactsView: React.FC<{
+  record: BotDecisionRecord;
+  resolveName: TalibusPlayerNameResolver;
+}> = ({ record, resolveName }) => {
+  const facts = record.search ? getTalibusMemoryFacts(record.search, resolveName) : [];
+  const pairFact = getTalibusMemoryPairFact(record.memoryPair);
+  if (facts.length === 0 && !pairFact) return null;
+  return (
+    <div className="poker-decision-section" data-testid="hand-decision-memory-facts">
+      <div className="poker-decision-section-title">对手记忆</div>
+      {facts.map(fact => (
+        <div className="poker-decision-row" key={fact.label} data-memory-fact={fact.label}>
+          <span>{fact.label}</span>
+          <span className="poker-decision-value">{fact.value}</span>
+        </div>
+      ))}
+      {pairFact && (
+        <div className="poker-decision-row" data-memory-fact={pairFact.label}>
+          <span>{pairFact.label}</span>
+          <span className="poker-decision-value">{pairFact.value}</span>
+        </div>
+      )}
+    </div>
+  );
+};
+
 /** Situation signals, missing values read as 无 in both places that show them. */
 const DecisionSignalRows: React.FC<{ record: BotDecisionRecord }> = ({ record }) => (
   <>
@@ -397,6 +442,7 @@ export const SoloPokerGame: React.FC = () => {
   const [seatCount, setSeatCount] = useState(3);
   const [botCount, setBotCount] = useState(2);
   const [botProfiles, setBotProfiles] = useState<BotProfileId[]>(() => resizeBotProfiles(undefined, 2));
+  const [memorySeats, setMemorySeats] = useState<boolean[]>(() => new Array(2).fill(false));
   const [winnerIds, setWinnerIds] = useState<number[]>([]);
   const [isSplitPot, setIsSplitPot] = useState(false);
   const [handResults, setHandResults] = useState<HandResult[]>([]);
@@ -445,52 +491,90 @@ export const SoloPokerGame: React.FC = () => {
     adapter.setOnUpdate(next => {
       setGameState(normalizeAdapterState(next));
       setBotProfiles(next.botProfiles ?? []);
+      setMemorySeats(next.memorySeats ?? []);
     });
     const nextState = normalizeAdapterState(adapter.getCurrentState());
     setGameState(nextState);
     setBotProfiles(nextState.botProfiles ?? []);
+    setMemorySeats(nextState.memorySeats ?? []);
     return () => {
       adapter.dispose();
       talibusRuntimeRef.current?.dispose();
     };
   }, []);
 
-  const applySetup = useCallback((nextSeatCount: number, nextBotCount: number, nextProfiles: BotProfileId[]) => {
+  const applySetup = useCallback((
+    nextSeatCount: number,
+    nextBotCount: number,
+    nextProfiles: BotProfileId[],
+    nextMemorySeats: boolean[]
+  ) => {
     const adapter = adapterRef.current;
     if (!adapter) return;
-    adapter.configurePlayers({ seatCount: nextSeatCount, botCount: nextBotCount, botProfiles: nextProfiles });
+    adapter.configurePlayers({
+      seatCount: nextSeatCount,
+      botCount: nextBotCount,
+      botProfiles: nextProfiles,
+      memorySeats: nextMemorySeats
+    });
+  }, []);
+
+  /** 档位变化时同步裁掉多余的记忆开关，避免开关与 Bot 槽位错位。 */
+  const resizeMemorySeats = useCallback((seats: boolean[], nextBotCount: number) => {
+    return new Array(Math.max(0, nextBotCount)).fill(false).map((_, index) => seats[index] === true);
   }, []);
 
   const handleSeatCountChange = useCallback((value: number) => {
     const nextSeatCount = Math.min(6, Math.max(2, Math.floor(value)));
     const nextBotCount = clampBots(botCount, nextSeatCount);
     const nextProfiles = resizeBotProfiles(botProfiles, nextBotCount);
+    const nextMemorySeats = resizeMemorySeats(memorySeats, nextBotCount);
     setSeatCount(nextSeatCount);
     setBotCount(nextBotCount);
     setBotProfiles(nextProfiles);
-    applySetup(nextSeatCount, nextBotCount, nextProfiles);
-  }, [botCount, botProfiles, applySetup]);
+    setMemorySeats(nextMemorySeats);
+    applySetup(nextSeatCount, nextBotCount, nextProfiles, nextMemorySeats);
+  }, [botCount, botProfiles, memorySeats, applySetup, resizeMemorySeats]);
 
   const handleBotCountChange = useCallback((value: number) => {
     const nextBotCount = clampBots(value, seatCount);
     const nextProfiles = resizeBotProfiles(botProfiles, nextBotCount);
+    const nextMemorySeats = resizeMemorySeats(memorySeats, nextBotCount);
     setBotCount(nextBotCount);
     setBotProfiles(nextProfiles);
-    applySetup(seatCount, nextBotCount, nextProfiles);
-  }, [seatCount, botProfiles, applySetup]);
+    setMemorySeats(nextMemorySeats);
+    applySetup(seatCount, nextBotCount, nextProfiles, nextMemorySeats);
+  }, [seatCount, botProfiles, memorySeats, applySetup, resizeMemorySeats]);
+
+  /** 只有 Talibus+ 座位能保留记忆开关；改回其他档位时一并取消，避免留下无效勾选。 */
+  const clearUnsupportedMemorySeats = useCallback((profiles: BotProfileId[], seats: boolean[]) => {
+    return resizeMemorySeats(seats, profiles.length).map(
+      (seat, index) => seat && profiles[index] === 'talibus-plus'
+    );
+  }, [resizeMemorySeats]);
 
   const handleBotProfileChange = useCallback((index: number, value: string) => {
     const nextProfiles = botProfiles.map((profile, slot) => slot === index ? normalizeBotProfileId(value) : profile);
+    const nextMemorySeats = clearUnsupportedMemorySeats(nextProfiles, memorySeats);
     setBotProfiles(nextProfiles);
-    applySetup(seatCount, botCount, nextProfiles);
-  }, [seatCount, botCount, botProfiles, applySetup]);
+    setMemorySeats(nextMemorySeats);
+    applySetup(seatCount, botCount, nextProfiles, nextMemorySeats);
+  }, [seatCount, botCount, botProfiles, memorySeats, applySetup, clearUnsupportedMemorySeats]);
 
   const handleAllBotProfilesChange = useCallback((value: string) => {
     const nextProfileId = normalizeBotProfileId(value);
     const nextProfiles = botProfiles.slice(0, botCount).map(() => nextProfileId);
+    const nextMemorySeats = clearUnsupportedMemorySeats(nextProfiles, memorySeats);
     setBotProfiles(nextProfiles);
-    applySetup(seatCount, botCount, nextProfiles);
-  }, [seatCount, botCount, botProfiles, applySetup]);
+    setMemorySeats(nextMemorySeats);
+    applySetup(seatCount, botCount, nextProfiles, nextMemorySeats);
+  }, [seatCount, botCount, botProfiles, memorySeats, applySetup, clearUnsupportedMemorySeats]);
+
+  const handleMemorySeatChange = useCallback((index: number, enabled: boolean) => {
+    const nextMemorySeats = resizeMemorySeats(memorySeats, botCount).map((seat, slot) => slot === index ? enabled : seat);
+    setMemorySeats(nextMemorySeats);
+    applySetup(seatCount, botCount, botProfiles, nextMemorySeats);
+  }, [seatCount, botCount, botProfiles, memorySeats, applySetup, resizeMemorySeats]);
 
   const startGame = useCallback(() => {
     const adapter = adapterRef.current;
@@ -503,6 +587,8 @@ export const SoloPokerGame: React.FC = () => {
     const adapter = adapterRef.current;
     if (!adapter) return;
     adapter.resetGame();
+    // 重新开桌会把对手记忆与开关一起复位，界面同步回到默认关闭。
+    setMemorySeats([]);
     setGameState(normalizeAdapterState(adapter.getCurrentState()));
   }, []);
 
@@ -626,6 +712,9 @@ export const SoloPokerGame: React.FC = () => {
   const seatPositions = getSeatPositions(seatCount);
   const playersBySeat = new Map(legacyPlayers.map(player => [player.seatIndex, player]));
   const humanPlayer = legacyPlayers.find(player => player.id === 0);
+  // 复盘里的记忆归因要写牌桌玩家名称，真人座位也显示名字而不是 Bot 0。
+  const resolvePlayerName: TalibusPlayerNameResolver = playerId =>
+    legacyPlayers.find(player => player.id === playerId)?.name;
   const handPreview = buildHandPreview(humanPlayer?.cards || [], gameState.communityCards || []);
   const canStartGame = gameState.canStartHand;
   const suggestion = gameState.humanSuggestion;
@@ -945,22 +1034,41 @@ export const SoloPokerGame: React.FC = () => {
                   <div className="text-xs text-slate-400">当前没有电脑玩家，增加后第一个默认为 Talibus。</div>
                 ) : (
                   <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-                    {Array.from({ length: botCount }, (_, index) => (
-                      <div key={`bot-profile-${index}`} className="flex flex-col gap-1">
-                        <label htmlFor={`bot-profile-${index}`} className="text-xs text-slate-300">Bot {index + 1}</label>
-                        <select
-                          id={`bot-profile-${index}`}
-                          aria-label={`Bot ${index + 1} 策略`}
-                          value={botProfiles[index] ?? 'simple'}
-                          onChange={event => handleBotProfileChange(index, event.target.value)}
-                          className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
-                        >
-                          {Object.entries(SOLO_BOT_PROFILE_LABELS).map(([value, label]) => (
-                            <option key={value} value={value}>{label}</option>
-                          ))}
-                        </select>
-                      </div>
-                    ))}
+                    {Array.from({ length: botCount }, (_, index) => {
+                      const profileId = botProfiles[index] ?? 'simple';
+                      const memorySupported = profileId === 'talibus-plus';
+                      return (
+                        <div key={`bot-profile-${index}`} className="flex flex-col gap-1">
+                          <label htmlFor={`bot-profile-${index}`} className="text-xs text-slate-300">Bot {index + 1}</label>
+                          <select
+                            id={`bot-profile-${index}`}
+                            aria-label={`Bot ${index + 1} 策略`}
+                            value={profileId}
+                            onChange={event => handleBotProfileChange(index, event.target.value)}
+                            className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
+                          >
+                            {Object.entries(SOLO_BOT_PROFILE_LABELS).map(([value, label]) => (
+                              <option key={value} value={value}>{label}</option>
+                            ))}
+                          </select>
+                          <label
+                            className={`flex items-center gap-2 text-xs ${memorySupported ? 'text-slate-300' : 'text-slate-500'}`}
+                            title={memorySupported ? '按座位启用对手记忆，默认关闭' : '只有 Talibus+ 座位支持对手记忆'}
+                          >
+                            <input
+                              type="checkbox"
+                              id={`bot-memory-${index}`}
+                              aria-label={`Bot ${index + 1} 对手记忆`}
+                              checked={memorySeats[index] === true}
+                              disabled={!memorySupported}
+                              onChange={event => handleMemorySeatChange(index, event.target.checked)}
+                              className="h-3.5 w-3.5 accent-yellow-400 disabled:opacity-40"
+                            />
+                            对手记忆
+                          </label>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1024,6 +1132,18 @@ export const SoloPokerGame: React.FC = () => {
               data-model-fallback={gameState.talibusStats.modelFallback}
             >
               搜索 {gameState.talibusStats.searchAttempts} · 改选 {gameState.talibusStats.searchChanged} · 沿用 {gameState.talibusStats.searchKept} · 未完成 {gameState.talibusStats.searchIncomplete} · 回退 {gameState.talibusStats.modelFallback}
+            </span>
+          )}
+          {gameState.talibusStats && hasTalibusPlus && (
+            <span
+              className="mt-1 block text-xs text-slate-300"
+              data-testid="talibus-memory-stats"
+              data-memory-referenced={gameState.talibusStats.memoryReferenced}
+              data-memory-confirmed={gameState.talibusStats.memoryPairConfirmed}
+              data-memory-unconfirmed={gameState.talibusStats.memoryPairUnconfirmed}
+              data-memory-skipped={gameState.talibusStats.memoryPairSkipped}
+            >
+              记忆参考 {gameState.talibusStats.memoryReferenced} · 配对确认改选 {gameState.talibusStats.memoryPairConfirmed} · 记忆未改选 {gameState.talibusStats.memoryPairUnconfirmed} · 归因未确认 {gameState.talibusStats.memoryPairSkipped}
             </span>
           )}
         </div>
@@ -1237,6 +1357,9 @@ export const SoloPokerGame: React.FC = () => {
                 <div className="poker-decision-subtitle">
                   {DECISION_STAGE_LABELS[selectedDecision.stage]} · 第 {selectedDecision.actionIndex + 1} 个行动
                 </div>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  <TalibusMemoryBadgeView record={selectedDecision} />
+                </div>
               </div>
               <button
                 type="button"
@@ -1289,6 +1412,8 @@ export const SoloPokerGame: React.FC = () => {
               <div className="poker-decision-section-title">局面信号</div>
               <DecisionSignalRows record={selectedDecision} />
             </div>
+
+            <TalibusMemoryFactsView record={selectedDecision} resolveName={resolvePlayerName} />
 
             <div className="poker-decision-section">
               <div className="poker-decision-section-title">理由</div>
@@ -1351,6 +1476,7 @@ export const SoloPokerGame: React.FC = () => {
                       <summary>
                         <span className="poker-timeline-actor">{entry.record.playerName}</span>
                         <TalibusSearchBadgeView record={entry.record} />
+                        <TalibusMemoryBadgeView record={entry.record} />
                         <span className="poker-timeline-action">
                           {ACTION_LABELS[entry.action.action]}{formatActionAmount(entry.action.action, entry.action.amount)}
                         </span>
@@ -1358,6 +1484,7 @@ export const SoloPokerGame: React.FC = () => {
                       <div className="poker-timeline-facts">
                         <BotDecisionFacts record={entry.record} />
                         <TalibusSearchFactsView record={entry.record} />
+                        <TalibusMemoryFactsView record={entry.record} resolveName={resolvePlayerName} />
                       </div>
                     </details>
                   ) : (

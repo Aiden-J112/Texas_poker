@@ -392,6 +392,53 @@ test('同公开局面与随机种子，替换真实对手底牌和余牌不改�
   assert.deepEqual(pick(third), pick(first));
 });
 
+/** 假想世界的可比较签名：各家底牌 + 剩余牌堆。 */
+function worldSignature(world: { holeCards: Map<number, Card[]>; deck: Card[] }): string {
+  const holes = [...world.holeCards.entries()]
+    .sort((left, right) => left[0] - right[0])
+    .map(([playerId, cards]) => `${playerId}:${cards.map(cardKey).join(',')}`)
+    .join('|');
+  return `${holes}#${world.deck.map(cardKey).join(',')}`;
+}
+
+test('未传世界种子时保持路线一随机契约，传入后才与调用方 random 解耦', async () => {
+  const table = buildRiverTable({
+    hero: heroFlush,
+    villain: [card('Q', 'spades'), card('J', 'spades')],
+    board: boardFlush
+  });
+  const run = async (seed: number, worldSeed?: number) => {
+    const worlds: string[] = [];
+    const result = await searchTalibusAction({
+      snapshot: table.getSnapshot(),
+      playerId: 0,
+      validActions: ['fold', 'call'],
+      original: { action: 'fold', amount: 0 },
+      infer: fixedInfer(),
+      random: seededRandom(seed),
+      config: { ...fastConfig, rounds: 2 },
+      worldSeed,
+      onWorld: (_round, world) => worlds.push(worldSignature(world))
+    });
+    return { worlds, result };
+  };
+
+  // 路线一契约：不传世界种子时，假想发牌继续由调用方注入的 random 流决定。
+  const legacySame = await run(1);
+  const legacyRepeat = await run(1);
+  const legacyOther = await run(2);
+  assert.ok(legacySame.worlds.length > 0, '未传世界种子时也应当完成抽样');
+  assert.deepEqual(legacyRepeat.worlds, legacySame.worlds, '同一条 random 流必须复现同一批假想世界');
+  assert.notDeepEqual(legacyOther.worlds, legacySame.worlds, '路线一契约下不同 random 流必须抽出不同的假想世界');
+  assert.deepEqual(legacyRepeat.result.action, legacySame.result.action);
+
+  // 传入世界种子后：发牌只取决于局面与轮次，与调用方 random 无关（配对复核依赖这一点）。
+  const seededA = await run(1, 424242);
+  const seededB = await run(2, 424242);
+  assert.ok(seededA.worlds.length > 0, '传入世界种子时也应当完成抽样');
+  assert.deepEqual(seededB.worlds, seededA.worlds, '传入世界种子后发牌不再受调用方 random 影响');
+});
+
 test('上帝视角开关不改变搜索：快照含/不含其他座位底牌时输入、动作与收益一致', async () => {
   const table = buildRiverTable({
     hero: heroFlush,

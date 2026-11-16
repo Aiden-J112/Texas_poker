@@ -10,8 +10,26 @@ import {
   type HoleCombination,
   type RangeEvidence
 } from '../evaluation/opponentRange';
-import { encodeTalibusDecision, getTalibusDistribution, type TalibusInference } from './policy';
+import {
+  encodeTalibusDecision,
+  getTalibusDistribution,
+  type TalibusInference,
+  type TalibusModelInput
+} from './policy';
 import type { AIAction } from '../engine/aiTypes';
+import {
+  opponentMemoryPhase,
+  opponentMemoryStreet,
+  type OpponentMemorySnapshot
+} from '../learning/opponentMemory';
+import {
+  adjustOpponentDistribution,
+  DEFAULT_OPPONENT_MEMORY_TUNING,
+  describeOpponentEvidence,
+  type MemoryEstimate,
+  type OpponentMemoryTuning
+} from './memoryAdjustment';
+import { createSeededRandom, seedFrom } from './seededRandom';
 
 export type TalibusSearchAction = AIAction;
 
@@ -73,6 +91,31 @@ export interface TalibusSearchCandidateSummary {
   samples: number;
 }
 
+export type TalibusMemoryStat = 'fold' | 'aggression';
+
+export interface TalibusMemoryReference {
+  playerId: number;
+  phase: 'preflop' | 'postflop';
+  stat: TalibusMemoryStat;
+  /** 记忆估计的倾向比例。 */
+  rate: number;
+  /** 参与加权的观察条数（受观察窗口上限约束）。 */
+  samples: number;
+  /** 该类机会的累计次数，用于说明样本窗口之外的观察规模。 */
+  opportunities: number;
+  /** 证据强度（0-1）。 */
+  strength: number;
+}
+
+export interface TalibusMemoryUsage {
+  /** 模拟中拥有可用对手证据的决策次数。 */
+  adjustments: number;
+  /** 其中实际移动了概率质量的次数。 */
+  shifted: number;
+  opponents: number[];
+  references: TalibusMemoryReference[];
+}
+
 export interface TalibusSearchResult {
   status: TalibusSearchStatus;
   reason?: TalibusSearchReason;
@@ -82,6 +125,8 @@ export interface TalibusSearchResult {
   samples: number;
   durationMs: number;
   candidates?: TalibusSearchCandidateSummary[];
+  /** 启用对手记忆时的模拟参考统计。 */
+  memory?: TalibusMemoryUsage;
 }
 
 export interface TalibusWorld {
@@ -100,6 +145,21 @@ export interface TalibusWorldContext {
 
 export type TalibusWorldSampler = (context: TalibusWorldContext) => TalibusWorld | null;
 
+/**
+ * 一次模拟决策的抽样记录。
+ * 只有传入 worldSeed 的确定性搜索才会产生，用于验证「相同输入 + 相同掩码 ⇒ 相同抽样」。
+ */
+export interface TalibusDecisionSample {
+  round: number;
+  /** 该候选分支内的决策步序；只用于定位，不参与抽样。 */
+  step: number;
+  playerId: number;
+  /** 决策输入指纹：特征与合法动作掩码的哈希。 */
+  inputKey: number;
+  /** 本次决策实际使用的 [0,1) 随机数。 */
+  roll: number;
+}
+
 export interface TalibusSearchArgs {
   snapshot: GameStateSnapshot;
   playerId: number;
@@ -110,6 +170,37 @@ export interface TalibusSearchArgs {
   signal?: AbortSignal;
   config?: Partial<TalibusSearchConfig>;
   sampleWorld?: TalibusWorldSampler;
+  /** 决策时冻结的对手记忆快照；模拟只读，不允许回写。 */
+  opponentMemory?: OpponentMemorySnapshot;
+  /** 当前真实牌桌手牌序号，用于记忆新旧加权。 */
+  currentHand?: number;
+  memoryTuning?: Partial<OpponentMemoryTuning>;
+  /**
+   * 假想世界抽样的种子基数。每轮用「种子基数 + 轮次」派生独立随机流，
+   * 使发牌结果只取决于局面与轮次，不受模拟行动分支长度影响。
+   *
+   * 传了种子时，模拟行动抽样也改为「按决策输入派生」的独立随机数：
+   * 相同输入与合法动作掩码必然拿到相同的 roll，与前一分支走了几步无关。
+   * 不传时保持路线一契约：发牌与模拟行动都从 `random` 这条流里取数。
+   */
+  worldSeed?: number;
+  /** 每轮抽样出假想世界后的回调，供配对复核校验两侧发牌是否一致。 */
+  onWorld?: (round: number, world: TalibusWorld) => void;
+  /** 每次模拟决策抽样的回调，供配对复核校验两侧抽样输入是否一致。 */
+  onDecisionSample?: (sample: TalibusDecisionSample) => void;
+}
+
+interface OpponentMemorySearchContext {
+  searcherId: number;
+  memory: OpponentMemorySnapshot;
+  currentHand: number;
+  tuning: OpponentMemoryTuning;
+  usage: {
+    adjustments: number;
+    shifted: number;
+    opponents: Set<number>;
+    references: Map<string, TalibusMemoryReference>;
+  };
 }
 
 const COLLISION_RETRIES = 12;
@@ -126,10 +217,70 @@ function cardFromId(id: number): Card {
   return { rank: cardDeck[id].rank, suit: cardDeck[id].suit };
 }
 
-function clampRandom(random: () => number): number {
-  const value = random();
+function clampRoll(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.min(0.999999999, Math.max(0, value));
+}
+
+function clampRandom(random: () => number): number {
+  return clampRoll(random());
+}
+
+/**
+ * 决策输入指纹：把特征向量与合法动作掩码折成一个稳定整数。
+ * 同一局面下同一决策点必然得到同一指纹，因此由它派生的抽样随机数也必然一致，
+ * 与「这条分支在此之前走了几步」完全无关。
+ */
+function hashDecisionInput(input: TalibusModelInput): number {
+  let hash = 2166136261 >>> 0;
+  const features = input.features;
+  const words = new Uint32Array(features.buffer, features.byteOffset, features.length);
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index];
+    for (let shift = 0; shift < 32; shift += 8) {
+      hash ^= (word >>> shift) & 0xff;
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+  }
+  const mask = input.actionMask;
+  for (let index = 0; index < mask.length; index++) {
+    hash ^= mask[index] > 0 ? 1 : 0;
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+/** 模拟行动抽样的随机数来源。 */
+interface DecisionRollSource {
+  deterministic: boolean;
+  roll(args: { round: number; step: number; playerId: number; inputKey: number }): number;
+}
+
+/** 单次模拟（某一轮假想世界中的某个候选分支）的抽样上下文。 */
+interface DecisionSampling {
+  round: number;
+  source: DecisionRollSource;
+  onDecisionSample?: (sample: TalibusDecisionSample) => void;
+}
+
+/**
+ * 确定性抽样：roll 只由「世界种子 + 轮次 + 决策座位 + 决策输入指纹」派生，
+ * 与这条分支此前走了几步无关。相同模拟决策（同输入、同掩码）必然拿到同一 roll。
+ */
+function deterministicRollSource(worldSeed: number): DecisionRollSource {
+  return {
+    deterministic: true,
+    roll: ({ round, playerId, inputKey }) =>
+      createSeededRandom(seedFrom(worldSeed, round, playerId, inputKey))()
+  };
+}
+
+/** 路线一契约：未传世界种子时，模拟行动仍从调用方注入的 `random` 流里取数。 */
+function legacyRollSource(random: () => number): DecisionRollSource {
+  return {
+    deterministic: false,
+    roll: () => clampRandom(random)
+  };
 }
 
 function drawUnused(available: readonly number[], used: Uint8Array, random: () => number): number {
@@ -210,10 +361,20 @@ function makeCumulativeWeights(
 export function sampleTalibusWorld(args: {
   snapshot: GameStateSnapshot;
   playerId: number;
-  random: () => number;
+  /** 抽样随机流；给了 seed 时忽略它，改用 seed 新建的独立流。 */
+  random?: () => number;
+  /**
+   * 独立抽样种子：同一局面与同一种子必然抽出同一假想世界，
+   * 与模拟行动的随机消耗完全隔离（配对复核与校准复现都依赖这一点）。
+   */
+  seed?: number;
   rangeMode?: 'jax' | 'uniform';
 }): TalibusWorld | null {
-  const { snapshot, playerId, random } = args;
+  const { snapshot, playerId } = args;
+  const random = args.seed === undefined
+    ? args.random
+    : createSeededRandom(args.seed);
+  if (!random) return null;
   const hero = snapshot.players.find(player => player.id === playerId);
   const opponents = activeOpponents(snapshot, playerId);
   const board = snapshot.communityCards;
@@ -410,24 +571,83 @@ async function inferDistribution(
 
 function pickDistributionAction(
   distribution: NonNullable<ReturnType<typeof getTalibusDistribution>>,
-  random: () => number
+  roll: number
 ): TalibusActionChoice {
-  let roll = clampRandom(random);
+  let remaining = clampRoll(roll);
   for (const candidate of distribution) {
-    roll -= candidate.probability;
-    if (roll < 0) return { action: candidate.action, amount: candidate.amount };
+    remaining -= candidate.probability;
+    if (remaining < 0) return { action: candidate.action, amount: candidate.amount };
   }
   const last = distribution[distribution.length - 1];
   return { action: last.action, amount: last.amount };
 }
 
+function adjustForOpponentMemory(
+  game: GameStateManager,
+  distribution: NonNullable<ReturnType<typeof getTalibusDistribution>>,
+  playerId: number,
+  validActions: readonly string[],
+  memory: OpponentMemorySearchContext
+): NonNullable<ReturnType<typeof getTalibusDistribution>> {
+  const street = opponentMemoryStreet(game.getState());
+  if (!street) return distribution;
+  const snapshot = game.getSnapshot();
+  const player = snapshot.players.find(candidate => candidate.id === playerId);
+  if (!player) return distribution;
+  const amountToCall = Math.max(0, snapshot.currentBet - player.chipsInPot);
+  const phase = opponentMemoryPhase(street);
+  const context = {
+    playerId,
+    phase,
+    pressure: snapshot.pot > 0 ? amountToCall / snapshot.pot : 0,
+    canRaise: validActions.includes('raise'),
+    // 主动下注与面对下注是两种机会：按当前是否面对下注选取对应口径，
+    // 避免零压力场景拿「面对下注且只跟注」的样本（审查意见 P2）。
+    facingPressure: amountToCall > 0,
+    currentHand: memory.currentHand
+  };
+  const evidence = describeOpponentEvidence(memory.memory, context, memory.tuning);
+  if (!evidence) return distribution;
+
+  const adjusted = adjustOpponentDistribution(distribution, memory.memory, context, memory.tuning);
+  // 只有概率真的被改动，才算「参考生效」：审查要求按实际生效的调整计数与展示。
+  const shifted = adjusted.some(
+    (entry, index) => Math.abs(entry.probability - distribution[index].probability) > 1e-12
+  );
+  if (!shifted) return distribution;
+
+  memory.usage.adjustments += 1;
+  memory.usage.shifted += 1;
+  memory.usage.opponents.add(playerId);
+  const reference = (stat: TalibusMemoryStat, estimate: MemoryEstimate | null) => {
+    if (!estimate) return;
+    const key = `${playerId}:${phase}:${stat}`;
+    const existing = memory.usage.references.get(key);
+    if (!existing || estimate.samples > existing.samples) {
+      memory.usage.references.set(key, {
+        playerId,
+        phase,
+        stat,
+        rate: estimate.rate,
+        samples: estimate.samples,
+        opportunities: estimate.opportunities,
+        strength: estimate.strength
+      });
+    }
+  };
+  reference('fold', evidence.fold);
+  reference('aggression', evidence.aggression);
+  return adjusted;
+}
+
 async function playToSettlement(
   game: GameStateManager,
   infer: TalibusInference,
-  random: () => number,
+  sampling: DecisionSampling,
   signal: AbortSignal | undefined,
   config: TalibusSearchConfig,
-  deadline: number
+  deadline: number,
+  memory?: OpponentMemorySearchContext
 ): Promise<SimulationOutcome> {
   let steps = 0;
   while (game.getState() !== 'showdown') {
@@ -450,7 +670,21 @@ async function playToSettlement(
     if (!encoded || encoded.actions.size === 0) return { ok: false, reason: 'decision-error' };
     const distribution = await inferDistribution(encoded, infer, signal, deadline, config.inferenceTimeoutMs);
     if ('reason' in distribution) return { ok: false, reason: distribution.reason };
-    const choice = pickDistributionAction(distribution, random);
+    const adjusted =
+      memory && current.id !== memory.searcherId
+        ? adjustForOpponentMemory(game, distribution, current.id, validActions, memory)
+        : distribution;
+    // 抽样输入指纹取自「调整前」的模型输入：记忆侧与基线侧在同一决策点必然得到同一指纹，
+    // 因此同一模拟决策拿到同一 roll，不受前一分支走了几步影响。
+    const inputKey = hashDecisionInput(encoded.input);
+    const roll = sampling.source.roll({
+      round: sampling.round,
+      step: steps,
+      playerId: current.id,
+      inputKey
+    });
+    sampling.onDecisionSample?.({ round: sampling.round, step: steps, playerId: current.id, inputKey, roll });
+    const choice = pickDistributionAction(adjusted, roll);
     if (!applyAction(game, current.id, choice)) return { ok: false, reason: 'engine-rejected' };
     advanceAfterAction(game);
     steps++;
@@ -471,6 +705,21 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
     : startedAt + Math.max(0, config.timeLimitMs);
   const deadlineReached = () => args.signal?.aborted || performance.now() >= deadline;
   const original = { ...args.original };
+  const memory: OpponentMemorySearchContext | undefined =
+    args.opponentMemory && typeof args.currentHand === 'number'
+      ? {
+          searcherId: args.playerId,
+          memory: args.opponentMemory,
+          currentHand: args.currentHand,
+          tuning: { ...DEFAULT_OPPONENT_MEMORY_TUNING, ...args.memoryTuning },
+          usage: {
+            adjustments: 0,
+            shifted: 0,
+            opponents: new Set<number>(),
+            references: new Map<string, TalibusMemoryReference>()
+          }
+        }
+      : undefined;
   const finish = (
     status: TalibusSearchStatus,
     reason?: TalibusSearchReason,
@@ -492,7 +741,22 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
       changed: action.action !== original.action || action.amount !== original.amount,
       samples,
       durationMs: finishedAt - startedAt,
-      ...(candidates ? { candidates } : {})
+      ...(candidates ? { candidates } : {}),
+      ...(memory
+        ? {
+            memory: {
+              adjustments: memory.usage.adjustments,
+              shifted: memory.usage.shifted,
+              opponents: [...memory.usage.opponents].sort((left, right) => left - right),
+              references: [...memory.usage.references.values()].sort(
+                (left, right) =>
+                  left.playerId - right.playerId ||
+                  left.phase.localeCompare(right.phase) ||
+                  left.stat.localeCompare(right.stat)
+              )
+            }
+          }
+        : {})
     };
   };
 
@@ -538,6 +802,11 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
   let completed = 0;
   let failure: Exclude<TalibusSearchReason, 'insufficient-samples'> | null = null;
   let timedOut = false;
+  // 传了世界种子时走确定性派生抽样（配对复核要求两侧同决策点同 roll）；
+  // 未传时保持路线一契约，继续从 args.random 取数。
+  const rollSource = args.worldSeed === undefined
+    ? legacyRollSource(args.random)
+    : deterministicRollSource(args.worldSeed);
 
   for (let round = 0; round < Math.max(0, config.rounds); round++) {
     if (deadlineReached()) {
@@ -553,14 +822,25 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
     };
     let world: TalibusWorld | null;
     try {
+      // 传了世界种子时，每轮用「世界种子基数 + 轮次」新建独立随机流：发牌只取决于局面与轮次，
+      // 不再与模拟行动共用一条流，一侧提前弃牌不会改变后续轮次的假想牌。
+      // 未传时保持路线一契约：发牌继续从调用方注入的 random 流里取数。
       world = args.sampleWorld
         ? args.sampleWorld(context)
-        : sampleTalibusWorld({
-            snapshot: visible,
-            playerId: args.playerId,
-            random: args.random,
-            rangeMode: config.rangeMode
-          });
+        : args.worldSeed === undefined
+          ? sampleTalibusWorld({
+              snapshot: visible,
+              playerId: args.playerId,
+              random: args.random,
+              rangeMode: config.rangeMode
+            })
+          : sampleTalibusWorld({
+              snapshot: visible,
+              playerId: args.playerId,
+              seed: seedFrom(args.worldSeed, round, args.playerId),
+              rangeMode: config.rangeMode
+            });
+      if (world) args.onWorld?.(round, world);
     } catch {
       failure = 'decision-error';
       break;
@@ -601,10 +881,11 @@ export async function searchTalibusAction(args: TalibusSearchArgs): Promise<Tali
         const outcome = await playToSettlement(
           simulation,
           args.infer,
-          args.random,
+          { round, source: rollSource, onDecisionSample: args.onDecisionSample },
           args.signal,
           config,
-          deadline
+          deadline,
+          memory
         );
         if (!outcome.ok) {
           if (outcome.reason === 'timeout') timedOut = true;
