@@ -29,7 +29,9 @@ function snapshot(before: PublicHandAction[]): GameStateSnapshot {
     state: 'river',
     players: [
       { id: 0, name: 'human', chips: 500, cards: [], inGame: true, isActive: true, chipsInPot: 0, hasActed: true },
-      { id: 1, name: 'bot', chips: 500, cards: [], inGame: true, isActive: true, chipsInPot: 0, hasActed: false }
+      { id: 1, name: 'bot', chips: 500, cards: [], inGame: true, isActive: true, chipsInPot: 0, hasActed: false },
+      { id: -1, name: 'Bot 1', chips: 500, cards: [], inGame: true, isActive: true, chipsInPot: 0, hasActed: false },
+      { id: -2, name: 'Bot 2', chips: 500, cards: [], inGame: true, isActive: true, chipsInPot: 0, hasActed: false }
     ],
     communityCards: [],
     pot: 100,
@@ -122,4 +124,28 @@ test('记录口径：手牌序号由调用方给出，用于新旧加权', () =>
     hand: 7
   }), true);
   assert.equal(memory.getSnapshot().lastRecordedHand, 7);
+});
+
+test('记录口径：负数的参与者 id 也能入库（联机电脑玩家用 -1、-2…）', () => {
+  const memory = new OpponentMemory();
+  const botSeat = snapshot([]);
+  // 联机的电脑玩家以负数作为牌桌参与者 id；记忆键必须与牌桌 id 一致，
+  // 否则模拟里按同一个 id 反查不到观察，联机 Talibus+ 就学不到其他 Bot。
+  assert.equal(recordPublicAction(memory, {
+    snapshot: botSeat,
+    publicActions: [action({ playerId: -1 })],
+    validActions: ['fold', 'call', 'raise'],
+    playerId: -1,
+    hand: 0
+  }), true, '负 id 的电脑玩家行动应当写入记忆');
+  assert.equal(memory.getPlayerStats(-1)?.postflop.pressure.opportunities, 1);
+
+  assert.equal(recordPublicAction(memory, {
+    snapshot: snapshot([]),
+    publicActions: [action({ playerId: -2, action: 'call' })],
+    validActions: ['fold', 'call', 'raise'],
+    playerId: -2,
+    hand: 0
+  }), true);
+  assert.deepEqual(memory.getSnapshot().players.map(player => player.playerId).sort((a, b) => a - b), [-2, -1]);
 });

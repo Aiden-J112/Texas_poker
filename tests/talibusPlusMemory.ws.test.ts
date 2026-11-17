@@ -26,6 +26,8 @@ type SearchCall = {
   pressureObservations: number;
   /** 交给搜索的记忆快照里，主动进攻观察的总条数。 */
   aggressionObservations: number;
+  /** 交给搜索的记忆快照里出现过的参与者 id（联机 Bot 为负数）。 */
+  memoryPlayerIds: number[];
 };
 
 const calls: SearchCall[] = [];
@@ -45,7 +47,8 @@ AIDecisionService.prototype.decideTalibusPlusAction = async function (snapshot, 
     memoryShifted: undefined,
     memoryReferences: undefined,
     pressureObservations,
-    aggressionObservations
+    aggressionObservations,
+    memoryPlayerIds: memory?.players.map(player => player.playerId) ?? []
   };
   calls.push(call);
   const decision = await originalPlus.call(this, snapshot, playerId, validActions, options as never);
@@ -73,23 +76,27 @@ const events: TalibusDecisionEvent[] = [];
 const server = await startWsGame({
   stageTransitionDelayMs: 5,
   talibus: {
-    // 模拟里要能出现「面对下注」：零压力时按策略下注（制造压力），面对下注时弃牌或跟注。
-    // 只有分布里同时存在 fold 与继续两类质量，对手记忆才有地方移动概率。
+    // 目标是让模拟里稳定出现「对手面对下注」的机会，并且模型分布同时含 fold 与继续两类质量。
+    // - 零压力时：既可能主动下注（制造后续压力），也可能过牌；
+    // - 面对下注时：同时给出 fold 与 call 概率，记忆才有概率质量可以移动。
+    // 若面对下注时直接给出 fold=1，分布里没有 continue 质量，调整函数会原样返回。
     infer: async input => {
       const canCheck = input.actionMask[1] === 1;
       const canCall = input.actionMask[2] === 1;
       const canFold = input.actionMask[0] === 1;
+      const raiseSlot = input.actionMask.findIndex((mask, slot) => slot >= 3 && mask === 1);
+      const output = new Float32Array(13);
+
       if (canFold && canCall && !canCheck) {
-        // 面对下注：弃牌（让压力观察有 fold 样本）。
-        return policyOutput(0);
+        // 面对下注：弃牌与跟注各占一部分，让记忆可以在这两类之间移动质量。
+        output[0] = 0.5;
+        output[2] = 0.5;
+        return output;
       }
       if (canCheck) {
-        // 零压力：有一半机会主动下注，制造后续的压力情境。
-        const raiseSlot = input.actionMask.findIndex((mask, slot) => slot >= 3 && mask === 1);
         if (raiseSlot > 0 && (++openBetCounter % 2 === 0)) {
-          const output = new Float32Array(13);
-          output[raiseSlot] = 0.6;
-          output[1] = 0.4;
+          output[raiseSlot] = 0.5;
+          output[1] = 0.5;
           return output;
         }
         return policyOutput(1);
@@ -208,6 +215,22 @@ try {
   );
   assert.equal(memoryHands.every(call => typeof call.currentHand === 'number'), true);
 
+  // 关键：联机的电脑玩家以负数 id 参与，记忆键必须与牌桌 id 一致，
+  // 否则开启记忆的座位只能学到真人、学不到另一个 Bot。
+  const trackedIds = new Set<number>();
+  for (const call of memorySeat) {
+    for (const id of call.memoryPlayerIds) trackedIds.add(id);
+  }
+  const otherBotId = botIds[1];
+  assert.ok(
+    trackedIds.has(otherBotId),
+    `开启记忆的座位应当学到另一个电脑玩家（id ${otherBotId}）的公开行动，实际记录到的 id：${[...trackedIds].join(',')}`
+  );
+  assert.ok(
+    trackedIds.has(0) || trackedIds.size > 1,
+    '记忆里应当不止行动者自身一条记录'
+  );
+
   // 关闭记忆的座位即便本桌已有观察，也从不让记忆影响模拟。
   assert.equal(
     plainSeat.every(call => call.memoryShifted === undefined || call.memoryShifted === 0),
@@ -215,32 +238,32 @@ try {
     '关闭记忆的座位没有记忆调整'
   );
 
-  // 关键证据分两层：
-  // 1) 记忆快照里确实积累了面对压力／主动进攻的观察（这是记忆能被参考的前提）；
-  // 2) 开启记忆的座位把这些观察交进了搜索。
-  // 「模拟概率被改动」取决于模拟过程中是否真的走到压力情境，
-  // 这条链路的单元级证据在 talibusMemoryAdjustment.test.ts / talibusMemoryAcceptance.test.ts，
-  // 联机侧不强行构造（构造会让用例依赖具体牌序，稳定性差）。
+  // 关键证据：开启记忆的座位在本桌已有观察后，记忆必须真的改动过模拟行动概率。
+  // 「有观察」只是前提；`shifted > 0` 才证明调整真的作用于模拟分布。
   const withPressure = memoryHands.filter(call => call.pressureObservations > 0);
   const withAggression = memoryHands.filter(call => call.aggressionObservations > 0);
-  assert.ok(
-    withAggression.length > 0,
-    '开启记忆的座位交给搜索的快照里应已有主动进攻观察'
-  );
-  assert.ok(
-    withPressure.length > 0 || withAggression.length > 0,
-    '开启记忆的座位交给搜索的快照里应已有可用观察'
-  );
+  assert.ok(withAggression.length > 0, '开启记忆的座位交给搜索的快照里应已有主动进攻观察');
+  assert.ok(withPressure.length > 0, '开启记忆的座位交给搜索的快照里应已有面对压力的观察');
 
-  // 若本批牌局真的产生了模拟调整，就顺带校验参考信息同步出现。
   const shiftedCalls = memorySeat.filter(call => (call.memoryShifted ?? 0) > 0);
+  assert.ok(
+    shiftedCalls.length > 0,
+    `开启记忆的 Talibus+ 座位应至少有一次记忆真的调整了模拟行动概率（收到快照 ${memoryHands.length} 次，`
+    + `其中含压力观察 ${withPressure.length} 次、进攻观察 ${withAggression.length} 次）`
+  );
   for (const call of shiftedCalls) {
     assert.ok((call.memoryReferences ?? 0) > 0, '发生模拟调整时应同时给出被参考的对手倾向');
   }
+  // 关闭记忆的座位从头到尾都不能出现调整。
+  assert.equal(
+    plainSeat.every(call => (call.memoryShifted ?? 0) === 0),
+    true,
+    '关闭记忆的座位从未出现模拟调整'
+  );
 
   console.log(
-    `PASS 联机 Talibus+ 记忆装配：两座位均搜索，仅开启座位传记忆（${memoryHands.length}/${memorySeat.length}），`
-    + `快照含压力观察 ${withPressure.length} 次／进攻观察 ${withAggression.length} 次，`
+    `PASS 联机 Talibus+ 记忆：两座位均搜索，仅开启座位传记忆（${memoryHands.length}/${memorySeat.length}），`
+    + `快照含压力观察 ${withPressure.length} 次、进攻观察 ${withAggression.length} 次，`
     + `模拟调整 ${shiftedCalls.length} 次，共 ${events.length} 次决策`
   );
 } finally {

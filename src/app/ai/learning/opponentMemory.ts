@@ -190,11 +190,14 @@ export class OpponentMemory {
   /**
    * 记录一次真实公开行动。返回是否产生了观察样本。
    * 调用方必须先确认该行动已写入公开行动日志且仅执行一次。
+   *
+   * `playerId` 是牌桌参与者 id，可以为负数：联机的电脑玩家用 `-1`、`-2`…
+   * 作为参与者 id，记忆键必须与牌桌 id 一致，搜索的模拟决策才能按同一个 id 反查。
    */
   record(event: OpponentMemoryEvent): boolean {
     const street = opponentMemoryStreet(event.street);
     if (!street) return false;
-    if (!Number.isSafeInteger(event.playerId) || event.playerId < 0) return false;
+    if (!Number.isSafeInteger(event.playerId)) return false;
     if (!Number.isSafeInteger(event.hand) || event.hand < 0) return false;
     if (!Number.isFinite(event.amountToCall) || event.amountToCall < 0) return false;
     if (!Number.isFinite(event.potBeforeAction) || event.potBeforeAction < 0) return false;

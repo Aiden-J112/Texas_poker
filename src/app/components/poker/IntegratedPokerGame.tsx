@@ -225,6 +225,147 @@ const initialGameState: GameStateData = {
   showdownReason: null
 };
 
+/** 与服务端一致的大厅默认值：3 座 1 个电脑，档位为普通 Talibus，记忆全部关闭。 */
+const DEFAULT_SEAT_COUNT = 3;
+const DEFAULT_BOT_COUNT = 1;
+
+interface BotSetupFieldsProps {
+  seatCount: number;
+  botCount: number;
+  botProfiles: BotProfileId[];
+  memorySeats: boolean[];
+  /** 房间已建立后只有房主可改；建房前表单所有人都可改。 */
+  editable: boolean;
+  onSeatCountChange: (value: number) => void;
+  onBotCountChange: (value: number) => void;
+  onBotProfileChange: (index: number, value: string) => void;
+  onAllBotProfilesChange: (value: string) => void;
+  onMemorySeatChange: (index: number, enabled: boolean) => void;
+}
+
+/**
+ * 座位数、电脑数量、逐座位档位与「对手记忆」开关。
+ *
+ * 建房前表单与房间大厅共用同一份控件，避免「必须先建房才能调整档位与记忆」，
+ * 也保证两处的语义（哪些座位能开记忆、默认关闭）只有一处实现。
+ */
+const BotSetupFields: React.FC<BotSetupFieldsProps> = ({
+  seatCount,
+  botCount,
+  botProfiles,
+  memorySeats,
+  editable,
+  onSeatCountChange,
+  onBotCountChange,
+  onBotProfileChange,
+  onAllBotProfilesChange,
+  onMemorySeatChange
+}) => (
+  <>
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="flex flex-col gap-2">
+        <label htmlFor="seat-count" className="text-xs uppercase tracking-widest text-slate-300">Seats</label>
+        <select
+          id="seat-count"
+          value={seatCount}
+          onChange={event => onSeatCountChange(Number(event.target.value))}
+          disabled={!editable}
+          className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
+        >
+          {[2, 3, 4, 5, 6].map(count => (
+            <option key={count} value={count}>
+              {count}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <label htmlFor="bot-count" className="text-xs uppercase tracking-widest text-slate-300">Bots</label>
+        <select
+          id="bot-count"
+          value={botCount}
+          onChange={event => onBotCountChange(Number(event.target.value))}
+          disabled={!editable}
+          className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
+        >
+          {Array.from({ length: seatCount }, (_, index) => index).map(count => (
+            <option key={count} value={count}>
+              {count}
+            </option>
+          ))}
+        </select>
+      </div>
+    </div>
+
+    <div className="mt-4 flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs uppercase tracking-widest text-slate-300">Bot 档位</span>
+        <label className="flex items-center gap-2 text-xs text-slate-300">
+          全部设为
+          <select
+            aria-label="全部设为"
+            value=""
+            disabled={!editable || botCount === 0}
+            onChange={event => {
+              if (event.target.value) onAllBotProfilesChange(event.target.value);
+            }}
+            className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
+          >
+            <option value="">选择档位</option>
+            {Object.entries(BOT_PROFILE_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {botCount === 0 ? (
+        <div className="text-xs text-slate-400">当前没有电脑玩家，增加后第一个默认为 Talibus。</div>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+          {Array.from({ length: botCount }, (_, index) => {
+            const profileId = botProfiles[index] ?? 'simple';
+            const memorySupported = profileId === 'talibus-plus';
+            return (
+              <div key={`bot-profile-${index}`} className="flex flex-col gap-1">
+                <label htmlFor={`bot-profile-${index}`} className="text-xs text-slate-300">Bot {index + 1}</label>
+                <select
+                  id={`bot-profile-${index}`}
+                  aria-label={`Bot ${index + 1} 策略`}
+                  value={profileId}
+                  onChange={event => onBotProfileChange(index, event.target.value)}
+                  disabled={!editable}
+                  className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
+                >
+                  {Object.entries(BOT_PROFILE_LABELS).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+                <label
+                  className={`flex items-center gap-2 text-xs ${memorySupported ? 'text-slate-300' : 'text-slate-500'}`}
+                  title={memorySupported ? '按座位启用对手记忆，默认关闭' : '只有 Talibus+ 座位支持对手记忆'}
+                >
+                  <input
+                    type="checkbox"
+                    id={`bot-memory-${index}`}
+                    aria-label={`Bot ${index + 1} 对手记忆`}
+                    checked={memorySeats[index] === true && memorySupported}
+                    disabled={!editable || !memorySupported}
+                    onChange={event => onMemorySeatChange(index, event.target.checked)}
+                    className="h-3.5 w-3.5 accent-yellow-400 disabled:opacity-40"
+                  />
+                  对手记忆
+                </label>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  </>
+);
+
 const NEXT_HAND_DURATION_MS = 10_000;
 // The 100 × 52 frame leaves four pixels around the 92 × 44 pill.
 // Start at top center and trace clockwise so the shrinking endpoint retreats counterclockwise.
@@ -298,9 +439,9 @@ export const IntegratedPokerGame: React.FC = () => {
   const [hostId, setHostId] = useState<number | null>(null);
   const [roomPlayers, setRoomPlayers] = useState<RoomPlayer[]>([]);
   const [gameState, setGameState] = useState<GameStateData>(initialGameState);
-  const [seatCount, setSeatCount] = useState(3);
-  const [botCount, setBotCount] = useState(1);
-  const [botProfiles, setBotProfiles] = useState<BotProfileId[]>(() => resizeBotProfiles(undefined, 1));
+  const [seatCount, setSeatCount] = useState(DEFAULT_SEAT_COUNT);
+  const [botCount, setBotCount] = useState(DEFAULT_BOT_COUNT);
+  const [botProfiles, setBotProfiles] = useState<BotProfileId[]>(() => resizeBotProfiles(undefined, DEFAULT_BOT_COUNT));
   const [memorySeats, setMemorySeats] = useState<boolean[]>(() => []);
   const [nickname, setNickname] = useState('');
   const [joinCode, setJoinCode] = useState('');
@@ -313,6 +454,10 @@ export const IntegratedPokerGame: React.FC = () => {
 
   const isHost = playerId !== null && hostId === playerId;
 
+  /**
+   * 回到大厅：房间相关的一切都复位，包括座位数、电脑数量、档位与逐座位记忆开关。
+   * 否则退出上一桌后再建房会带入上一桌的设置（包括别人桌上的记忆开关）。
+   */
   const resetRoom = useCallback((message: string | null = null) => {
     setRoomCode(null);
     setRoomPlayers([]);
@@ -322,6 +467,10 @@ export const IntegratedPokerGame: React.FC = () => {
     setMembershipId(null);
     setErrorMessage(message);
     setCopyStatus(null);
+    setSeatCount(DEFAULT_SEAT_COUNT);
+    setBotCount(DEFAULT_BOT_COUNT);
+    setBotProfiles(resizeBotProfiles(undefined, DEFAULT_BOT_COUNT));
+    setMemorySeats([]);
   }, []);
 
   const sendMessage = useCallback((message: ClientMessage) => {
@@ -932,6 +1081,23 @@ export const IntegratedPokerGame: React.FC = () => {
                 </div>
               </div>
 
+              <div className="mt-6 border-t border-white/10 pt-4">
+                <div className="text-xs uppercase tracking-widest text-slate-300 mb-1">建房设置</div>
+                <p className="mb-3 text-xs text-slate-400">创建房间时按这里的设置开局，默认 3 座 1 个普通 Talibus、记忆全部关闭。</p>
+                <BotSetupFields
+                  seatCount={seatCount}
+                  botCount={botCount}
+                  botProfiles={botProfiles}
+                  memorySeats={memorySeats}
+                  editable
+                  onSeatCountChange={handleSeatCountChange}
+                  onBotCountChange={handleBotCountChange}
+                  onBotProfileChange={handleBotProfileChange}
+                  onAllBotProfilesChange={handleAllBotProfilesChange}
+                  onMemorySeatChange={handleMemorySeatChange}
+                />
+              </div>
+
               <div className="mt-6 flex items-center gap-3">
                 <button
                   onClick={handleCreateRoom}
@@ -978,107 +1144,18 @@ export const IntegratedPokerGame: React.FC = () => {
                 </div>
               )}
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="flex flex-col gap-2">
-                  <label htmlFor="seat-count" className="text-xs uppercase tracking-widest text-slate-300">Seats</label>
-                  <select
-                    id="seat-count"
-                    value={seatCount}
-                    onChange={event => handleSeatCountChange(Number(event.target.value))}
-                    disabled={!isHost}
-                    className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
-                  >
-                    {[2, 3, 4, 5, 6].map(count => (
-                      <option key={count} value={count}>
-                        {count}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="flex flex-col gap-2">
-                  <label htmlFor="bot-count" className="text-xs uppercase tracking-widest text-slate-300">Bots</label>
-                  <select
-                    id="bot-count"
-                    value={botCount}
-                    onChange={event => handleBotCountChange(Number(event.target.value))}
-                    disabled={!isHost}
-                    className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
-                  >
-                    {Array.from({ length: seatCount }, (_, index) => index).map(count => (
-                      <option key={count} value={count}>
-                        {count}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="mt-4 flex flex-col gap-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs uppercase tracking-widest text-slate-300">Bot 档位</span>
-                  <label className="flex items-center gap-2 text-xs text-slate-300">
-                    全部设为
-                    <select
-                      aria-label="全部设为"
-                      value=""
-                      disabled={!isHost || botCount === 0}
-                      onChange={event => {
-                        if (event.target.value) handleAllBotProfilesChange(event.target.value);
-                      }}
-                      className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
-                    >
-                      <option value="">选择档位</option>
-                      {Object.entries(BOT_PROFILE_LABELS).map(([value, label]) => (
-                        <option key={value} value={value}>{label}</option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-
-                {botCount === 0 ? (
-                  <div className="text-xs text-slate-400">当前没有电脑玩家，增加后第一个默认为 Talibus。</div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-                    {Array.from({ length: botCount }, (_, index) => {
-                      const profileId = botProfiles[index] ?? 'simple';
-                      const memorySupported = profileId === 'talibus-plus';
-                      return (
-                        <div key={`bot-profile-${index}`} className="flex flex-col gap-1">
-                          <label htmlFor={`bot-profile-${index}`} className="text-xs text-slate-300">Bot {index + 1}</label>
-                          <select
-                            id={`bot-profile-${index}`}
-                            aria-label={`Bot ${index + 1} 策略`}
-                            value={profileId}
-                            onChange={event => handleBotProfileChange(index, event.target.value)}
-                            disabled={!isHost}
-                            className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
-                          >
-                            {Object.entries(BOT_PROFILE_LABELS).map(([value, label]) => (
-                              <option key={value} value={value}>{label}</option>
-                            ))}
-                          </select>
-                          <label
-                            className={`flex items-center gap-2 text-xs ${memorySupported ? 'text-slate-300' : 'text-slate-500'}`}
-                            title={memorySupported ? '按座位启用对手记忆，默认关闭' : '只有 Talibus+ 座位支持对手记忆'}
-                          >
-                            <input
-                              type="checkbox"
-                              id={`bot-memory-${index}`}
-                              aria-label={`Bot ${index + 1} 对手记忆`}
-                              checked={memorySeats[index] === true && memorySupported}
-                              disabled={!isHost || !memorySupported}
-                              onChange={event => handleMemorySeatChange(index, event.target.checked)}
-                              className="h-3.5 w-3.5 accent-yellow-400 disabled:opacity-40"
-                            />
-                            对手记忆
-                          </label>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              <BotSetupFields
+                seatCount={seatCount}
+                botCount={botCount}
+                botProfiles={botProfiles}
+                memorySeats={memorySeats}
+                editable={isHost}
+                onSeatCountChange={handleSeatCountChange}
+                onBotCountChange={handleBotCountChange}
+                onBotProfileChange={handleBotProfileChange}
+                onAllBotProfilesChange={handleAllBotProfilesChange}
+                onMemorySeatChange={handleMemorySeatChange}
+              />
 
               <div className="mt-4 text-sm text-slate-200">
                 当前玩家：{displayPlayers.map(player => player.name).join(' / ') || '等待加入'}

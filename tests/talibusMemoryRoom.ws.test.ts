@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { AIDecisionService } from '../src/app/ai/engine/AIDecisionService';
+import type { OpponentMemorySnapshot } from '../src/app/ai/learning/opponentMemory';
 import { GameClient, startWsGame } from './helpers/wsGame';
 
 /**
@@ -7,8 +9,32 @@ import { GameClient, startWsGame } from './helpers/wsGame';
  *
  * 覆盖：同房间跨手累积、不同房间互不共享、新建房间从空记忆开始，
  * 以及开局后配置锁定。记录口径（只有写入公开行动日志的行动才计数）
- * 的单元级断言在 `talibusOpponentMemory.test.ts`。
+ * 的单元级断言在 `publicActionMemory.test.ts`。
  */
+
+/** 每次搜索收到的记忆快照，按座位累计观察条数。 */
+type MemoryProbe = { playerId: number; players: number; pressure: number; aggression: number };
+const probes: MemoryProbe[] = [];
+const originalPlus = AIDecisionService.prototype.decideTalibusPlusAction;
+AIDecisionService.prototype.decideTalibusPlusAction = function (snapshot, playerId, validActions, options) {
+  const memory = (options as { opponentMemory?: OpponentMemorySnapshot }).opponentMemory;
+  if (memory) {
+    probes.push({
+      playerId,
+      players: memory.players.length,
+      pressure: memory.players.reduce(
+        (sum, player) => sum + player.preflop.pressure.observations.length + player.postflop.pressure.observations.length,
+        0
+      ),
+      aggression: memory.players.reduce(
+        (sum, player) => sum + player.preflop.aggression.observations.length + player.postflop.aggression.observations.length,
+        0
+      )
+    });
+  }
+  return originalPlus.call(this, snapshot, playerId, validActions, options as never);
+};
+
 const poker = await startWsGame({
   stageTransitionDelayMs: 5,
   talibus: {
@@ -113,12 +139,34 @@ try {
     openingB.state.players.filter((player: any) => player.isAI).map((player: any) => player.memoryEnabled),
     [true, false]
   );
-  assert.notDeepEqual(
-    openingB.state.players.map((player: any) => player.id),
-    openingA.state.players.map((player: any) => player.id),
-    '两个房间的参与者 id 不同，记忆键天然按房间隔离'
-  );
+
+  // 直接检查观察数据：房间 B 的搜索只能看到本房间自己的少量观察，
+  // 而房间 A 已经打了两手、累积了明显更多的观察；两者不共享。
+  const probesBeforeB = probes.length;
   assert.equal(await playHands(hostB, 1), 1, '房间 B 也能正常推进');
+  const firstProbeB = probes[probesBeforeB];
+  assert.ok(firstProbeB, '房间 B 至少产生一次带记忆的搜索');
+  // 第一手开桌时记忆是空的，观察只会来自本手已经发生的公开行动（≤ 几个座位）。
+  assert.ok(
+    firstProbeB.players <= 2,
+    `房间 B 第一手只可能有本桌自己的少量记录（actual ${firstProbeB.players} 个座位）`
+  );
+
+  // 房间 A 在此期间已经打了两手，它的观察条数必然大于 B 的起点。
+  const probesForA = probes.filter(probe => probe.playerId === botIdsA[0]);
+  assert.ok(probesForA.length > 0, '房间 A 也产生过带记忆的搜索');
+  const lastA = probesForA[probesForA.length - 1];
+  assert.ok(
+    lastA.pressure + lastA.aggression > 0,
+    `房间 A 应当跨手累积了观察（actual ${lastA.pressure}+${lastA.aggression}）`
+  );
+  assert.ok(
+    firstProbeB.pressure + firstProbeB.aggression < lastA.pressure + lastA.aggression,
+    `房间 B 的起点观察（${firstProbeB.pressure + firstProbeB.aggression}）应当少于房间 A 累积后的观察（${lastA.pressure + lastA.aggression}）`
+  );
+  // 注意：不同房间的 Bot id 可以相同（每个房间各自从 -1 开始分配），
+  // 隔离不依赖 id 唯一，而依赖「每个房间持有自己的 OpponentMemory 实例」。
+  // 因此这里验证的是观察数量与房间对象绑定，而不是 id 不同。
 
   // 座位重新配置后，B 房间仍保留自己的开关。
   const reconfigAt = hostB.messages.length;
@@ -153,8 +201,31 @@ try {
   assert.notEqual(rebuilt.membershipId, roomA.membershipId, '重建房间是新的入座');
   assert.deepEqual(rebuilt.memorySeats, [true, false]);
 
+  // 重建的房间同样从空观察开始：上一桌的观察不会跟着走到新房间。
+  const probesBeforeRebuilt = probes.length;
+  hostA.send({ type: 'start_game' });
+  await hostA.waitFor(message => message.type === 'game_state');
+  assert.equal(await playHands(hostA, 1), 1, '重建的房间也能推进');
+  const rebuiltProbes = probes.slice(probesBeforeRebuilt);
+  assert.ok(rebuiltProbes.length > 0, '重建的房间产生过带记忆的搜索');
+  // 重建房间看到的只是本手自己的少量记录，不可能是上一桌累积的量。
+  assert.ok(
+    rebuiltProbes[0].players <= 2,
+    `重建房间第一手只可能有本桌自己的少量记录（actual ${rebuiltProbes[0].players} 个座位）`
+  );
+  assert.ok(
+    rebuiltProbes[0].pressure + rebuiltProbes[0].aggression < lastA.pressure + lastA.aggression,
+    `重建房间的起点观察（${rebuiltProbes[0].pressure + rebuiltProbes[0].aggression}）应当少于上一桌累积的观察（${lastA.pressure + lastA.aggression}）`
+  );
+  // 而先前那个房间 A 的确累积过观察，两者形成对照。
+  assert.ok(
+    (lastA.pressure + lastA.aggression) > 0,
+    '原房间 A 累积过观察，重建房间却没有继承'
+  );
+
   console.log(
-    `PASS 房间级记忆：跨手累积、房间 A(${roomA.code}) 与 B(${roomB.code}) 隔离、重建房间从空开始`
+    `PASS 房间级记忆：跨手累积（A 累计 ${lastA.pressure + lastA.aggression} 条）、`
+    + `A(${roomA.code}) 与 B(${roomB.code}) 隔离、重建房间从空观察开始`
   );
 } finally {
   await poker.close();
