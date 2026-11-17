@@ -1,21 +1,43 @@
 import type { BotProfileId } from '../config/aiProfiles';
 import type { OpponentMemorySnapshot } from '../learning/opponentMemory';
 
-/** 逐座位「对手记忆」开关，按 Bot 槽位排列；默认全部关闭。 */
-export function normalizeMemorySeats(seats: readonly boolean[] | undefined, botCount: number): boolean[] {
-  const count = Math.max(0, Math.floor(botCount));
-  return Array.from({ length: count }, (_, index) => seats?.[index] === true);
+/**
+ * 按槽位顺序把记忆开关与档位对齐，单机与联机共用这一处归一化。
+ *
+ * 未传、非布尔或长度不足的槽位按关闭处理；非 Talibus+ 座位一律归一化为关闭，
+ * 服务端因此不需要信任客户端送来的开关。
+ */
+export function normalizeMemorySeatsForProfiles(
+  seats: unknown,
+  profiles: readonly BotProfileId[]
+): boolean[] {
+  return profiles.map((profile, index) =>
+    profile === 'talibus-plus' && Array.isArray(seats) && seats[index] === true);
 }
 
-/** 只有显式开启记忆的 Talibus+ 座位才允许把记忆带入搜索。 */
+/**
+ * 只有显式开启记忆的 Talibus+ 座位才允许把记忆带入搜索。
+ *
+ * 单机按 `playerId - 1` 映射槽位；联机的 Bot 参与者 id 从 -1 递减、
+ * 与槽位同序，用 `isMemoryEnabledForSlot` 更直接。
+ */
 export function isMemoryEnabledForSeat(
   seats: readonly boolean[],
   botProfile: BotProfileId,
   playerId: number
 ): boolean {
   if (botProfile !== 'talibus-plus') return false;
-  const index = playerId - 1;
-  return index >= 0 && seats[index] === true;
+  return isMemoryEnabledForSlot(seats, botProfile, playerId - 1);
+}
+
+/** 按 Bot 槽位序号判断（联机座位号不是从 0 起的连续 Bot 编号）。 */
+export function isMemoryEnabledForSlot(
+  seats: readonly boolean[],
+  botProfile: BotProfileId,
+  slotIndex: number
+): boolean {
+  if (botProfile !== 'talibus-plus') return false;
+  return slotIndex >= 0 && seats[slotIndex] === true;
 }
 
 /**

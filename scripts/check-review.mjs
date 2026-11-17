@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 
+// `npm run check` 里本回归紧接前后端构建之后运行，机器负载高于单独执行时。
+// 单次按钮等待给足余量，避免把「构建后的短暂卡顿」误报成流程失败（与 check-responsive 的 60 秒导航上限同口径）。
+const ACTION_TIMEOUT_MS = Number(process.env.REVIEW_ACTION_TIMEOUT_MS) || 20_000;
+
 async function reachable(locator) {
   await locator.scrollIntoViewIfNeeded();
   const box = await locator.evaluate(element => {
@@ -59,9 +63,9 @@ export async function checkReviewScenario({ scenario, urls, output, results, err
         const finishHand = async () => {
           const action = page.getByRole('button', { name: /^(Check|Call \d+( \(All-in\))?)$/, exact: true, disabled: false });
           for (let step = 0; step < 12; step++) {
-            await action.or(settlement).first().waitFor({ timeout: 5000 });
+            await action.or(settlement).first().waitFor({ timeout: ACTION_TIMEOUT_MS });
             if (await settlement.isVisible()) return;
-            await action.click({ timeout: 5000 });
+            await action.click({ timeout: ACTION_TIMEOUT_MS });
           }
           throw new Error('Timed out completing browser hand');
         };

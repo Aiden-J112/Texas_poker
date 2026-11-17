@@ -22,6 +22,8 @@ interface PlayerProps {
   isDealer?: boolean; // 新增：庄家标记
   gameStage?: string; // 新增：游戏阶段
   botProfile?: BotProfileId;
+  /** 该 AI 座位是否开启对手记忆（只有 Talibus+ 座位可能为 true）。 */
+  memoryEnabled?: boolean;
 }
 
 export const Player: React.FC<PlayerProps> = ({ 
@@ -39,13 +41,14 @@ export const Player: React.FC<PlayerProps> = ({
   handDescription,
   isDealer = false,
   gameStage,
-  botProfile
+  botProfile,
+  memoryEnabled = false
 }) => {
   const shouldShowBacks = !isSittingOut && (!isDeparted || isActive) && !isMe && gameStage && gameStage !== 'idle';
   const missingCardCount = Math.max(0, 2 - cards.length);
 
   return (
-    <div role="group" data-is-me={isMe} aria-label={`${name}，筹码 ${chips}${botProfile ? `，档位 ${getBotProfileLabel(botProfile)}` : ''}${isCurrentTurn ? '，当前行动者' : ''}`} className={clsx("poker-player flex flex-col items-center gap-2 transition-all duration-300", !isActive && "opacity-50 grayscale")}>
+    <div role="group" data-is-me={isMe} aria-label={`${name}，筹码 ${chips}${botProfile ? `，档位 ${getBotProfileLabel(botProfile)}` : ''}${memoryEnabled ? '，对手记忆开启' : ''}${isCurrentTurn ? '，当前行动者' : ''}`} className={clsx("poker-player flex flex-col items-center gap-2 transition-all duration-300", !isActive && "opacity-50 grayscale")}>
       
       {/* Cards */}
       <div className="poker-player-cards flex -space-x-4 mb-2">
@@ -100,6 +103,14 @@ export const Player: React.FC<PlayerProps> = ({
             {botProfile && (
               <span className="mt-0.5 self-start rounded bg-slate-700/80 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-slate-200">
                 {getBotProfileLabel(botProfile)}
+              </span>
+            )}
+            {memoryEnabled && (
+              <span
+                data-testid="seat-memory-badge"
+                className="mt-0.5 self-start rounded bg-emerald-600/80 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-50"
+              >
+                对手记忆
               </span>
             )}
             <div className="flex items-center gap-1 text-yellow-400 text-xs">

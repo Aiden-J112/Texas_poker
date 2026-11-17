@@ -14,7 +14,8 @@ try {
   const guest = await GameClient.connect(poker.url);
   host.send({ type: 'create_room', seatCount: 6, botCount: 4, botProfile: 'talibus' });
   const joined = await host.waitFor(message => message.type === 'room_joined');
-  assert.deepEqual(joined.botProfiles, ['simple', 'simple', 'simple', 'simple'], 'legacy botProfile is ignored');
+  // 旧字段 `botProfile` 仍被忽略；缺省档位走大厅语义（普通 Talibus），不是协议补齐的 simple。
+  assert.deepEqual(joined.botProfiles, ['talibus', 'talibus', 'talibus', 'talibus'], 'legacy botProfile is ignored, lobby default applies');
 
   host.send({ type: 'configure_room', seatCount: 6, botCount: 4, botProfiles: ['talibus', 'talibus', 'talibus', 'talibus'] });
   const configured = await host.waitFor(message => message.type === 'room_state' && message.botProfiles.every(profile => profile === 'talibus'));

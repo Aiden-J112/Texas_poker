@@ -8,6 +8,7 @@ import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
 import { BOT_PROFILE_LABELS, type BotProfileId, normalizeBotProfileId, resizeBotProfiles } from '@/app/ai/config/aiProfiles';
+import { normalizeMemorySeatsForProfiles } from '@/app/ai/talibus/memorySeatPolicy';
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
 
 const { Hand } = pokersolver;
@@ -17,9 +18,9 @@ type GameStage = 'idle' | 'pre-flop' | 'flop' | 'turn' | 'river' | 'showdown';
 type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 
 type ServerMessage =
-  | { type: 'room_joined'; code: string; playerId: number; membershipId: number; hostId: number; seatCount: number; botCount: number; botProfiles: BotProfileId[] }
-  | { type: 'room_state'; code: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotProfileId[]; players: RoomPlayer[] }
-  | { type: 'game_state'; code: string; seatCount: number; botCount: number; botProfiles: BotProfileId[]; serverTime: number; state: Omit<GameStateData, 'serverTime'> }
+  | { type: 'room_joined'; code: string; playerId: number; membershipId: number; hostId: number; seatCount: number; botCount: number; botProfiles: BotProfileId[]; memorySeats: boolean[] }
+  | { type: 'room_state'; code: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotProfileId[]; memorySeats: boolean[]; players: RoomPlayer[] }
+  | { type: 'game_state'; code: string; seatCount: number; botCount: number; botProfiles: BotProfileId[]; memorySeats: boolean[]; serverTime: number; state: Omit<GameStateData, 'serverTime'> }
   | { type: 'error'; message: string }
   | { type: 'room_closed'; message: string }
   | { type: 'room_left' }
@@ -27,10 +28,10 @@ type ServerMessage =
 
 type ClientMessage =
   | { type: 'set_name'; name: string }
-  | { type: 'create_room'; seatCount?: number; botCount?: number; botProfiles?: BotProfileId[] }
+  | { type: 'create_room'; seatCount?: number; botCount?: number; botProfiles?: BotProfileId[]; memorySeats?: boolean[] }
   | { type: 'join_room'; code: string }
   | { type: 'leave_room'; membershipId: number }
-  | { type: 'configure_room'; seatCount: number; botCount: number; botProfiles?: BotProfileId[] }
+  | { type: 'configure_room'; seatCount: number; botCount: number; botProfiles?: BotProfileId[]; memorySeats?: boolean[] }
   | { type: 'start_game'; handNumber?: number }
   | { type: 'show_hand'; code: string; handNumber: number }
   | { type: 'player_action'; action: 'fold' | 'check' | 'call' | 'raise'; amount?: number };
@@ -41,6 +42,7 @@ interface RoomPlayer {
   isAI: boolean;
   seatIndex: number;
   botProfile?: BotProfileId;
+  memoryEnabled?: boolean;
 }
 
 interface PlayerState {
@@ -55,6 +57,7 @@ interface PlayerState {
   isDealer?: boolean;
   seatIndex: number;
   botProfile?: BotProfileId;
+  memoryEnabled?: boolean;
 }
 
 interface FlyingChip {
@@ -90,6 +93,7 @@ interface GameStateData {
     position: string;
     seatIndex: number;
     botProfile?: BotProfileId;
+    memoryEnabled?: boolean;
   }>;
   communityCards: CardType[];
   pot: number;
@@ -111,6 +115,8 @@ interface GameStateData {
   canHumanAct: boolean;
   humanValidActions: string[];
   botProfiles: BotProfileId[];
+  /** 逐座位记忆开关，与 `botProfiles` 同序；只有 Talibus+ 座位可能为 true。 */
+  memorySeats: boolean[];
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
 }
@@ -214,6 +220,7 @@ const initialGameState: GameStateData = {
   canHumanAct: false,
   humanValidActions: [],
   botProfiles: resizeBotProfiles(undefined, 1),
+  memorySeats: [],
   showdownWinnerId: null,
   showdownReason: null
 };
@@ -294,6 +301,7 @@ export const IntegratedPokerGame: React.FC = () => {
   const [seatCount, setSeatCount] = useState(3);
   const [botCount, setBotCount] = useState(1);
   const [botProfiles, setBotProfiles] = useState<BotProfileId[]>(() => resizeBotProfiles(undefined, 1));
+  const [memorySeats, setMemorySeats] = useState<boolean[]>(() => []);
   const [nickname, setNickname] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -366,6 +374,7 @@ export const IntegratedPokerGame: React.FC = () => {
           setSeatCount(message.seatCount);
           setBotCount(message.botCount);
           setBotProfiles(message.botProfiles ?? []);
+          setMemorySeats(message.memorySeats ?? []);
           setErrorMessage(null);
           setCopyStatus(null);
           return;
@@ -375,6 +384,7 @@ export const IntegratedPokerGame: React.FC = () => {
           setSeatCount(message.seatCount);
           setBotCount(message.botCount);
           setBotProfiles(message.botProfiles ?? []);
+          setMemorySeats(message.memorySeats ?? []);
           setGameState(prev => {
             if (prev.stage !== 'idle') {
               return prev;
@@ -382,6 +392,7 @@ export const IntegratedPokerGame: React.FC = () => {
             return {
               ...prev,
               botProfiles: message.botProfiles ?? [],
+              memorySeats: message.memorySeats ?? [],
               players: (message.players || []).map(player => ({
                 id: player.id,
                 name: player.name,
@@ -395,7 +406,8 @@ export const IntegratedPokerGame: React.FC = () => {
                 isAI: player.isAI,
                 position: `Seat ${player.seatIndex + 1}`,
                 seatIndex: player.seatIndex,
-                botProfile: player.botProfile
+                botProfile: player.botProfile,
+                memoryEnabled: player.memoryEnabled
               }))
             };
           });
@@ -404,6 +416,7 @@ export const IntegratedPokerGame: React.FC = () => {
           setSeatCount(message.seatCount);
           setBotCount(message.botCount);
           setBotProfiles(message.botProfiles ?? []);
+          setMemorySeats(message.memorySeats ?? []);
           setGameState({ ...message.state, serverTime: message.serverTime });
           return;
         case 'error':
@@ -467,7 +480,8 @@ export const IntegratedPokerGame: React.FC = () => {
       isAI: player.isAI,
       position: `Seat ${player.seatIndex + 1}`,
       seatIndex: player.seatIndex,
-      botProfile: player.botProfile
+      botProfile: player.botProfile,
+      memoryEnabled: player.memoryEnabled
     }));
   }, [gameState.players, roomPlayers]);
 
@@ -488,7 +502,8 @@ export const IntegratedPokerGame: React.FC = () => {
         isDealer: player.isDealer || false,
         seatIndex: relativeSeat,
         position: getPositionByIndex(relativeSeat, seatCount),
-        botProfile: player.botProfile
+        botProfile: player.botProfile,
+        memoryEnabled: player.memoryEnabled
       };
     });
   }, [displayPlayers, playerId, seatCount]);
@@ -575,7 +590,7 @@ export const IntegratedPokerGame: React.FC = () => {
     if (nickname.trim()) {
       sendMessage({ type: 'set_name', name: nickname.trim() });
     }
-    sendMessage({ type: 'create_room', seatCount, botCount, botProfiles });
+    sendMessage({ type: 'create_room', seatCount, botCount, botProfiles, memorySeats });
   };
 
   const handleJoinRoom = () => {
@@ -633,38 +648,69 @@ export const IntegratedPokerGame: React.FC = () => {
     setCopyStatus('复制失败，请手动记录房间号');
   }, [roomCode]);
 
+  /**
+   * 房间配置的唯一出口：座位数、电脑数量、档位与逐座位记忆开关总是一起送，
+   * 避免四个 handler 各写一遍消息体而漏掉某个字段。
+   */
+  const sendConfigure = useCallback((overrides: {
+    seatCount?: number;
+    botCount?: number;
+    botProfiles?: BotProfileId[];
+    memorySeats?: boolean[];
+  } = {}) => {
+    if (!isHost) return;
+    sendMessage({
+      type: 'configure_room',
+      seatCount: overrides.seatCount ?? seatCount,
+      botCount: overrides.botCount ?? botCount,
+      botProfiles: overrides.botProfiles ?? botProfiles,
+      memorySeats: overrides.memorySeats ?? memorySeats
+    });
+  }, [botCount, botProfiles, isHost, memorySeats, seatCount, sendMessage]);
+
   const handleSeatCountChange = (value: number) => {
+    const nextProfiles = resizeBotProfiles(botProfiles, botCount);
+    const nextMemorySeats = normalizeMemorySeatsForProfiles(memorySeats, nextProfiles);
     setSeatCount(value);
-    if (isHost) {
-      sendMessage({ type: 'configure_room', seatCount: value, botCount, botProfiles });
-    }
+    setBotProfiles(nextProfiles);
+    setMemorySeats(nextMemorySeats);
+    sendConfigure({ seatCount: value, botProfiles: nextProfiles, memorySeats: nextMemorySeats });
   };
 
   const handleBotCountChange = (value: number) => {
     const nextProfiles = resizeBotProfiles(botProfiles, value);
+    const nextMemorySeats = normalizeMemorySeatsForProfiles(memorySeats, nextProfiles);
     setBotCount(value);
     setBotProfiles(nextProfiles);
-    if (isHost) {
-      sendMessage({ type: 'configure_room', seatCount, botCount: value, botProfiles: nextProfiles });
-    }
+    setMemorySeats(nextMemorySeats);
+    sendConfigure({ botCount: value, botProfiles: nextProfiles, memorySeats: nextMemorySeats });
   };
 
   const handleBotProfileChange = (index: number, value: string) => {
     const nextProfiles = resizeBotProfiles(botProfiles, botCount).map((profile, slot) =>
       slot === index ? normalizeBotProfileId(value) : profile);
+    const nextMemorySeats = normalizeMemorySeatsForProfiles(memorySeats, nextProfiles);
     setBotProfiles(nextProfiles);
-    if (isHost) {
-      sendMessage({ type: 'configure_room', seatCount, botCount, botProfiles: nextProfiles });
-    }
+    setMemorySeats(nextMemorySeats);
+    sendConfigure({ botProfiles: nextProfiles, memorySeats: nextMemorySeats });
   };
 
   const handleAllBotProfilesChange = (value: string) => {
     const nextProfileId = normalizeBotProfileId(value);
     const nextProfiles = botProfiles.slice(0, botCount).map(() => nextProfileId);
+    const nextMemorySeats = normalizeMemorySeatsForProfiles(memorySeats, nextProfiles);
     setBotProfiles(nextProfiles);
-    if (isHost) {
-      sendMessage({ type: 'configure_room', seatCount, botCount, botProfiles: nextProfiles });
-    }
+    setMemorySeats(nextMemorySeats);
+    sendConfigure({ botProfiles: nextProfiles, memorySeats: nextMemorySeats });
+  };
+
+  const handleMemorySeatChange = (index: number, enabled: boolean) => {
+    const nextMemorySeats = normalizeMemorySeatsForProfiles(
+      botProfiles.map((profile, slot) => slot === index ? enabled : memorySeats[slot] === true),
+      botProfiles
+    );
+    setMemorySeats(nextMemorySeats);
+    sendConfigure({ memorySeats: nextMemorySeats });
   };
 
   const lobbyStatus = connectionStatus === 'connected'
@@ -754,6 +800,7 @@ export const IntegratedPokerGame: React.FC = () => {
                   isDealer={player.isDealer || false}
                   gameStage={gameState.stage}
                   botProfile={player.botProfile}
+                  memoryEnabled={player.memoryEnabled}
                 />
               ) : (
                 <div className="flex flex-col items-center gap-2 opacity-60">
@@ -993,23 +1040,42 @@ export const IntegratedPokerGame: React.FC = () => {
                   <div className="text-xs text-slate-400">当前没有电脑玩家，增加后第一个默认为 Talibus。</div>
                 ) : (
                   <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-                    {Array.from({ length: botCount }, (_, index) => (
-                      <div key={`bot-profile-${index}`} className="flex flex-col gap-1">
-                        <label htmlFor={`bot-profile-${index}`} className="text-xs text-slate-300">Bot {index + 1}</label>
-                        <select
-                          id={`bot-profile-${index}`}
-                          aria-label={`Bot ${index + 1} 策略`}
-                          value={botProfiles[index] ?? 'simple'}
-                          onChange={event => handleBotProfileChange(index, event.target.value)}
-                          disabled={!isHost}
-                          className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
-                        >
-                          {Object.entries(BOT_PROFILE_LABELS).map(([value, label]) => (
-                            <option key={value} value={value}>{label}</option>
-                          ))}
-                        </select>
-                      </div>
-                    ))}
+                    {Array.from({ length: botCount }, (_, index) => {
+                      const profileId = botProfiles[index] ?? 'simple';
+                      const memorySupported = profileId === 'talibus-plus';
+                      return (
+                        <div key={`bot-profile-${index}`} className="flex flex-col gap-1">
+                          <label htmlFor={`bot-profile-${index}`} className="text-xs text-slate-300">Bot {index + 1}</label>
+                          <select
+                            id={`bot-profile-${index}`}
+                            aria-label={`Bot ${index + 1} 策略`}
+                            value={profileId}
+                            onChange={event => handleBotProfileChange(index, event.target.value)}
+                            disabled={!isHost}
+                            className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
+                          >
+                            {Object.entries(BOT_PROFILE_LABELS).map(([value, label]) => (
+                              <option key={value} value={value}>{label}</option>
+                            ))}
+                          </select>
+                          <label
+                            className={`flex items-center gap-2 text-xs ${memorySupported ? 'text-slate-300' : 'text-slate-500'}`}
+                            title={memorySupported ? '按座位启用对手记忆，默认关闭' : '只有 Talibus+ 座位支持对手记忆'}
+                          >
+                            <input
+                              type="checkbox"
+                              id={`bot-memory-${index}`}
+                              aria-label={`Bot ${index + 1} 对手记忆`}
+                              checked={memorySeats[index] === true && memorySupported}
+                              disabled={!isHost || !memorySupported}
+                              onChange={event => handleMemorySeatChange(index, event.target.checked)}
+                              className="h-3.5 w-3.5 accent-yellow-400 disabled:opacity-40"
+                            />
+                            对手记忆
+                          </label>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1017,7 +1083,7 @@ export const IntegratedPokerGame: React.FC = () => {
               <div className="mt-4 text-sm text-slate-200">
                 当前玩家：{displayPlayers.map(player => player.name).join(' / ') || '等待加入'}
               </div>
-              <p className="mt-2 text-xs text-slate-300">开始后锁定座位、电脑玩家数量和档位。非房主可以离桌，空位不补人，不自动补码。</p>
+              <p className="mt-2 text-xs text-slate-300">开始后锁定座位、电脑玩家数量、档位和对手记忆开关。非房主可以离桌，空位不补人，不自动补码。</p>
 
               <div className="mt-6 flex flex-col items-center gap-2">
                 {isHost ? (

@@ -36,9 +36,9 @@ const fastSearch = {
   timeLimitMs: 5_000
 };
 
-test('档位映射：Talibus+ 可选、联机归为 simple、建议仍用 Talibus', () => {
+test('档位映射：Talibus+ 可选，单机与联机共用同一套档位，建议仍用 Talibus', () => {
   assert.deepEqual(resizeBotProfiles(['talibus-plus'], 1), ['talibus-plus']);
-  assert.deepEqual(normalizeBotProfiles(['talibus-plus'], 1), ['simple']);
+  assert.deepEqual(normalizeBotProfiles(['talibus-plus'], 1), ['talibus-plus']);
   assert.equal(getSuggestionProfileId(['talibus-plus']), 'talibus');
   assert.equal(getRuleProfileId('talibus-plus'), 'jax');
 });

@@ -12,11 +12,12 @@ import type { TalibusInference } from '../ai/talibus/policy';
 import { AIConfig } from '../ai/config/aiConfig';
 import { type BotProfileId, getRuleProfileId, getSuggestionProfileId, normalizeBotProfileId, resizeBotProfiles } from '../ai/config/aiProfiles';
 import { OpponentMemory, opponentMemoryStreet, usableMemoryPhases, type OpponentMemorySnapshot } from '../ai/learning/opponentMemory';
+import { recordPublicAction } from '../ai/learning/publicActionMemory';
 import type { TalibusMemoryPairReview } from '../ai/talibus/memoryPairReview';
 import { runMemoryPairReview } from '../ai/talibus/memoryPairReview';
 import type { TalibusSearchStatus } from '../ai/talibus/search';
 import { hasUsableOpponentMemoryEvidence } from '../ai/talibus/memoryAdjustment';
-import { isMemoryEnabledForSeat, memorySearchContext, normalizeMemorySeats } from '../ai/talibus/memorySeatPolicy';
+import { isMemoryEnabledForSeat, memorySearchContext, normalizeMemorySeatsForProfiles } from '../ai/talibus/memorySeatPolicy';
 import { createSeededRandom, drawSeed } from '../ai/talibus/seededRandom';
 import { GameStateManager } from '../services/GameStateManager';
 import { computeShowdownSettlement, type ShowdownSettlement } from '../services/showdownSettlement';
@@ -382,7 +383,7 @@ export class SimpleGameAdapter {
       humanValidActions,
       humanSuggestion,
       botProfiles: [...(this.currentSetup.botProfiles ?? [])],
-      memorySeats: normalizeMemorySeats(this.currentSetup.memorySeats, this.currentSetup.botCount),
+      memorySeats: normalizeMemorySeatsForProfiles(this.currentSetup.memorySeats, this.currentSetup.botProfiles ?? []),
       talibusStats: this.currentSetup.botProfiles?.some(
         profile => profile === 'talibus' || profile === 'talibus-plus'
       ) ? { ...this.talibusStats } : null,
@@ -965,24 +966,12 @@ export class SimpleGameAdapter {
     validActions: string[],
     playerId: number
   ): void {
-    const street = opponentMemoryStreet(snapshot.state);
-    const player = snapshot.players.find(candidate => candidate.id === playerId);
-    if (!street || !player) return;
-
-    const actionsBefore = snapshot.publicHand?.actions.length ?? 0;
-    const publicActions = this.gameStateManager.getSnapshot().publicHand?.actions ?? [];
-    if (publicActions.length !== actionsBefore + 1) return;
-    const executed = publicActions[publicActions.length - 1];
-
-    this.opponentMemory.record({
+    recordPublicAction(this.opponentMemory, {
+      snapshot,
+      publicActions: this.gameStateManager.getSnapshot().publicHand?.actions,
+      validActions,
       playerId,
-      hand: this.handCounter,
-      street: snapshot.state,
-      action: executed.action,
-      amountToCall: Math.max(0, snapshot.currentBet - player.chipsInPot),
-      potBeforeAction: snapshot.pot,
-      amount: executed.amount,
-      validActions
+      hand: this.handCounter
     });
   }
 
@@ -1247,7 +1236,8 @@ export class SimpleGameAdapter {
       botCount,
       aiConfig: setup.aiConfig,
       botProfiles,
-      memorySeats: normalizeMemorySeats(setup.memorySeats, botCount)
+      // 只有 Talibus+ 座位能保留记忆开关；改回其他档位时归一化为关闭，与联机协议一致。
+      memorySeats: normalizeMemorySeatsForProfiles(setup.memorySeats, botProfiles)
     };
   }
 

@@ -3,23 +3,20 @@ import { AIStyleProfile } from '../strategy/styleProfile';
 
 export type AIProfileId = 'simple' | 'jax';
 export type BotProfileId = AIProfileId | 'talibus' | 'talibus-plus';
-type SelectableBotProfileId = Exclude<BotProfileId, 'talibus-plus'>;
 
 /** Strength order only: simple < jax < talibus < talibus-plus. */
 const BOT_PROFILE_ORDER: readonly BotProfileId[] = ['simple', 'jax', 'talibus', 'talibus-plus'];
 
-/** Online lobby labels; Talibus+ stays out of the remote protocol. */
-export const BOT_PROFILE_LABELS: Record<SelectableBotProfileId, string> = {
+/** Lobby labels; 单机与联机大厅都提供全部档位，包括 Talibus+。 */
+export const BOT_PROFILE_LABELS: Record<BotProfileId, string> = {
   simple: '简单',
   jax: 'Jax',
-  talibus: 'Talibus'
-};
-
-/** Solo lobby offers every local profile, including Talibus+. */
-export const SOLO_BOT_PROFILE_LABELS: Record<BotProfileId, string> = {
-  ...BOT_PROFILE_LABELS,
+  talibus: 'Talibus',
   'talibus-plus': 'Talibus+'
 };
+
+/** Solo lobby alias kept for existing imports; the two lobbies now offer the same profiles. */
+export const SOLO_BOT_PROFILE_LABELS: Record<BotProfileId, string> = BOT_PROFILE_LABELS;
 
 export const getBotProfileLabel = (profileId: BotProfileId): string =>
   SOLO_BOT_PROFILE_LABELS[profileId];
@@ -129,14 +126,14 @@ export const resizeBotProfiles = (profiles: readonly BotProfileId[] | undefined,
   return next;
 };
 
-/** Protocol fallback only: missing or short remote arrays are padded with simple. */
+/**
+ * 协议归一化：缺失、非法与非 Talibus+ 的座位保持原档位（缺省 simple），
+ * 只有 `talibus-plus` 会被保留——联机与单机共用同一套档位。
+ */
 export const normalizeBotProfiles = (value: unknown, botCount: number): BotProfileId[] =>
-  Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) => {
-    const normalized = normalizeBotProfileId(
-      Array.isArray(value) && typeof value[index] === 'string' ? value[index] : undefined);
-    // 联机协议保持原有档位：Talibus+ 只在本地生效。
-    return normalized === 'talibus-plus' ? 'simple' : normalized;
-  });
+  Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) =>
+    normalizeBotProfileId(
+      Array.isArray(value) && typeof value[index] === 'string' ? value[index] : undefined));
 
 /** Solo suggestions never drop below Jax, even when every bot is simple. */
 export const getSuggestionProfileId = (profiles: readonly BotProfileId[]): BotProfileId => {

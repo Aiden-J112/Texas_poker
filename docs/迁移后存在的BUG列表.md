@@ -5,6 +5,17 @@
 > 补充日期：2026-11-06（#6 综合自动回归；下文保留各历史记录原日期）
 > 审查收尾：2026-11-07（本节使用独立证据，以下历史记录原日期不变）
 
+## 联机 Talibus+ 与房间级记忆（#38）
+
+> 2026-11-17 · [#38](https://github.com/Aiden-J112/Texas_poker/issues/38) · 交付自测，非复审缺陷
+
+- 记录口径：观察只能来自「已成功执行且真正写入公开行动日志」的行动。服务端把记录点放在 `executeAction` 成功分支之后，并复核 `publicHand.actions` 长度恰好加一；重复提交的 `player_action` 先被引擎拒绝，因此不会重复扣款也不会重复写观察。搜索内部模拟不经过该函数。
+- 作用域：记忆实例从单机适配器迁移到 `Room.opponentMemory`，`Room.memoryHandNumber` 单独计数房间内手数（与全局 `handNumber` 区分）。跨手累积，房间关闭即随 `rooms.delete` 丢弃；新建房间重新 `new OpponentMemory()`，因此不同房间互不共享、重建房间从空开始。
+- 行动位卡死预防：服务端 Talibus+ 分支把取种子包进 `decide()` 闭包并 `catch(() => null)`，取种失败时不调用决策服务，直接落到 `applyTalibusAction` 的安全出牌路径，与 #37 第 12 轮修复同口径。
+- 已在自测中确认并修正的两处测试侧问题（非产品缺陷）：多真人房间必须驱动「当前能行动的那个客户端」而不是固定驱动 host，否则牌局会停在另一位真人的行动位；`talibusSearch.inferenceTimeoutMs` 必须与 `timeLimitMs` 一起压小，否则每轮模拟都要等满默认 3 秒推理上限，回退用例无法在时限内跑完。
+- 验证：`npm test` 67 个测试文件全通过（新增 `talibusPlusRoom.ws.test.ts`、`talibusPlusMemory.ws.test.ts`、`talibusMemoryRoom.ws.test.ts`、`talibusPlusFallback.ws.test.ts`）；`npm run check` 全流程通过（含类型检查、前后端构建、响应式浏览器回归「全部自动检查通过」）。双客户端实测（Chrome 1366×768，房间 A7SCF）：联机大厅档位下拉含 Talibus+，「全部设为」可选 Talibus+，逐座位记忆开关仅 Talibus+ 可勾选且默认关闭，非房主看到同一份配置且只读，从 Talibus+ 切走再切回记忆保持关闭；开局后牌桌两侧都显示档位与「对手记忆」徽标（仅 Bot 1 带徽标），控制台零错误。截图见 `output/playwright/issue-38-online/`。
+- 已知限制：断线重连不在本轮范围。房主断线仍关闭房间、非房主断线按离桌处理，记忆随房间存活，没有跨连接恢复能力；相关内容沿用 APK 规划的后续阶段。
+
 ## Talibus+ 对手记忆第 12 轮复审修复（#37）
 
 > 2026-11-16 · [#37](https://github.com/Aiden-J112/Texas_poker/pull/37) · codex 审阅 `3f52a42` 提出的剩余问题

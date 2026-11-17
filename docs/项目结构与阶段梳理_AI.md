@@ -1,11 +1,12 @@
 # 项目结构与阶段梳理（AI 维护版）
 
-> 版本：v2.31
-> 更新日期：2026-11-16（#37 第 12 轮复审修复：Talibus+ 抽种子异常接入安全出牌路径，抛错的注入 random 不再让 Bot 卡在行动位）
+> 版本：v2.32
+> 更新日期：2026-11-17（#38 联机支持 Talibus+ 与逐座位对手记忆，房间级记忆随房间存活）
 > 目标：在一次对话内让新进入的协作者快速理解“现在做什么、哪里改、要注意什么”。
 > 约定：本文件是当前状态与开发注意事项的“单点来源”，提交重要改动后要同步更新。
 
 ## 1. 当前在做什么（摘要）
+- 2026-11-17 [#38](https://github.com/Aiden-J112/Texas_poker/issues/38)：联机支持 Talibus+ 与逐座位「对手记忆」。档位与开关语义与单机统一：`normalizeBotProfiles` 不再剥离 `talibus-plus`，`memorySeats` 与 `botProfiles` 同序、只对 Talibus+ 座位可能为真，服务端在 `create_room`／`configure_room` 归一化缺省、非法与非 Talibus+ 座位的设置，开局后档位与开关一并锁定。记忆从适配器移到房间：`Room` 持有自己的 `OpponentMemory` 与房间内手数（`memoryHandNumber`），跨手累积、关闭房间即丢弃，因此不同房间天然隔离、新房间从空记忆开始；记录口径复用单机「成功执行且真正写入公开行动日志」，重复提交、引擎拒绝与搜索模拟都不产生观察。服务端 `runTalibusTurn` 改为 Talibus+ 链路：开启记忆的座位按单机同口径判据（排除自身、已弃牌、已 all-in 与搜索走不到的阶段）决定是否传快照，每个决策点先从注入流抽 32 位种子派生搜索抽样，取种失败不调用决策服务而直接走安全出牌；关闭记忆的 Talibus+ 仍搜索。前端大厅新增逐座位记忆开关（仅 Talibus+ 可勾选）、牌桌座位新增「对手记忆」徽标，`room_state`／`game_state`／`room_joined` 同步 `memorySeats` 与 `memoryEnabled`；决策明细、上帝视角与配对复盘仍只在单机。[ADR 0004](adr/0004-online-talibus-plus-memory.md) · [规则第 8 节](德州扑克流程与行为逻辑规范.md#8-连续开手零筹码与留座观看)
 - 2026-11-16 [#37](https://github.com/Aiden-J112/Texas_poker/pull/37)：第 12 轮复审修复抽种子异常。`SimpleGameAdapter.runTalibusAction` 把 `drawSeed` 单独包 try/catch：抛错时记日志、`turnSeed` 留 `undefined`、且不再调用决策服务（`decideBotAction` 会拿同一条坏 `random` 在模型 roll 上再抛一次），让 `proposed` 保持 `null` 落到 `applyTalibusAction` 既有安全出牌路径，提交 `check`/`call`/`fold` 并照常推进回合。新增适配器回归：注入抛错 `random` 后断言 Bot 动作真的写入公开动作流、`model` 统计为 0、回合不再停在 Bot。同一轮复审的兼容性说明经与实现比对发现原叙述有误，已按实际口径改写：种子只派生搜索侧，**原模型动作的 roll 仍直接读注入流的下一个值**，同一决策点连取两个值，历史固定随机输入的逐位结果因此改变；同桌浏览器配对可观察性仍待真人试玩验收。[BUG 记录](迁移后存在的BUG列表.md#talibus-对手记忆第-12-轮复审修复37)
 - 2026-11-15 [#37](https://github.com/Aiden-J112/Texas_poker/pull/37)：按第三轮复审意见修完并重跑校准，随后把 codex 审阅提出的 3 个新问题一并修掉。模拟行动抽样改为按「决策输入指纹」派生独立 roll（不再共享随分支推进的 `args.random`），配对复核新增 `sample-diverged` 判定；零压力进攻倾向改用进攻机会口径、面对压力用继续加注口径；未传 `worldSeed` 时恢复调用方随机契约；换手取消的复核记 `skipped/aborted` 保证「记忆参考 = 确认改选 + 未改选 + 归因未确认」守恒；补了从 `SimpleGameAdapter` 触发真实出牌的固定验收用例。第 4 轮又补：空证据（`players: []`）不再注入配对种子、`compareDecisionSamples` 改为按出现顺序逐对比较并对空比较记 `sample-missing`、校准脚本逐条断言每条配对都有共享决策。第 5–9 轮继续收紧配对门槛：`hasUsableOpponentMemoryEvidence` 只承认本次搜索真的能用上的对手观察（排除行动者自身、已弃牌、已 all-in、搜索走不到的阶段、衰减到门槛以下的记录），并按估计器的实际读取口径分桶累加——压力桶计入压力相似度折扣（第 8 轮；第 9 轮把「网格选峰 + 局部细化」改为导数符号扫描 + 二分求极值点，第 10 轮又因「一格内两个零点只收敛到一个」改为分支定界，用区间上界剪枝求全局最大值，避免多峰时漏判），进攻桶只取主动下注那一类，避免用不上的观察把「能否配对」虚抬成真。完整校准重跑：牌序哈希不变、动作重放哈希因随机流解耦而变化，32 条配对 13 条确认改选、两侧模拟发牌与抽样均 32/32 一致。第 11 轮把抽样契约与记忆证据彻底解耦：`SimpleGameAdapter` 的 Talibus+ 分支每个决策点无条件先 `drawSeed` 从调用方随机流抽一个 32 位种子，原模型动作 roll 与模拟发牌/抽样全部由它派生，记忆证据只决定「要不要把记忆交给搜索」，`pairingEnabled` 删除；零调整时记忆开关不再改变实际动作与金额（代价是路线一「固定随机输入逐位复现」不再成立，结果仍完全由注入流决定）。[校准报告](bot模型优化/Talibus+对手记忆校准报告_2026-11-15.md) · [BUG 记录](迁移后存在的BUG列表.md#talibus-对手记忆第-11-轮复审修复37)
 - 2026-11-15 [#34](https://github.com/Aiden-J112/Texas_poker/issues/34) / [#35](https://github.com/Aiden-J112/Texas_poker/issues/35)：路线二「单机 Talibus+ 对手记忆」完成校准与交付。记忆默认关闭、按 Talibus+ 座位单独开关、同桌可混搭；关闭时搜索参数与路线一逐字段一致，「AI 建议」仍走路线一。出牌后只用本回合搜索剩余的预算做同条件配对复核，两侧同种子完整搜索都完成且最终动作不同才确认改选，否则记「归因未确认」。决策详情与「本手决策记录」显示参考对手、倾向、观察数与四态徽标（配对确认改选／记忆未改选／归因未确认／已参考记忆），侧栏显示记忆参考/配对确认改选计数，重新开桌清空记忆并把逐座位开关复位为默认关闭。分支 `codex/talibus-plus-opponent-memory` 已推送。[校准报告](bot模型优化/Talibus+对手记忆校准报告_2026-11-15.md) · [首版对打](bot模型优化/Talibus+首版对打报告_2026-11-14.md)
@@ -57,7 +58,7 @@
 - 适配层（离线参考）：`src/app/adapters/SimpleGameAdapter.ts`
 - AI 入口：`src/app/ai/engine/AIDecisionService.ts`
 - Talibus+ 搜索与推理：`src/app/ai/talibus/search.ts`, `src/app/ai/talibus/policy.ts`；展示与统计徽标在 `src/app/components/poker/talibusSearchDisplay.ts`
-- 对手记忆：积累 `src/app/ai/learning/opponentMemory.ts`，概率调整 `src/app/ai/talibus/memoryAdjustment.ts`，逐座位开关 `src/app/ai/talibus/memorySeatPolicy.ts`，同条件配对复核 `src/app/ai/talibus/memoryPairReview.ts`，可复现随机流 `src/app/ai/talibus/seededRandom.ts`
+- 对手记忆：积累 `src/app/ai/learning/opponentMemory.ts`，概率调整 `src/app/ai/talibus/memoryAdjustment.ts`，逐座位开关 `src/app/ai/talibus/memorySeatPolicy.ts`，同条件配对复核 `src/app/ai/talibus/memoryPairReview.ts`，可复现随机流 `src/app/ai/talibus/seededRandom.ts`；联机的记忆实例挂在 `Room.opponentMemory`，按房间存活
 - 摊牌与底池结算：`src/app/services/showdownSettlement.ts`, `src/app/services/potPayouts.ts`；单机 adapter、搜索和联机共用同一结算口径
 - AI 策略与采样：`src/app/ai/engine/strategyEngine.ts`, `actionSampler.ts`
 - 类型定义：`src/app/types/gameTypes.ts`

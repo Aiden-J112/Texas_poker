@@ -3,8 +3,9 @@ import test from 'node:test';
 import { OpponentMemory, type OpponentMemorySnapshot } from '../src/app/ai/learning/opponentMemory';
 import {
   isMemoryEnabledForSeat,
+  isMemoryEnabledForSlot,
   memorySearchContext,
-  normalizeMemorySeats
+  normalizeMemorySeatsForProfiles
 } from '../src/app/ai/talibus/memorySeatPolicy';
 
 function snapshot(): OpponentMemorySnapshot {
@@ -22,13 +23,23 @@ function snapshot(): OpponentMemorySnapshot {
   return memory.getSnapshot();
 }
 
-test('记忆开关按 Bot 槽位归一化，缺省与越界都视为关闭', () => {
-  assert.deepEqual(normalizeMemorySeats(undefined, 3), [false, false, false]);
-  assert.deepEqual(normalizeMemorySeats([], 2), [false, false]);
-  assert.deepEqual(normalizeMemorySeats([true, false, true], 2), [true, false]);
-  assert.deepEqual(normalizeMemorySeats([true], 3), [true, false, false]);
-  assert.deepEqual(normalizeMemorySeats([true, true], 0), []);
-  assert.deepEqual(normalizeMemorySeats([true, true], -2), []);
+test('记忆开关按 Bot 槽位与档位对齐，缺省、越界与非 Talibus+ 座位都视为关闭', () => {
+  const plus = 'talibus-plus' as const;
+  assert.deepEqual(normalizeMemorySeatsForProfiles(undefined, [plus, plus, plus]), [false, false, false]);
+  assert.deepEqual(normalizeMemorySeatsForProfiles([], [plus, plus]), [false, false]);
+  // 长度超出档位数组的部分被裁掉。
+  assert.deepEqual(normalizeMemorySeatsForProfiles([true, false, true], [plus, plus]), [true, false]);
+  // 长度不足按关闭补齐。
+  assert.deepEqual(normalizeMemorySeatsForProfiles([true], [plus, plus, plus]), [true, false, false]);
+  // 非布尔值不算开启。
+  assert.deepEqual(normalizeMemorySeatsForProfiles([true, 'yes', 1], [plus, plus, plus]), [true, false, false]);
+  // 非 Talibus+ 座位一律关闭，即使客户端送来 true。
+  assert.deepEqual(
+    normalizeMemorySeatsForProfiles([true, true, true], [plus, 'talibus', 'jax']),
+    [true, false, false]
+  );
+  // 没有座位时返回空数组。
+  assert.deepEqual(normalizeMemorySeatsForProfiles([true, true], []), []);
 });
 
 test('只有开启开关的 Talibus+ 座位才参考记忆', () => {
@@ -42,6 +53,11 @@ test('只有开启开关的 Talibus+ 座位才参考记忆', () => {
   assert.equal(isMemoryEnabledForSeat([true, true, true], 'talibus', 1), false);
   assert.equal(isMemoryEnabledForSeat([true, true, true], 'jax', 1), false);
   assert.equal(isMemoryEnabledForSeat([true, true, true], 'simple', 1), false);
+  // 联机按槽位序号判断，与参与者 id 无关。
+  assert.equal(isMemoryEnabledForSlot([true, false], 'talibus-plus', 0), true);
+  assert.equal(isMemoryEnabledForSlot([true, false], 'talibus-plus', 1), false);
+  assert.equal(isMemoryEnabledForSlot([true, false], 'talibus-plus', -1), false);
+  assert.equal(isMemoryEnabledForSlot([true, false], 'talibus', 0), false);
 });
 
 test('开启开关时给搜索同时给出观察与当前手数', () => {

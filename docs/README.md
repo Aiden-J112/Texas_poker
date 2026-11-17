@@ -36,7 +36,7 @@
 | [issue-tracker.md](agents/issue-tracker.md) | 本仓库 GitHub Issues 的读写、任务推进和依赖约定 |
 | [triage-labels.md](agents/triage-labels.md) | 五个分诊角色与实际 GitHub 标签映射 |
 | [domain.md](agents/domain.md) | single-context 布局及术语表、ADR 的阅读规则 |
-| [docs/adr/](adr/) | 已确定的重要架构决策，包括 [逐电脑玩家设置 AI 档位](adr/0001-per-bot-ai-profiles.md)、[单机上帝视角](adr/0002-solo-god-view.md) 和 [Talibus+ 搜索复用本地牌局规则](adr/0003-talibus-plus-local-game-rules.md) |
+| [docs/adr/](adr/) | 已确定的重要架构决策，包括 [逐电脑玩家设置 AI 档位](adr/0001-per-bot-ai-profiles.md)、[单机上帝视角](adr/0002-solo-god-view.md)、[Talibus+ 搜索复用本地牌局规则](adr/0003-talibus-plus-local-game-rules.md) 和 [联机 Talibus+ 与房间级对手记忆](adr/0004-online-talibus-plus-memory.md) |
 
 setup 初始化已完成；后续可直接编辑 `docs/agents/*.md`，切换 tracker 或重新初始化时再运行 setup。
 `to-tickets`、`triage`、`to-spec` 等工程技能读取这些配置；初始化不表示已经拆票或开始 APK 开发。

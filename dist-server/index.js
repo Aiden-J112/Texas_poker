@@ -853,15 +853,8 @@ var defaultConfig = {
 };
 
 // src/app/ai/config/aiProfiles.ts
-var BOT_PROFILE_LABELS = {
-  simple: "\u7B80\u5355",
-  jax: "Jax",
-  talibus: "Talibus"
-};
-var SOLO_BOT_PROFILE_LABELS = {
-  ...BOT_PROFILE_LABELS,
-  "talibus-plus": "Talibus+"
-};
+var BOT_PROFILE_ORDER = ["simple", "jax", "talibus", "talibus-plus"];
+var DEFAULT_FIRST_BOT_PROFILE = "talibus";
 var getRuleProfileId = (profileId) => profileId === "talibus" || profileId === "talibus-plus" ? "jax" : profileId;
 var simpleConfig = {
   ...defaultConfig
@@ -918,12 +911,21 @@ var AI_PROFILES = {
 };
 var normalizeProfileId = (value) => value === "jax" ? "jax" : "simple";
 var normalizeBotProfileId = (value) => value === "talibus" || value === "talibus-plus" ? value : normalizeProfileId(value);
-var normalizeBotProfiles = (value, botCount) => Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) => {
-  const normalized = normalizeBotProfileId(
-    Array.isArray(value) && typeof value[index] === "string" ? value[index] : void 0
-  );
-  return normalized === "talibus-plus" ? "simple" : normalized;
-});
+var getStrongestBotProfile = (profiles, fallback = "simple") => profiles.reduce(
+  (strongest, profile) => BOT_PROFILE_ORDER.indexOf(profile) > BOT_PROFILE_ORDER.indexOf(strongest) ? profile : strongest,
+  fallback
+);
+var resizeBotProfiles = (profiles, botCount) => {
+  const count = Math.max(0, Math.floor(botCount));
+  const next = (profiles ?? []).slice(0, count).map((profile) => normalizeBotProfileId(profile));
+  while (next.length < count) {
+    next.push(next.length === 0 ? DEFAULT_FIRST_BOT_PROFILE : getStrongestBotProfile(next));
+  }
+  return next;
+};
+var normalizeBotProfiles = (value, botCount) => Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) => normalizeBotProfileId(
+  Array.isArray(value) && typeof value[index] === "string" ? value[index] : void 0
+));
 var getAIProfile = (profileId) => {
   const profile = AI_PROFILES[profileId];
   return {
@@ -3102,6 +3104,8 @@ function settleShowdownHand(game) {
 }
 
 // src/app/ai/learning/opponentMemory.ts
+var MAX_OBSERVATIONS = 240;
+var MAX_PRESSURE = 3;
 var STREET_LABELS = {
   betting: "preflop",
   flop: "flop",
@@ -3114,6 +3118,159 @@ function opponentMemoryStreet(stage) {
 function opponentMemoryPhase(street) {
   return street === "preflop" ? "preflop" : "postflop";
 }
+function usableMemoryPhases(stage) {
+  const street = opponentMemoryStreet(stage);
+  if (!street) return [];
+  return street === "preflop" ? ["preflop", "postflop"] : ["postflop"];
+}
+function createPressureStats() {
+  return {
+    opportunities: 0,
+    folds: 0,
+    continues: 0,
+    calls: 0,
+    raises: 0,
+    limitedContinues: 0,
+    observations: []
+  };
+}
+function createAggressionStats() {
+  return {
+    opportunities: 0,
+    raises: 0,
+    openingOpportunities: 0,
+    openingRaises: 0,
+    facingOpportunities: 0,
+    facingRaises: 0,
+    observations: []
+  };
+}
+function createPhaseStats() {
+  return {
+    pressure: createPressureStats(),
+    aggression: createAggressionStats()
+  };
+}
+function clonePhaseStats(stats) {
+  return {
+    pressure: {
+      ...stats.pressure,
+      observations: stats.pressure.observations.map((observation) => ({ ...observation }))
+    },
+    aggression: {
+      ...stats.aggression,
+      observations: stats.aggression.observations.map((observation) => ({ ...observation }))
+    }
+  };
+}
+var OpponentMemory = class {
+  constructor() {
+    this.hands = 0;
+    this.players = /* @__PURE__ */ new Map();
+  }
+  /** 重新开桌时清空全部记忆。 */
+  reset() {
+    this.players.clear();
+    this.hands = 0;
+  }
+  /**
+   * 记录一次真实公开行动。返回是否产生了观察样本。
+   * 调用方必须先确认该行动已写入公开行动日志且仅执行一次。
+   */
+  record(event) {
+    const street = opponentMemoryStreet(event.street);
+    if (!street) return false;
+    if (!Number.isSafeInteger(event.playerId) || event.playerId < 0) return false;
+    if (!Number.isSafeInteger(event.hand) || event.hand < 0) return false;
+    if (!Number.isFinite(event.amountToCall) || event.amountToCall < 0) return false;
+    if (!Number.isFinite(event.potBeforeAction) || event.potBeforeAction < 0) return false;
+    if (!Number.isFinite(event.amount) || event.amount < 0) return false;
+    if (!event.validActions.includes(event.action)) return false;
+    const canRaise = event.validActions.includes("raise");
+    const facingPressure = event.amountToCall > 0 && event.validActions.includes("call");
+    if (!facingPressure && !canRaise) return false;
+    const phase = this.ensurePlayer(event.playerId)[opponentMemoryPhase(street)];
+    if (facingPressure) {
+      const pressure = event.potBeforeAction > 0 ? Math.min(MAX_PRESSURE, event.amountToCall / event.potBeforeAction) : MAX_PRESSURE;
+      const folded = event.action === "fold";
+      const stats = phase.pressure;
+      stats.opportunities += 1;
+      if (folded) {
+        stats.folds += 1;
+      } else {
+        stats.continues += 1;
+        if (canRaise) {
+          if (event.action === "raise") {
+            stats.raises += 1;
+          } else {
+            stats.calls += 1;
+          }
+        } else {
+          stats.limitedContinues += 1;
+        }
+      }
+      stats.observations.push({
+        hand: event.hand,
+        street,
+        pressure,
+        folded,
+        continuation: !folded && canRaise ? event.action === "raise" ? "raise" : "call" : null
+      });
+      if (stats.observations.length > MAX_OBSERVATIONS) {
+        stats.observations.shift();
+      }
+    }
+    if (canRaise) {
+      const raised = event.action === "raise";
+      const invested = (raised ? event.amount : 0) + (raised || event.action === "call" ? event.amountToCall : 0);
+      const size = event.potBeforeAction > 0 ? invested / event.potBeforeAction : 0;
+      const stats = phase.aggression;
+      stats.opportunities += 1;
+      if (raised) {
+        stats.raises += 1;
+      }
+      if (facingPressure) {
+        stats.facingOpportunities += 1;
+        if (raised) stats.facingRaises += 1;
+      } else {
+        stats.openingOpportunities += 1;
+        if (raised) stats.openingRaises += 1;
+      }
+      stats.observations.push({ hand: event.hand, street, size, raised, facingPressure });
+      if (stats.observations.length > MAX_OBSERVATIONS) {
+        stats.observations.shift();
+      }
+    }
+    this.hands = Math.max(this.hands, event.hand);
+    return true;
+  }
+  getPlayerStats(playerId) {
+    const player = this.players.get(playerId);
+    if (!player) return null;
+    return {
+      playerId: player.playerId,
+      preflop: clonePhaseStats(player.preflop),
+      postflop: clonePhaseStats(player.postflop)
+    };
+  }
+  getSnapshot() {
+    return {
+      lastRecordedHand: this.hands,
+      players: [...this.players.values()].sort((left, right) => left.playerId - right.playerId).map((player) => this.getPlayerStats(player.playerId))
+    };
+  }
+  ensurePlayer(playerId) {
+    const existing = this.players.get(playerId);
+    if (existing) return existing;
+    const created = {
+      playerId,
+      preflop: createPhaseStats(),
+      postflop: createPhaseStats()
+    };
+    this.players.set(playerId, created);
+    return created;
+  }
+};
 
 // src/app/ai/talibus/memoryAdjustment.ts
 var DEFAULT_OPPONENT_MEMORY_TUNING = {
@@ -3139,6 +3296,79 @@ function describeOpponentEvidence(memory, context, tuning = DEFAULT_OPPONENT_MEM
   const facingPressure = context.facingPressure ?? context.pressure > 0;
   const aggression = context.canRaise ? facingPressure ? estimateContinuationRaiseTendency(phase.pressure, context, tuning) : estimateAggressionTendency(phase.aggression, context.currentHand, tuning, false) : null;
   return fold || aggression ? { fold, aggression } : null;
+}
+function hasUsableOpponentMemoryEvidence(memory, context, tuning = DEFAULT_OPPONENT_MEMORY_TUNING) {
+  const opponents = new Set(context.opponentIds);
+  for (const player of memory.players) {
+    if (player.playerId === context.searcherId || !opponents.has(player.playerId)) continue;
+    for (const phase of context.phases) {
+      const stats = player[phase];
+      if (hasUsablePressureEvidence(stats.pressure.observations, context, tuning)) return true;
+      const openingObservations = stats.aggression.observations.filter((observation) => !observation.facingPressure);
+      if (reachesRecencyThreshold(openingObservations, context, tuning)) return true;
+    }
+  }
+  return false;
+}
+function reachesRecencyThreshold(observations, context, tuning) {
+  let weight = 0;
+  for (const observation of observations) {
+    if (observation.hand > context.currentHand) continue;
+    weight += recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands);
+    if (weight > 1e-9) return true;
+  }
+  return false;
+}
+function hasUsablePressureEvidence(observations, context, tuning) {
+  const scale = Math.max(0.01, tuning.pressureScale);
+  const threshold = 1e-9;
+  const target = threshold * (1 - 1e-12);
+  const samples = [];
+  let total = 0;
+  for (const observation of observations) {
+    if (observation.hand > context.currentHand) continue;
+    const weight = recencyWeight(observation.hand, context.currentHand, tuning.recencyHalfLifeHands);
+    samples.push({ pressure: observation.pressure, weight });
+    total += weight;
+  }
+  if (!samples.length) return false;
+  if (total <= target) return false;
+  for (const sample of samples) {
+    if (sample.weight >= target) return true;
+  }
+  const weightAt = (pressure) => {
+    let sum = 0;
+    for (const sample of samples) {
+      const distance = (sample.pressure - pressure) / scale;
+      sum += sample.weight / (1 + distance * distance);
+    }
+    return sum;
+  };
+  const upperBound = (low, high) => {
+    let sum = 0;
+    for (const sample of samples) {
+      const distance = sample.pressure < low ? (low - sample.pressure) / scale : sample.pressure > high ? (sample.pressure - high) / scale : 0;
+      sum += sample.weight / (1 + distance * distance);
+    }
+    return sum;
+  };
+  const lowest = Math.min(...samples.map((sample) => sample.pressure));
+  const highest = Math.max(...samples.map((sample) => sample.pressure));
+  if (highest - lowest < 1e-12) return weightAt(lowest) >= target;
+  const minWidth = 1e-12;
+  const maxIntervals = 2e5;
+  const stack = [{ low: lowest, high: highest }];
+  let visited = 0;
+  while (stack.length) {
+    const interval = stack.pop();
+    if (++visited > maxIntervals) return true;
+    const middle = (interval.low + interval.high) / 2;
+    if (weightAt(middle) >= target) return true;
+    if (interval.high - interval.low <= minWidth) return true;
+    if (upperBound(interval.low, interval.high) <= target) continue;
+    stack.push({ low: interval.low, high: middle }, { low: middle, high: interval.high });
+  }
+  return false;
 }
 function estimateFoldTendency(stats, context, tuning = DEFAULT_OPPONENT_MEMORY_TUNING) {
   const scale = Math.max(0.01, tuning.pressureScale);
@@ -3267,6 +3497,11 @@ function seedFrom(...values) {
     }
   }
   return hash >>> 0;
+}
+function drawSeed(random) {
+  const value = random();
+  const clamped = Number.isFinite(value) ? Math.min(1 - Number.EPSILON, Math.max(0, value)) : 0;
+  return Math.floor(clamped * 4294967296) >>> 0;
 }
 
 // src/app/ai/talibus/search.ts
@@ -4293,6 +4528,39 @@ var AIDecisionService = class _AIDecisionService {
   }
 };
 
+// src/app/ai/learning/publicActionMemory.ts
+function recordPublicAction(memory, args) {
+  const street = opponentMemoryStreet(args.street ?? args.snapshot.state);
+  const player = args.snapshot.players.find((candidate) => candidate.id === args.playerId);
+  if (!street || !player) return false;
+  const actionsBefore = args.snapshot.publicHand?.actions.length ?? 0;
+  const publicActions = args.publicActions ?? [];
+  if (publicActions.length !== actionsBefore + 1) return false;
+  const executed = publicActions[publicActions.length - 1];
+  return memory.record({
+    playerId: args.playerId,
+    hand: args.hand,
+    street: args.street ?? args.snapshot.state,
+    action: executed.action,
+    amountToCall: Math.max(0, args.snapshot.currentBet - player.chipsInPot),
+    potBeforeAction: args.snapshot.pot,
+    amount: executed.amount,
+    validActions: [...args.validActions]
+  });
+}
+
+// src/app/ai/talibus/memorySeatPolicy.ts
+function normalizeMemorySeatsForProfiles(seats, profiles) {
+  return profiles.map((profile, index) => profile === "talibus-plus" && Array.isArray(seats) && seats[index] === true);
+}
+function isMemoryEnabledForSlot(seats, botProfile, slotIndex) {
+  if (botProfile !== "talibus-plus") return false;
+  return slotIndex >= 0 && seats[slotIndex] === true;
+}
+function memorySearchContext(snapshot, currentHand) {
+  return { opponentMemory: snapshot, currentHand };
+}
+
 // server/talibusRuntime.ts
 import { Worker } from "worker_threads";
 var MAX_WAITING = 8;
@@ -4479,15 +4747,21 @@ var createPokerServer = (options = {}) => {
         name: `Bot ${i + 1}`,
         isAI: true,
         seatIndex,
-        botProfile: room.botProfiles[i]
+        botProfile: room.botProfiles[i],
+        memoryEnabled: room.memorySeats[i] === true
       });
       seatIndex += 1;
     }
     return players;
   };
+  const getBotSlotForPlayer = (room, playerId) => room.botPlayerIds.indexOf(playerId);
   const getBotProfileForPlayer = (room, playerId) => {
-    const slotIndex = room.botPlayerIds.indexOf(playerId);
+    const slotIndex = getBotSlotForPlayer(room, playerId);
     return slotIndex >= 0 ? room.botProfiles[slotIndex] ?? "simple" : "simple";
+  };
+  const isMemoryEnabledForPlayer = (room, playerId) => {
+    const slot = getBotSlotForPlayer(room, playerId);
+    return slot >= 0 && isMemoryEnabledForSlot(room.memorySeats, room.botProfiles[slot] ?? "simple", slot);
   };
   const buildRoomState = (room) => {
     const players = room.game ? Array.from(room.seatIndexByPlayerId.entries()).filter(([id]) => !room.departedPlayerIds.has(id)).map(([playerId, seatIndex]) => {
@@ -4499,7 +4773,8 @@ var createPokerServer = (options = {}) => {
         name,
         isAI,
         seatIndex,
-        botProfile: isAI ? getBotProfileForPlayer(room, playerId) : void 0
+        botProfile: isAI ? getBotProfileForPlayer(room, playerId) : void 0,
+        memoryEnabled: isAI ? isMemoryEnabledForPlayer(room, playerId) : void 0
       };
     }) : getRoomSeatAssignments(room);
     return {
@@ -4509,6 +4784,7 @@ var createPokerServer = (options = {}) => {
       seatCount: room.seatCount,
       botCount: room.botCount,
       botProfiles: [...room.botProfiles],
+      memorySeats: [...room.memorySeats],
       players
     };
   };
@@ -4657,7 +4933,8 @@ var createPokerServer = (options = {}) => {
         isAI: player.isAI ?? false,
         position: player.position || `Seat ${seatIndex + 1}`,
         seatIndex,
-        botProfile: player.isAI ? getBotProfileForPlayer(room, player.id) : void 0
+        botProfile: player.isAI ? getBotProfileForPlayer(room, player.id) : void 0,
+        memoryEnabled: player.isAI ? isMemoryEnabledForPlayer(room, player.id) : void 0
       };
     });
     const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
@@ -4686,6 +4963,7 @@ var createPokerServer = (options = {}) => {
       canHumanAct,
       humanValidActions,
       botProfiles: [...room.botProfiles],
+      memorySeats: [...room.memorySeats],
       showdownWinnerId,
       showdownReason
     };
@@ -4708,6 +4986,7 @@ var createPokerServer = (options = {}) => {
         seatCount: room.seatCount,
         botCount: room.botCount,
         botProfiles: [...room.botProfiles],
+        memorySeats: [...room.memorySeats],
         serverTime,
         state
       };
@@ -4797,6 +5076,7 @@ var createPokerServer = (options = {}) => {
     if (!room.game) return false;
     let result;
     const snapshot = room.game.getSnapshot();
+    const validActions = room.game.getValidActions(playerId);
     switch (action) {
       case "fold":
         result = room.game.fold(playerId);
@@ -4815,8 +5095,18 @@ var createPokerServer = (options = {}) => {
     }
     if (result?.success) {
       room.aiDecisionService?.recordAction(snapshot, playerId, action);
+      recordOpponentMemory(room, snapshot, validActions, playerId);
     }
     return !!result?.success;
+  };
+  const recordOpponentMemory = (room, snapshot, validActions, playerId) => {
+    recordPublicAction(room.opponentMemory, {
+      snapshot,
+      publicActions: room.game?.getSnapshot().publicHand?.actions,
+      validActions,
+      playerId,
+      hand: room.memoryHandNumber
+    });
   };
   const scheduleNextState = (room) => {
     if (!room.game) return;
@@ -4871,6 +5161,7 @@ var createPokerServer = (options = {}) => {
     const turn = new AbortController();
     room.pendingBotTurn = turn;
     const { handNumber } = room;
+    const memoryHand = room.memoryHandNumber;
     service.setProfile("jax");
     const state = game.getSnapshot();
     const snapshot = {
@@ -4878,11 +5169,43 @@ var createPokerServer = (options = {}) => {
       players: state.players.map((player) => player.id === playerId ? player : { ...player, cards: [] })
     };
     const startedAt = performance.now();
-    const decision = await service.decideBotAction(snapshot, playerId, validActions, {
-      infer: talibusRuntime.infer,
-      ...options.talibus,
-      signal: turn.signal
-    }).catch(() => null);
+    const botProfile = getBotProfileForPlayer(room, playerId);
+    const isTalibusPlus = botProfile === "talibus-plus";
+    const memoryEnabled = isMemoryEnabledForPlayer(room, playerId);
+    const memorySnapshot = memoryEnabled ? room.opponentMemory.getSnapshot() : null;
+    const memoryEvidence = memorySnapshot !== null && hasUsableOpponentMemoryEvidence(memorySnapshot, {
+      searcherId: playerId,
+      phases: usableMemoryPhases(state.state),
+      currentHand: memoryHand,
+      opponentIds: state.players.filter((player) => player.id !== playerId && player.inGame && player.isActive && player.chips > 0).map((player) => player.id)
+    });
+    let turnSeed;
+    const decide = async () => {
+      if (!isTalibusPlus) {
+        return service.decideBotAction(snapshot, playerId, validActions, {
+          infer: talibusRuntime.infer,
+          ...options.talibus,
+          signal: turn.signal
+        });
+      }
+      try {
+        turnSeed = drawSeed(options.talibus?.random ?? Math.random);
+      } catch (error) {
+        if (!turn.signal.aborted) console.error("Talibus turn seed failed:", error);
+        turnSeed = void 0;
+      }
+      if (turnSeed === void 0) return null;
+      return service.decideTalibusPlusAction(snapshot, playerId, validActions, {
+        infer: talibusRuntime.infer,
+        ...options.talibus,
+        search: options.talibusSearch,
+        signal: turn.signal,
+        worldSeed: turnSeed,
+        searchRandom: createSeededRandom(turnSeed),
+        ...memorySnapshot && memoryEvidence ? memorySearchContext(memorySnapshot, memoryHand) : {}
+      });
+    };
+    const decision = await decide().catch(() => null);
     if (room.pendingBotTurn !== turn || rooms.get(room.code) !== room || room.game !== game || room.handNumber !== handNumber || game.getState() !== snapshot.state || game.getCurrentPlayer()?.id !== playerId || game.isBettingRoundComplete()) return;
     room.pendingBotTurn = null;
     const applied = applyTalibusAction(
@@ -4932,7 +5255,7 @@ var createPokerServer = (options = {}) => {
         return;
       }
       const botProfile = getBotProfileForPlayer(room, currentPlayer.id);
-      if (botProfile === "talibus" && !options.decideBotAction) {
+      if ((botProfile === "talibus" || botProfile === "talibus-plus") && !options.decideBotAction) {
         const validActions = room.game.getValidActions(currentPlayer.id);
         if (validActions.length > 0) {
           void runTalibusTurn(room, room.game, currentPlayer.id, validActions).catch(() => {
@@ -4977,6 +5300,7 @@ var createPokerServer = (options = {}) => {
     clearNextHandCountdown(room);
     clearPendingBotTurn(room);
     room.handNumber = nextHandNumber++;
+    room.memoryHandNumber += 1;
     const decisionOptions = { onJaxRangeDecision: options.onJaxRangeDecision };
     room.resolvedShowdownHandNumber = -1;
     room.showdownSummary = null;
@@ -5178,13 +5502,18 @@ var createPokerServer = (options = {}) => {
           }
           const seatCount = normalizeSeatCount(payload.seatCount);
           const botCount = normalizeBotCount(seatCount, payload.botCount);
-          const botProfiles = normalizeBotProfiles(payload.botProfiles, botCount);
+          const botProfiles = payload.botProfiles === void 0 ? resizeBotProfiles(void 0, botCount) : normalizeBotProfiles(payload.botProfiles, botCount);
+          const memorySeats = normalizeMemorySeatsForProfiles(payload.memorySeats, botProfiles);
           const room = {
             code,
             hostId: connection.id,
             seatCount,
             botCount,
             botProfiles,
+            memorySeats,
+            // 新房间从空记忆开始；房间关闭后随对象一起丢弃。
+            opponentMemory: new OpponentMemory(),
+            memoryHandNumber: 0,
             connections: /* @__PURE__ */ new Map([[connection.id, connection]]),
             joinOrder: [connection.id],
             game: null,
@@ -5213,7 +5542,8 @@ var createPokerServer = (options = {}) => {
             hostId: room.hostId,
             seatCount: room.seatCount,
             botCount: room.botCount,
-            botProfiles: [...room.botProfiles]
+            botProfiles: [...room.botProfiles],
+            memorySeats: [...room.memorySeats]
           };
           send(ws, joinedPayload);
           broadcastRoom(room, buildRoomState(room));
@@ -5256,7 +5586,8 @@ var createPokerServer = (options = {}) => {
             hostId: room.hostId,
             seatCount: room.seatCount,
             botCount: room.botCount,
-            botProfiles: [...room.botProfiles]
+            botProfiles: [...room.botProfiles],
+            memorySeats: [...room.memorySeats]
           };
           send(ws, joinedPayload);
           broadcastRoom(room, buildRoomState(room));
@@ -5304,9 +5635,18 @@ var createPokerServer = (options = {}) => {
             sendError(ws, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u7535\u8111\u73A9\u5BB6\u6863\u4F4D\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
             return;
           }
+          const memorySeats = normalizeMemorySeatsForProfiles(
+            payload.memorySeats !== void 0 ? payload.memorySeats : room.memorySeats,
+            botProfiles
+          );
+          if (room.game && memorySeats.some((enabled, index) => enabled !== room.memorySeats[index])) {
+            sendError(ws, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u7535\u8111\u73A9\u5BB6\u5BF9\u624B\u8BB0\u5FC6\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
+            return;
+          }
           room.seatCount = seatCount;
           room.botCount = botCount;
           room.botProfiles = botProfiles;
+          room.memorySeats = memorySeats;
           broadcastRoom(room, buildRoomState(room));
           return;
         }
