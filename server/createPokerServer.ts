@@ -1402,9 +1402,11 @@ wss.on('connection', ws => {
           sendError(ws, '本桌已开始，电脑玩家档位保持不变；请返回大厅重新建房。');
           return;
         }
-        // 记忆开关按新档位重新归一化：改档后不再支持记忆的座位自动关闭。
+        // 记忆开关按新档位归一化：改档后不再支持记忆的座位自动关闭。
+        // 省略该字段等价于「全部关闭」，与规则第 8 节第 12 条的「缺省关闭」一致；
+        // 不像 `botProfiles` 那样回退旧值，避免客户端漏传时静默保留上一次的开关。
         const memorySeats = normalizeMemorySeatsForProfiles(
-          payload.memorySeats !== undefined ? payload.memorySeats : room.memorySeats,
+          payload.memorySeats !== undefined ? payload.memorySeats : [],
           botProfiles
         );
         // 开局后记忆开关同样锁定；重复送同一状态不算修改。

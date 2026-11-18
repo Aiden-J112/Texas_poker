@@ -5639,7 +5639,7 @@ var createPokerServer = (options = {}) => {
             return;
           }
           const memorySeats = normalizeMemorySeatsForProfiles(
-            payload.memorySeats !== void 0 ? payload.memorySeats : room.memorySeats,
+            payload.memorySeats !== void 0 ? payload.memorySeats : [],
             botProfiles
           );
           if (room.game && memorySeats.some((enabled, index) => enabled !== room.memorySeats[index])) {

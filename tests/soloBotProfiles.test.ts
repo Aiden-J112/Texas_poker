@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import {
   BOT_PROFILE_LABELS,
   SOLO_BOT_PROFILE_LABELS,
+  applySeatCountChange,
+  clampBotCount,
   getBotProfileLabel,
   getSuggestionProfileId,
   normalizeBotProfiles,
   resizeBotProfiles
 } from '../src/app/ai/config/aiProfiles';
+import { normalizeMemorySeatsForProfiles } from '../src/app/ai/talibus/memorySeatPolicy';
 
 test('单机大厅提供 simple/jax/talibus/talibus-plus 四档，默认仍是普通 Talibus', () => {
   assert.deepEqual(Object.keys(SOLO_BOT_PROFILE_LABELS), ['simple', 'jax', 'talibus', 'talibus-plus']);
@@ -27,4 +30,40 @@ test('联机大厅与单机共用同一套档位，Talibus+ 不再被协议剥�
 test('桌上显示 Talibus+，建议档位仍为普通 Talibus', () => {
   assert.equal(getBotProfileLabel('talibus-plus'), 'Talibus+');
   assert.equal(getSuggestionProfileId(['talibus', 'talibus-plus']), 'talibus');
+});
+
+test('电脑数量最多占 seatCount - 1 个座位', () => {
+  assert.equal(clampBotCount(5, 2), 1, '2 座最多 1 个电脑');
+  assert.equal(clampBotCount(5, 1), 0, '座位数不足时不留电脑');
+  assert.equal(clampBotCount(-3, 6), 0);
+  assert.equal(clampBotCount(2, 6), 2, '没超上限时保持原值');
+  assert.equal(clampBotCount(3.7, 6), 3, '小数向下取整');
+  assert.equal(clampBotCount(Number.NaN, 6), 0);
+});
+
+test('缩座同步收缩电脑数量、档位与记忆开关（复审 P2）', () => {
+  // 6 座 5 个电脑，前两个是开启记忆的 Talibus+。
+  const profiles = ['talibus-plus', 'talibus-plus', 'talibus', 'jax', 'simple'] as const;
+  const memorySeats = normalizeMemorySeatsForProfiles([true, true, false, false, false], [...profiles]);
+  assert.deepEqual(memorySeats, [true, true, false, false, false]);
+
+  // 缩到 2 座：只能留 1 个电脑，档位与开关都要跟着裁掉。
+  const shrunk = applySeatCountChange(2, 5, [...profiles]);
+  assert.equal(shrunk.botCount, 1, '2 座最多 1 个电脑');
+  assert.deepEqual(shrunk.botProfiles, ['talibus-plus'], '档位数组随缩座收缩');
+  assert.deepEqual(
+    normalizeMemorySeatsForProfiles(memorySeats, shrunk.botProfiles),
+    [true],
+    '记忆开关随缩座收缩，只剩保留座位的设置'
+  );
+
+  // 缩到 1 座：没有电脑。
+  const smallest = applySeatCountChange(1, 5, [...profiles]);
+  assert.equal(smallest.botCount, 0);
+  assert.deepEqual(smallest.botProfiles, []);
+
+  // 放大座位不新增电脑，档位与开关保持原样。
+  const grown = applySeatCountChange(6, 2, ['talibus-plus', 'talibus']);
+  assert.equal(grown.botCount, 2, '放大座位不自动增加电脑');
+  assert.deepEqual(grown.botProfiles, ['talibus-plus', 'talibus']);
 });

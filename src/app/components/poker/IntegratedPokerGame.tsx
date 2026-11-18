@@ -7,7 +7,14 @@ import { Card as CardType, HandResult } from './utils';
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy, Coins } from 'lucide-react';
-import { BOT_PROFILE_LABELS, type BotProfileId, normalizeBotProfileId, resizeBotProfiles } from '@/app/ai/config/aiProfiles';
+import {
+  BOT_PROFILE_LABELS,
+  type BotProfileId,
+  applySeatCountChange,
+  clampBotCount,
+  normalizeBotProfileId,
+  resizeBotProfiles
+} from '@/app/ai/config/aiProfiles';
 import { normalizeMemorySeatsForProfiles } from '@/app/ai/talibus/memorySeatPolicy';
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
 
@@ -817,22 +824,38 @@ export const IntegratedPokerGame: React.FC = () => {
     });
   }, [botCount, botProfiles, isHost, memorySeats, seatCount, sendMessage]);
 
+  /**
+   * 缩座时同步收敛电脑数量、档位与记忆开关。
+   * 只改 seatCount 会留下「界面显示 0 个电脑、实际带着旧配置开局」的错位。
+   */
   const handleSeatCountChange = (value: number) => {
-    const nextProfiles = resizeBotProfiles(botProfiles, botCount);
-    const nextMemorySeats = normalizeMemorySeatsForProfiles(memorySeats, nextProfiles);
-    setSeatCount(value);
-    setBotProfiles(nextProfiles);
+    const nextSeatCount = Math.min(6, Math.max(2, Math.floor(value)));
+    const next = applySeatCountChange(nextSeatCount, botCount, botProfiles);
+    const nextMemorySeats = normalizeMemorySeatsForProfiles(memorySeats, next.botProfiles);
+    setSeatCount(nextSeatCount);
+    setBotCount(next.botCount);
+    setBotProfiles(next.botProfiles);
     setMemorySeats(nextMemorySeats);
-    sendConfigure({ seatCount: value, botProfiles: nextProfiles, memorySeats: nextMemorySeats });
+    sendConfigure({
+      seatCount: nextSeatCount,
+      botCount: next.botCount,
+      botProfiles: next.botProfiles,
+      memorySeats: nextMemorySeats
+    });
   };
 
   const handleBotCountChange = (value: number) => {
-    const nextProfiles = resizeBotProfiles(botProfiles, value);
+    const nextBotCount = clampBotCount(value, seatCount);
+    const nextProfiles = resizeBotProfiles(botProfiles, nextBotCount);
     const nextMemorySeats = normalizeMemorySeatsForProfiles(memorySeats, nextProfiles);
-    setBotCount(value);
+    setBotCount(nextBotCount);
     setBotProfiles(nextProfiles);
     setMemorySeats(nextMemorySeats);
-    sendConfigure({ botCount: value, botProfiles: nextProfiles, memorySeats: nextMemorySeats });
+    sendConfigure({
+      botCount: nextBotCount,
+      botProfiles: nextProfiles,
+      memorySeats: nextMemorySeats
+    });
   };
 
   const handleBotProfileChange = (index: number, value: string) => {

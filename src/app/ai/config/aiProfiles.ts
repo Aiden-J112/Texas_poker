@@ -126,6 +126,28 @@ export const resizeBotProfiles = (profiles: readonly BotProfileId[] | undefined,
   return next;
 };
 
+/** 电脑玩家最多占 seatCount - 1 个座位（至少留一个真人位）。 */
+export const clampBotCount = (botCount: number, seatCount: number): number => {
+  const maxBots = Math.max(0, Math.floor(seatCount) - 1);
+  const raw = Number.isFinite(botCount) ? Math.floor(botCount) : 0;
+  return Math.max(0, Math.min(raw, maxBots));
+};
+
+/**
+ * 改变座位数时同时收敛电脑数量、档位与记忆开关。
+ *
+ * 缩座必须把多出来的电脑一起裁掉，否则界面显示 0 个电脑、实际却带着旧配置开局
+ * （包括原座位开启的对手记忆）。联机大厅用它；单机大厅的 `clampBots` 与之等价。
+ */
+export const applySeatCountChange = (
+  seatCount: number,
+  botCount: number,
+  botProfiles: readonly BotProfileId[] | undefined
+): { botCount: number; botProfiles: BotProfileId[] } => {
+  const nextBotCount = clampBotCount(botCount, seatCount);
+  return { botCount: nextBotCount, botProfiles: resizeBotProfiles(botProfiles, nextBotCount) };
+};
+
 /**
  * 协议归一化：缺失、非法与非 Talibus+ 的座位保持原档位（缺省 simple），
  * 只有 `talibus-plus` 会被保留——联机与单机共用同一套档位。

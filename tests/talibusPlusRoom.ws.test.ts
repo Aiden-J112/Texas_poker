@@ -56,6 +56,29 @@ try {
   const fallback = await host.waitFor(message => message.type === 'room_state', beforeFallback);
   assert.deepEqual(fallback.memorySeats, [true, false, false], '非法与缺失的开关按关闭归一化');
 
+  // 省略整个 memorySeats 字段：按规则第 8 节第 12 条的「缺省关闭」处理，
+  // 不能静默保留上一次的开关。
+  const beforeOmit = host.messages.length;
+  host.send({
+    type: 'configure_room',
+    seatCount: 5,
+    botCount: 3,
+    botProfiles: ['talibus-plus', 'talibus-plus', 'talibus-plus']
+  });
+  const omitted = await host.waitFor(message => message.type === 'room_state', beforeOmit);
+  assert.deepEqual(omitted.memorySeats, [false, false, false], '省略 memorySeats 等价于全部关闭');
+
+  // 恢复一个有观察价值的配置继续后续用例。
+  const beforeRestore = host.messages.length;
+  host.send({
+    type: 'configure_room',
+    seatCount: 5,
+    botCount: 3,
+    botProfiles: ['talibus-plus', 'talibus-plus', 'talibus-plus'],
+    memorySeats: [true, false, false]
+  });
+  await host.waitFor(message => message.type === 'room_state' && message.memorySeats[0] === true, beforeRestore);
+
   // 真正增加并移除电脑座位：开关随档位数组重建，新增座位默认关闭，位置不错位。
   // 房主 + 1 位客人时，5 座最多 3 个电脑。
   const beforeGrow = host.messages.length;
