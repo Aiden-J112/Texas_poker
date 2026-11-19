@@ -1,0 +1,37 @@
+name: check
+
+# 快线：测试 + 类型检查 + 前后端构建。
+# 与本地 `npm run check:fast` 共用 scripts/check-steps.mjs 里的同一份步骤定义，
+# 避免 CI 与本地检查范围分叉。
+#
+# 不含浏览器回归（需要 Chrome/Chromium），作为第二阶段接入，
+# 见 docs/开发与审查流程复盘_2026-11-19.md 方案 A。
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-fast:
+    # 仓库脚本按 Windows 路径分隔符编写，首版先在 Windows runner 上建立与本地一致的基线。
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 快线检查
+        run: npm run check:fast

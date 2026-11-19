@@ -1,0 +1,32 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+
+export const root = fileURLToPath(new URL('..', import.meta.url));
+const require = createRequire(import.meta.url);
+const bin = (name, relative) => path.join(path.dirname(require.resolve(`${name}/package.json`)), relative);
+
+// 快线：CI 与本地共用这一份定义，避免两处各写一套导致检查范围分叉。
+export const fastSteps = [
+  ['测试', ['scripts/run-tests.mjs']],
+  ['类型检查', [bin('typescript', 'bin/tsc'), '--noEmit']],
+  ['前端构建', [bin('vite', 'bin/vite.js'), 'build']],
+  ['服务端构建', [bin('tsup', 'dist/cli-default.js'), 'server/index.ts', 'server/talibus.worker.js', '--format', 'esm', '--out-dir', 'dist-server']],
+];
+
+// 浏览器回归需要可用的 Chrome/Chromium，首版 CI 不含，见 docs/开发与审查流程复盘_2026-11-19.md。
+export const browserSteps = [
+  ['响应式浏览器回归', ['--import', 'tsx', 'scripts/run-responsive.ts']],
+];
+
+export function runSteps(steps) {
+  for (const [name, args] of steps) {
+    console.log(`\n[检查] ${name}`);
+    const result = spawnSync(process.execPath, args, { cwd: root, stdio: 'inherit' });
+    if (result.error || result.status !== 0) {
+      console.error(`[检查失败] ${name}`, result.error?.message ?? `退出码 ${result.status}`);
+      process.exit(result.status || 1);
+    }
+  }
+}

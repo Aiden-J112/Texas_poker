@@ -73,8 +73,12 @@ npm run online:publish
 ## 验证命令
 
 ```bash
-npm test          # 测试
-npm run check     # 测试 + 类型检查 + 前后端构建 + 浏览器回归
+npm test            # 测试
+npm run check:fast  # 快线：测试 + 类型检查 + 前后端构建（CI 与本机共用）
+npm run check       # 快线 + 浏览器回归（需要可用的 Chrome/Chromium）
 ```
+
+`pull_request` 与推送到 `main` 时，GitHub Actions 自动执行 `npm run check:fast`，工作流见 `.github/workflows/check.yml`。
+CI 与本地共用 `scripts/check-steps.mjs` 的同一份步骤定义，不会出现"两边各查一半"。
 
 更多专题文档见 [docs/README.md](docs/README.md)。

@@ -6,6 +6,7 @@
     "scripts": {
         "test": "node scripts/run-tests.mjs",
         "check": "node scripts/check.mjs",
+        "check:fast": "node scripts/check-fast.mjs",
         "build": "vite build",
         "check:responsive": "tsx scripts/run-responsive.ts",
         "check:talibus": "vite build --mode solo && node scripts/check-talibus.mjs",
