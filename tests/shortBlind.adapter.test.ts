@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { SimpleGameAdapter } from '../src/app/adapters/SimpleGameAdapter';
 
+// 等待摊牌结果出现。摊牌由异步阶段推进产生，固定 sleep 在慢机器上偶发不足
+// （CI 上曾出现 80ms 不够），改为轮询到条件满足，超时给足余量。
+async function waitForShowdown(adapter: SimpleGameAdapter, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!adapter.getCurrentState().showdownSummary && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  return adapter.getCurrentState();
+}
+
 const owing = new SimpleGameAdapter({ initialChips: [100, 7], stageTransitionDelayMs: 5 });
 try {
   owing.configurePlayers({ seatCount: 2, botCount: 1 });
@@ -13,8 +23,7 @@ try {
   const called = owing.getCurrentState();
   assert.equal(called.players[0].chips, 93, 'call actually deducts 2');
   assert.equal(called.pot, 14);
-  await new Promise(resolve => setTimeout(resolve, 80));
-  const settled = owing.getCurrentState();
+  const settled = await waitForShowdown(owing);
   assert.deepEqual(settled.showdownSummary?.pots.map(pot => pot.amount), [14]);
   assert.equal(settled.showdownSummary?.pots.some(pot => pot.isUncalled), false, 'call creates no artificial uncalled layer');
   assert.equal(settled.players.reduce((sum, player) => sum + player.chips, 0), 107);
@@ -28,8 +37,7 @@ for (const short of [5, 3]) {
     assert.equal(adapter.startGame(), true);
     assert.equal(adapter.getCurrentState().canHumanAct, false, 'covered short blind creates no artificial call');
     assert.deepEqual(adapter.getCurrentState().humanValidActions, []);
-    await new Promise(resolve => setTimeout(resolve, 80));
-    const settled = adapter.getCurrentState();
+    const settled = await waitForShowdown(adapter);
     assert.equal(settled.stage, 'showdown');
     assert.equal(settled.communityCards.length, 5);
     assert.equal(settled.showdownSummary?.totalPot, 5 + short);
@@ -69,7 +77,7 @@ try {
   const called = updates.find(state => state.players[1].chips === 93);
   assert(called, 'public update records SB call deducting only 2');
   assert.equal(called.pot, 14);
-  await new Promise(resolve => setTimeout(resolve, 80));
-  assert.deepEqual(afterFold.getCurrentState().showdownSummary?.pots.map(pot => pot.amount), [14]);
+  const settled = await waitForShowdown(afterFold);
+  assert.deepEqual(settled.showdownSummary?.pots.map(pot => pot.amount), [14]);
   console.log('PASS solo folded funded opponent: AI snapshot switches from nominal 10 to actual 7, SB calls only 2');
 } finally { afterFold.resetGame(); }
