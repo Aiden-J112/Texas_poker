@@ -414,8 +414,9 @@ try {
       await host.getByRole('button', { name: 'Start Game', exact: true }).click();
       await host.getByRole('button', { name: /^Call 10$/ }).click();
       await bigBlind.close();
-      const departed = host.getByRole('group', { name: /^断开的玩家，筹码/ });
-      await departed.getByText('已离桌', { exact: true }).waitFor();
+      const offlineSeat = host.getByRole('group', { name: /^断开的玩家，筹码/ });
+      const offlineBadge = offlineSeat.getByText('掉线 · 保留座位', { exact: true });
+      await offlineBadge.waitFor();
       await smallBlind.getByRole('button', { name: 'Fold', exact: true }).click();
       const settlement = host.getByRole('region', { name: '本手结算' });
       await settlement.waitFor();
@@ -449,8 +450,15 @@ try {
       assert.equal(await next.isEnabled(), true);
       await next.click();
       await settlement.waitFor({ state: 'detached' });
-      await departed.waitFor({ state: 'detached' });
+      await offlineBadge.waitFor();
       await smallBlind.getByLabel('我的手牌', { exact: true }).getByRole('img').first().waitFor();
+      const previousSeat = firstResult.players.find(player => player.name === '断开的玩家');
+      const sittingOut = latest.get(host).players.find(player => player.id === previousSeat.id);
+      assert.equal(sittingOut.seatIndex, previousSeat.seatIndex);
+      assert.equal(sittingOut.chips, previousSeat.chips);
+      assert.equal(sittingOut.chipsInPot, 0);
+      assert.equal(sittingOut.isDealer, false);
+      assert.equal(sittingOut.isActive, false);
       assert.deepEqual(startRequests, [{ type: 'start_game' }, { type: 'start_game', handNumber: firstResult.handNumber }]);
       results.push({ name: 'online-3-375x667-disconnect-continues', settlement: true, nextHand: true });
       console.log('PASS online-3-375x667-disconnect-continues: closing a guest tab leaves two players able to deal again');

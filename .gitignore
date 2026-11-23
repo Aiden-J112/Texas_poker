@@ -21,3 +21,20 @@ Thumbs.db
 analysis/
 .lingma/
 
+# 安卓构建工具链（JDK / Android SDK / Gradle / 缓存，体积大且不入版本库）
+.android-toolchain/
+
+# 安卓工程构建产物与本地配置
+# 只忽略生成物：android/app/src/、android/*.gradle、gradle/wrapper/* 仍需入库
+android/.gradle/
+android/app/build/
+android/build/
+android/capacitor-cordova-android-plugins/build/
+android/local.properties
+android/.debug-keystore/
+android/.build/
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+android/app/src/main/res/xml/config.xml
+

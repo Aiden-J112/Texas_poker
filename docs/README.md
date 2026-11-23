@@ -22,6 +22,7 @@
 | AI 候选选型 | [德州扑克电脑玩家开源与算法调研](bot模型优化/德州扑克Bot开源与算法调研_2026-11-08.md) | GitHub Bot、论文和商业求解器的适用范围，以及项目内的对战验证方案 |
 | Jax 风格来源 | [我的德扑策略](bot模型优化/我的德普策略.md) | 用户策略输入；影响电脑决策，不改写扑克合法动作规则；不是逐条实现承诺 |
 | 当前电脑服务联机 | [联机部署指南](联机对战部署指南.md) | 当前 Node 服务的启动与部署；不代表安卓可独立开房 |
+| 安卓 APK 原型：构建与真机验证 | [APK 构建与真机验证](android-apk/apk-build-and-device-verification.md)、[LanHost 契约](android-apk/lan-host-bridge-contract.md)、[联机协议与重连](android-apk/online-reconnect-protocol.md) | #41 的调试包构建步骤、插件接口边界与重连协议；已构建与单测的部分与真机未测部分分开记录 |
 | 问题与历史修复证据 | [BUG 列表](迁移后存在的BUG列表.md) | 保存现象、根因、修复和原始验证；新任务状态由 GitHub Issues 维护 |
 | 本次自查修复设计 | [修复规格](游戏自查修复规格_2026-11-05.md) 与 [任务拆分](游戏自查修复任务拆分_2026-11-05.md) | 2026-11-06 已确认并发布，见规格 [#1](https://github.com/Aiden-J112/Texas_poker/issues/1) 及其五张子任务 |
 | 综合自动回归与真机试玩 | [综合回归记录](综合回归与真机试玩_2026-11-06.md) | `npm test`／`npm run check`、23 测试文件和 28 浏览器场景的证据、固定随机输入说明与待用户执行的真机步骤 |
@@ -36,7 +37,7 @@
 | [issue-tracker.md](agents/issue-tracker.md) | 本仓库 GitHub Issues 的读写、任务推进和依赖约定 |
 | [triage-labels.md](agents/triage-labels.md) | 五个分诊角色与实际 GitHub 标签映射 |
 | [domain.md](agents/domain.md) | single-context 布局及术语表、ADR 的阅读规则 |
-| [docs/adr/](adr/) | 已确定的重要架构决策，包括 [逐电脑玩家设置 AI 档位](adr/0001-per-bot-ai-profiles.md)、[单机上帝视角](adr/0002-solo-god-view.md)、[Talibus+ 搜索复用本地牌局规则](adr/0003-talibus-plus-local-game-rules.md) 和 [联机 Talibus+ 与房间级对手记忆](adr/0004-online-talibus-plus-memory.md) |
+| [docs/adr/](adr/) | 已确定的重要架构决策，包括 [逐电脑玩家设置 AI 档位](adr/0001-per-bot-ai-profiles.md)、[单机上帝视角](adr/0002-solo-god-view.md)、[Talibus+ 搜索复用本地牌局规则](adr/0003-talibus-plus-local-game-rules.md)、[联机 Talibus+ 与房间级对手记忆](adr/0004-online-talibus-plus-memory.md) 和 [APK 房主在 WebView 内跑裁决](adr/0005-apk-host-in-webview-transport-in-native.md) |
 
 setup 初始化已完成；后续可直接编辑 `docs/agents/*.md`，切换 tracker 或重新初始化时再运行 setup。
 `to-tickets`、`triage`、`to-spec` 等工程技能读取这些配置；初始化不表示已经拆票或开始 APK 开发。

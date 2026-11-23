@@ -1,0 +1,23 @@
+ext {
+    // Android SDK 版本：与 .android-toolchain/sdk 内置的 platforms/android-35、build-tools/35.0.0 对齐。
+    // 若本机只装了 platform 35，把 compileSdk 提到 36 会让 AGP 直接报缺少 SDK 平台。
+    minSdkVersion = 24
+    compileSdkVersion = 35
+    targetSdkVersion = 35
+    // AGP 8.7 默认要求 build-tools 34.0.0；本机只装了 35.0.0，必须显式锁定，
+    // 否则报 "Failed to find Build Tools revision 34.0.0" 并尝试联网下载。
+    buildToolsVersion = '35.0.0'
+    // 以下 AndroidX 版本是「能在 compileSdk 35 上通过 aar-metadata 校验」的上限组合：
+    // Capacitor 8 生成模板默认给的是 1.11.0 / 1.17.0 / 1.14.0，它们要求 compileSdk 36。
+    androidxActivityVersion = '1.10.1'
+    androidxAppCompatVersion = '1.7.1'
+    androidxCoordinatorLayoutVersion = '1.2.0'
+    androidxCoreVersion = '1.15.0'
+    androidxFragmentVersion = '1.8.6'
+    coreSplashScreenVersion = '1.0.1'
+    androidxWebkitVersion = '1.12.1'
+    junitVersion = '4.13.2'
+    androidxJunitVersion = '1.2.1'
+    androidxEspressoCoreVersion = '3.6.1'
+    cordovaAndroidVersion = '14.0.0'
+}

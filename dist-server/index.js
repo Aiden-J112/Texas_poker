@@ -224,13 +224,17 @@ var GameStateManager = class _GameStateManager {
   }
   /**
    * 轮转庄家到下一位玩家
+   *
+   * `departedPlayerIds` 是已经解除入座、下一手要移除的座位；
+   * `sittingOutPlayerIds` 是保座但本手不参与的座位（掉线未重连），只跳过、不移除。
    */
-  rotateDealer(departedPlayerIds) {
+  rotateDealer(departedPlayerIds, sittingOutPlayerIds) {
     const currentDealerIndex = this.players.findIndex((p) => p.isDealer);
     for (let offset = 1; offset <= this.players.length; offset++) {
       const index = (currentDealerIndex + offset) % this.players.length;
-      if (this.players[index].chips > 0 && !departedPlayerIds?.has(this.players[index].id)) {
-        this.setDealer(this.players[index].id);
+      const candidate = this.players[index];
+      if (candidate.chips > 0 && !departedPlayerIds?.has(candidate.id) && !sittingOutPlayerIds?.has(candidate.id)) {
+        this.setDealer(candidate.id);
         return;
       }
     }
@@ -275,11 +279,14 @@ var GameStateManager = class _GameStateManager {
   }
   /**
    * 开始游戏
+   *
+   * `departedPlayerIds` 的座位会在本手开始前被移除；
+   * `sittingOutPlayerIds` 的座位保留但本手不参加（掉线未重连），跳过发牌、盲注与庄家轮转。
    * @returns 是否开始成功
    */
-  startGame(departedPlayerIds) {
-    if (!this.getHandStartAvailability(departedPlayerIds).canStartHand) return false;
-    this.rotateDealer(departedPlayerIds);
+  startGame(departedPlayerIds, sittingOutPlayerIds) {
+    if (!this.getHandStartAvailability(departedPlayerIds, sittingOutPlayerIds).canStartHand) return false;
+    this.rotateDealer(departedPlayerIds, sittingOutPlayerIds);
     if (departedPlayerIds?.size) {
       this.players = this.players.filter((player) => !departedPlayerIds.has(player.id));
     }
@@ -291,11 +298,12 @@ var GameStateManager = class _GameStateManager {
     this.communityCards = [];
     this.deck = this.createShuffledDeck();
     this.handContributions.clear();
-    this.handSeatIds = this.players.filter((player) => player.chips > 0).map((player) => player.id);
+    this.handSeatIds = this.players.filter((player) => player.chips > 0 && !sittingOutPlayerIds?.has(player.id)).map((player) => player.id);
     this.publicActions = [];
     this.actionBaselines.clear();
     for (const player of this.players) {
-      player.inGame = player.chips > 0;
+      const isSittingOut = sittingOutPlayerIds?.has(player.id) === true;
+      player.inGame = !isSittingOut && player.chips > 0;
       player.chipsInPot = 0;
       player.isActive = player.inGame;
       player.hasActed = false;
@@ -303,7 +311,7 @@ var GameStateManager = class _GameStateManager {
       this.handContributions.set(player.id, 0);
     }
     this.dealHoleCards();
-    if (this.players.length >= 2) {
+    if (this.players.filter((player) => player.inGame).length >= 2) {
       const dealerIndex = this.players.findIndex((p) => p.isDealer);
       const smallBlindIndex = this.getSmallBlindIndex(dealerIndex);
       const bigBlindIndex = this.getBigBlindIndex(dealerIndex);
@@ -323,13 +331,15 @@ var GameStateManager = class _GameStateManager {
     }
     return true;
   }
-  getHandStartAvailability(departedPlayerIds) {
+  getHandStartAvailability(departedPlayerIds, sittingOutPlayerIds) {
     let reason = null;
     if (this.state !== "waiting" && this.state !== "showdown") {
       reason = "\u5F53\u524D\u624B\u724C\u5C1A\u672A\u7ED3\u675F\uFF0C\u8BF7\u7B49\u5F85\u7ED3\u7B97\u3002";
     } else if (this.pot > 0) {
       reason = "\u4E0A\u4E00\u624B\u5C1A\u672A\u5B8C\u6210\u7ED3\u7B97\u3002";
-    } else if (this.players.filter((player) => player.chips > 0 && !departedPlayerIds?.has(player.id)).length < 2) {
+    } else if (this.players.filter(
+      (player) => player.chips > 0 && !departedPlayerIds?.has(player.id) && !sittingOutPlayerIds?.has(player.id)
+    ).length < 2) {
       reason = "\u81F3\u5C11\u4E24\u540D\u6709\u7B79\u7801\u73A9\u5BB6\u624D\u80FD\u7EE7\u7EED\u53D1\u724C\uFF1B\u96F6\u7B79\u7801\u73A9\u5BB6\u7559\u5EA7\u89C2\u770B\uFF0C\u4E0D\u81EA\u52A8\u8865\u7801\u3002";
     }
     return { canStartHand: reason === null, startHandBlockedReason: reason };
@@ -4564,114 +4574,10 @@ function memorySearchContext(snapshot, currentHand) {
   return { opponentMemory: snapshot, currentHand };
 }
 
-// server/talibusRuntime.ts
-import { Worker } from "worker_threads";
-var MAX_WAITING = 8;
-function createTalibusServerRuntime() {
-  const queue = [];
-  let worker;
-  let active;
-  let running;
-  let closed = false;
-  const startWorker = () => {
-    const started = new Worker(new URL("./talibus.worker.js", import.meta.url), { execArgv: [] });
-    started.on("error", () => {
-    });
-    started.once("exit", () => {
-      if (worker === started) worker = void 0;
-    });
-    return started;
-  };
-  const run = async (job) => {
-    let responded = false;
-    try {
-      const current = worker ?? (worker = startWorker());
-      const reply = await new Promise((resolve, reject) => {
-        const exit = (code) => reject(new Error(`Talibus worker exited (${code})`));
-        current.once("message", resolve);
-        current.once("error", reject);
-        current.once("exit", exit);
-        job.stop = reject;
-        const cleanup = job.cleanup;
-        job.cleanup = () => {
-          cleanup();
-          current.off("message", resolve);
-          current.off("error", reject);
-          current.off("exit", exit);
-        };
-        current.postMessage(job.input);
-      });
-      responded = true;
-      if ("error" in reply) throw new Error(reply.error);
-      job.resolve(reply.output);
-    } catch (error) {
-      job.reject(error);
-    } finally {
-      if (!responded && worker) {
-        await worker.terminate();
-        worker = void 0;
-      }
-      job.cleanup();
-    }
-  };
-  function drain() {
-    if (closed || running || queue.length === 0) return;
-    const job = queue.shift();
-    active = job;
-    running = run(job).finally(() => {
-      active = void 0;
-      running = void 0;
-      drain();
-    });
-  }
-  const infer = async (input, signal) => {
-    signal.throwIfAborted();
-    if (closed) throw new Error("Talibus worker is closed");
-    if (queue.length >= MAX_WAITING) throw new Error("Talibus worker queue is full");
-    return new Promise((resolve, reject) => {
-      const abort = () => {
-        if (job.stop) {
-          job.stop(signal.reason);
-        } else {
-          const index = queue.indexOf(job);
-          if (index !== -1) queue.splice(index, 1);
-          job.cleanup();
-          reject(signal.reason);
-        }
-      };
-      const job = { input, resolve, reject, cleanup: () => signal.removeEventListener("abort", abort) };
-      signal.addEventListener("abort", abort, { once: true });
-      queue.push(job);
-      drain();
-    });
-  };
-  const close = async () => {
-    closed = true;
-    const error = new Error("Talibus worker is closed");
-    for (const job of queue.splice(0)) {
-      job.cleanup();
-      job.reject(error);
-    }
-    active?.stop?.(error);
-    await running;
-    if (worker) {
-      await worker.terminate();
-      worker = void 0;
-    }
-  };
-  return { infer, close };
-}
-
-// server/createPokerServer.ts
-var __filename = fileURLToPath(import.meta.url);
-var __dirname = path.dirname(__filename);
-var createPokerServer = (options = {}) => {
-  const app = express();
-  const server2 = http.createServer(app);
-  const wss = new WebSocketServer({ server: server2, path: "/ws" });
+// server/pokerHub.ts
+var createPokerHub = (options = {}) => {
   const rooms = /* @__PURE__ */ new Map();
   const connections = /* @__PURE__ */ new Map();
-  const talibusRuntime = createTalibusServerRuntime();
   const reportTalibusDecision = options.onTalibusDecision ?? ((event) => console.info("[Talibus]", JSON.stringify(event)));
   let nextConnectionId = 1;
   let nextHandNumber = 1;
@@ -4679,38 +4585,21 @@ var createPokerServer = (options = {}) => {
   const DEFAULT_SEAT_COUNT = 3;
   const DEFAULT_BOT_COUNT = 1;
   const MAX_SEAT_COUNT = 6;
-  const HEARTBEAT_INTERVAL_MS = 15e3;
   const NEXT_HAND_DELAY_MS = 1e4;
-  const heartbeat = setInterval(() => {
-    for (const connection of connections.values()) {
-      const { ws } = connection;
-      if (ws.readyState !== WebSocket.OPEN) continue;
-      if (connection.awaitingPong) {
-        ws.terminate();
-        continue;
-      }
-      connection.awaitingPong = true;
-      ws.ping();
-    }
-  }, options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS);
-  heartbeat.unref();
-  wss.once("close", () => clearInterval(heartbeat));
-  const distDir = path.resolve(__dirname, "../dist");
-  app.use(express.static(distDir));
-  app.get("*", (req, res) => {
-    res.sendFile(path.join(distDir, "index.html"));
-  });
-  const send = (ws, payload) => {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(payload));
-    }
+  const deferToEventLoop = (task) => {
+    setTimeout(task, 0);
   };
-  const sendError = (ws, message) => {
-    send(ws, { type: "error", message });
+  const REQUEST_ID_MEMORY = 512;
+  const send = (connection, payload) => {
+    if (!connection.transport.isOpen()) return;
+    connection.transport.send(JSON.stringify(payload));
+  };
+  const sendError = (connection, message) => {
+    send(connection, { type: "error", message });
   };
   const broadcastRoom = (room, payload) => {
     for (const connection of room.connections.values()) {
-      send(connection.ws, payload);
+      send(connection, payload);
     }
   };
   const generateRoomCode = () => {
@@ -4721,6 +4610,10 @@ var createPokerServer = (options = {}) => {
     }
     return code;
   };
+  const generateSessionId = () => {
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  };
   const normalizeSeatCount = (value) => {
     const raw = Number.isFinite(value) ? Math.floor(value) : DEFAULT_SEAT_COUNT;
     return Math.min(MAX_SEAT_COUNT, Math.max(2, raw));
@@ -4730,17 +4623,17 @@ var createPokerServer = (options = {}) => {
     return Math.min(seatCount - 1, Math.max(0, raw));
   };
   const getRoomSeatAssignments = (room) => {
-    const humanIds = room.joinOrder.filter((id) => room.connections.has(id));
+    const humanIds = room.joinOrder;
     const players = [];
     let seatIndex = 0;
     for (const id of humanIds) {
       const connection = room.connections.get(id);
-      if (!connection) continue;
       players.push({
         id,
-        name: connection.name,
+        name: connection?.name ?? room.seatNames.get(id) ?? `Player ${id}`,
         isAI: false,
-        seatIndex
+        seatIndex,
+        isDisconnected: connection === void 0
       });
       seatIndex += 1;
     }
@@ -4770,14 +4663,15 @@ var createPokerServer = (options = {}) => {
     const players = room.game ? Array.from(room.seatIndexByPlayerId.entries()).filter(([id]) => !room.departedPlayerIds.has(id)).map(([playerId, seatIndex]) => {
       const isAI = room.botPlayerIds.includes(playerId);
       const connection = room.connections.get(playerId);
-      const name = connection?.name ?? (isAI ? `Bot ${room.botPlayerIds.indexOf(playerId) + 1}` : `Player ${playerId}`);
+      const name = connection?.name ?? room.seatNames.get(playerId) ?? (isAI ? `Bot ${room.botPlayerIds.indexOf(playerId) + 1}` : `Player ${playerId}`);
       return {
         id: playerId,
         name,
         isAI,
         seatIndex,
         botProfile: isAI ? getBotProfileForPlayer(room, playerId) : void 0,
-        memoryEnabled: isAI ? isMemoryEnabledForPlayer(room, playerId) : void 0
+        memoryEnabled: isAI ? isMemoryEnabledForPlayer(room, playerId) : void 0,
+        isDisconnected: isAI ? void 0 : room.sittingOutPlayerIds.has(playerId)
       };
     }) : getRoomSeatAssignments(room);
     return {
@@ -4793,15 +4687,15 @@ var createPokerServer = (options = {}) => {
   };
   const hasExpectedRoster = (room) => {
     if (!room.game) return false;
-    const humanIds = room.joinOrder.filter((id) => room.connections.has(id));
+    const seatedIds = room.joinOrder;
     const existingIds = new Set(room.game.getPlayers().filter((player) => !room.departedPlayerIds.has(player.id)).map((player) => player.id));
-    return existingIds.size === humanIds.length + room.botCount && humanIds.every((id) => existingIds.has(id)) && room.botPlayerIds.length === room.botCount && room.botPlayerIds.every((id) => existingIds.has(id));
+    return existingIds.size === seatedIds.length + room.botCount && seatedIds.every((id) => existingIds.has(id)) && room.botPlayerIds.length === room.botCount && room.botPlayerIds.every((id) => existingIds.has(id));
   };
   const getHandStartAvailability = (room) => {
     if (!room.game || !hasExpectedRoster(room)) {
       return { canStartHand: false, startHandBlockedReason: "\u672C\u684C\u53C2\u4E0E\u540D\u5355\u5DF2\u53D8\u5316\uFF0C\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\uFF1B\u5DF2\u6709\u7ED3\u7B97\u4E0E\u7B79\u7801\u4FDD\u6301\u4E0D\u53D8\u3002" };
     }
-    return room.game.getHandStartAvailability(room.departedPlayerIds);
+    return room.game.getHandStartAvailability(room.departedPlayerIds, room.sittingOutPlayerIds);
   };
   const mapStage = (stage) => {
     const mapping = {
@@ -4923,14 +4817,16 @@ var createPokerServer = (options = {}) => {
     const players = snapshot.players.map((player) => {
       const seatIndex = room.seatIndexByPlayerId.get(player.id) ?? 0;
       const isDeparted = room.departedPlayerIds.has(player.id);
+      const isDisconnected = room.sittingOutPlayerIds.has(player.id);
       return {
         id: player.id,
         name: player.name,
         chips: player.chips,
         cards: canSeeHand(player.id) ? player.cards : [],
         isActive: player.inGame && player.isActive,
-        isSittingOut: !isDeparted && player.chips <= 0 && (!player.inGame || snapshot.state === "waiting" || snapshot.state === "showdown"),
+        isSittingOut: !isDeparted && !isDisconnected && player.chips <= 0 && (!player.inGame || snapshot.state === "waiting" || snapshot.state === "showdown"),
         isDeparted,
+        isDisconnected,
         chipsInPot: player.chipsInPot,
         isDealer: player.isDealer || false,
         isAI: player.isAI ?? false,
@@ -4959,6 +4855,7 @@ var createPokerServer = (options = {}) => {
       lastRaiseSize: snapshot.lastRaiseSize,
       currentPlayerIndex: snapshot.currentPlayerIndex,
       currentPlayerId: currentPlayer?.id ?? null,
+      actionIndex: snapshot.publicHand?.actions.length ?? 0,
       amountToCall,
       blinds: snapshot.blinds,
       potBreakdown: room.game.getPotBreakdown(),
@@ -4993,7 +4890,7 @@ var createPokerServer = (options = {}) => {
         serverTime,
         state
       };
-      send(connection.ws, payload);
+      send(connection, payload);
     }
   };
   const clearNextHandCountdown = (room) => {
@@ -5151,7 +5048,7 @@ var createPokerServer = (options = {}) => {
     const turn = new AbortController();
     room.pendingBotTurn = turn;
     const { handNumber } = room;
-    setImmediate(() => {
+    deferToEventLoop(() => {
       if (room.pendingBotTurn !== turn) return;
       room.pendingBotTurn = null;
       if (rooms.get(room.code) !== room || room.game !== game || room.handNumber !== handNumber || game.getCurrentPlayer()?.id !== playerId || game.isBettingRoundComplete()) return;
@@ -5186,7 +5083,7 @@ var createPokerServer = (options = {}) => {
     const decide = async () => {
       if (!isTalibusPlus) {
         return service.decideBotAction(snapshot, playerId, validActions, {
-          infer: talibusRuntime.infer,
+          infer: options.infer,
           ...options.talibus,
           signal: turn.signal
         });
@@ -5199,7 +5096,7 @@ var createPokerServer = (options = {}) => {
       }
       if (turnSeed === void 0) return null;
       return service.decideTalibusPlusAction(snapshot, playerId, validActions, {
-        infer: talibusRuntime.infer,
+        infer: options.infer,
         ...options.talibus,
         search: options.talibusSearch,
         signal: turn.signal,
@@ -5279,14 +5176,24 @@ var createPokerServer = (options = {}) => {
     }
   };
   const handleStartGame = (room) => {
-    const humanIds = room.joinOrder.filter((id) => room.connections.has(id));
+    const humanIds = room.joinOrder;
     const maxHumans = room.seatCount - room.botCount;
     if (humanIds.length > maxHumans) {
       throw new Error("Room is full for current seat/bot settings.");
     }
-    const totalPlayers = humanIds.length + room.botCount;
-    if (!room.game && totalPlayers < 2) {
-      throw new Error("Need at least 2 players (including bots) to start.");
+    if (!room.game) {
+      if (humanIds.length + room.botCount < 2) {
+        throw new Error("Need at least 2 players (including bots) to start.");
+      }
+      const eligibleHumans = humanIds.filter(
+        (id, index) => !room.sittingOutPlayerIds.has(id) && (options.initialChips?.[index] ?? 1e3) > 0
+      ).length;
+      const eligibleBots = room.botProfiles.filter(
+        (_, index) => (options.initialChips?.[humanIds.length + index] ?? 1e3) > 0
+      ).length;
+      if (eligibleHumans + eligibleBots < 2) {
+        throw new Error("\u81F3\u5C11\u4E24\u540D\u6709\u7B79\u7801\u7684\u5728\u7EBF\u73A9\u5BB6\u6216\u7535\u8111\u73A9\u5BB6\u624D\u80FD\u5F00\u59CB\u3002");
+      }
     }
     if (room.game && room.game.getState() !== "waiting" && room.game.getState() !== "showdown") {
       throw new Error("\u5F53\u524D\u624B\u724C\u5C1A\u672A\u7ED3\u675F\uFF0C\u8BF7\u7B49\u5F85\u7ED3\u7B97\u3002");
@@ -5319,7 +5226,7 @@ var createPokerServer = (options = {}) => {
       }
       room.aiDecisionService = AIDecisionService.fromProfile("jax", -1, decisionOptions);
       room.aiDecisionService.resetLearning();
-      const started2 = room.game.startGame(room.departedPlayerIds);
+      const started2 = room.game.startGame(room.departedPlayerIds, room.sittingOutPlayerIds);
       if (!started2) {
         throw new Error("Failed to start game.");
       }
@@ -5345,11 +5252,9 @@ var createPokerServer = (options = {}) => {
     room.botPlayerIds = [];
     let seatIndex = 0;
     for (const id of humanIds) {
-      const connection = room.connections.get(id);
-      if (!connection) continue;
       room.game.addPlayer({
         id,
-        name: connection.name,
+        name: room.seatNames.get(id) ?? `Player ${id}`,
         chips: options.initialChips?.[seatIndex] ?? 1e3,
         isDealer: id === room.lastDealerId,
         isAI: false,
@@ -5372,7 +5277,7 @@ var createPokerServer = (options = {}) => {
       room.botPlayerIds.push(botId);
       seatIndex += 1;
     }
-    const started = room.game.startGame();
+    const started = room.game.startGame(room.departedPlayerIds, room.sittingOutPlayerIds);
     if (!started) {
       throw new Error(room.game.getHandStartAvailability().startHandBlockedReason || "Failed to start game.");
     }
@@ -5425,30 +5330,25 @@ var createPokerServer = (options = {}) => {
     for (const connection of room.connections.values()) {
       connection.roomCode = void 0;
       connection.membershipId = void 0;
+      connection.sessionId = void 0;
     }
     rooms.delete(room.code);
   };
-  const leaveRoom = (connection) => {
-    if (!connection.roomCode) return;
-    const room = rooms.get(connection.roomCode);
-    if (!room) return;
-    room.connections.delete(connection.id);
-    room.joinOrder = room.joinOrder.filter((id) => id !== connection.id);
-    connection.roomCode = void 0;
-    connection.membershipId = void 0;
-    if (room.hostId === connection.id) {
-      closeRoom(room, "Room closed because host left.");
-      return;
-    }
+  const dropSeat = (room, playerId) => {
+    room.connections.delete(playerId);
+    room.joinOrder = room.joinOrder.filter((id) => id !== playerId);
+    room.sittingOutPlayerIds.delete(playerId);
+    room.sessions.delete(playerId);
+    room.seatNames.delete(playerId);
+  };
+  const applyLeaveToCurrentHand = (room, playerId) => {
     const game = room.game;
-    const player = game?.getPlayers().find((player2) => player2.id === connection.id);
+    const player = game?.getPlayers().find((player2) => player2.id === playerId);
     const interruptedBot = room.pendingBotTurn !== null;
     clearPendingBotTurn(room);
-    if (game) room.departedPlayerIds.add(connection.id);
-    broadcastRoom(room, buildRoomState(room));
     if (!game) return;
-    const wasCurrentPlayer = game.getCurrentPlayer()?.id === connection.id;
-    if (player && player.chips > 0 && !isHandBettingComplete(game) && executeAction(room, connection.id, "fold", 0)) {
+    const wasCurrentPlayer = game.getCurrentPlayer()?.id === playerId;
+    if (player && player.chips > 0 && !isHandBettingComplete(game) && executeAction(room, playerId, "fold", 0)) {
       clearPendingStageTransition(room);
       if (wasCurrentPlayer && !game.isBettingRoundComplete()) game.nextPlayer();
       publishHandProgress(room);
@@ -5458,278 +5358,558 @@ var createPokerServer = (options = {}) => {
     publishHandProgress(room);
     if (interruptedBot) autoPlayFromCurrentTurn(room);
   };
-  wss.on("connection", (ws) => {
+  const leaveRoom = (connection) => {
+    if (!connection.roomCode) return;
+    const room = rooms.get(connection.roomCode);
+    if (!room) return;
+    dropSeat(room, connection.id);
+    connection.roomCode = void 0;
+    connection.membershipId = void 0;
+    connection.sessionId = void 0;
+    if (room.hostId === connection.id) {
+      closeRoom(room, "Room closed because host left.");
+      return;
+    }
+    if (room.game) room.departedPlayerIds.add(connection.id);
+    broadcastRoom(room, buildRoomState(room));
+    applyLeaveToCurrentHand(room, connection.id);
+  };
+  const handleDisconnect = (connection) => {
+    if (!connection.roomCode) return;
+    const room = rooms.get(connection.roomCode);
+    if (!room) return;
+    room.connections.delete(connection.id);
+    connection.roomCode = void 0;
+    connection.membershipId = void 0;
+    if (room.hostId === connection.id) {
+      closeRoom(room, "Room closed because host left.");
+      return;
+    }
+    room.sittingOutPlayerIds.add(connection.id);
+    broadcastRoom(room, buildRoomState(room));
+    applyLeaveToCurrentHand(room, connection.id);
+  };
+  const attachConnection = (transport, name) => {
     const connectionId = nextConnectionId++;
     const connection = {
       id: connectionId,
-      name: `Player ${connectionId}`,
-      ws,
+      name: name?.slice(0, 20) || `Player ${connectionId}`,
+      transport,
       awaitingPong: false
     };
     connections.set(connectionId, connection);
-    ws.on("pong", () => {
-      connection.awaitingPong = false;
-    });
-    ws.on("message", (message) => {
-      let payload;
-      try {
-        payload = JSON.parse(message.toString());
-      } catch (error) {
-        sendError(ws, "Invalid message format.");
-        return;
-      }
-      switch (payload.type) {
-        case "set_name": {
-          if (payload.name) {
-            connection.name = payload.name.slice(0, 20);
-          }
-          if (connection.roomCode) {
-            const room = rooms.get(connection.roomCode);
-            if (room) {
-              broadcastRoom(room, buildRoomState(room));
-              if (room.game) {
-                broadcastGameState(room);
-              }
+    return connection;
+  };
+  const handleMessage = (connection, raw) => {
+    if (connections.get(connection.id) !== connection) return;
+    let payload;
+    try {
+      payload = typeof raw === "string" ? JSON.parse(raw) : raw;
+    } catch (error) {
+      sendError(connection, "Invalid message format.");
+      return;
+    }
+    if (!payload || typeof payload.type !== "string" || payload.code !== void 0 && typeof payload.code !== "string" || payload.name !== void 0 && typeof payload.name !== "string" || payload.requestId !== void 0 && (typeof payload.requestId !== "string" || payload.requestId.length > 128)) {
+      sendError(connection, "Invalid message format.");
+      return;
+    }
+    switch (payload.type) {
+      case "set_name": {
+        if (payload.name) {
+          connection.name = payload.name.slice(0, 20);
+        }
+        if (connection.roomCode) {
+          const room = rooms.get(connection.roomCode);
+          if (room) {
+            if (room.joinOrder.includes(connection.id)) {
+              room.seatNames.set(connection.id, connection.name);
+            }
+            broadcastRoom(room, buildRoomState(room));
+            if (room.game) {
+              broadcastGameState(room);
             }
           }
-          return;
         }
-        case "create_room": {
-          if (connection.roomCode) {
-            sendError(ws, "Already in a room.");
-            return;
-          }
-          let code = generateRoomCode();
-          while (rooms.has(code)) {
-            code = generateRoomCode();
-          }
-          const seatCount = normalizeSeatCount(payload.seatCount);
-          const botCount = normalizeBotCount(seatCount, payload.botCount);
-          const botProfiles = payload.botProfiles === void 0 ? resizeBotProfiles(void 0, botCount) : normalizeBotProfiles(payload.botProfiles, botCount);
-          const memorySeats = normalizeMemorySeatsForProfiles(payload.memorySeats, botProfiles);
-          const room = {
-            code,
-            hostId: connection.id,
-            seatCount,
-            botCount,
-            botProfiles,
-            memorySeats,
-            // 新房间从空记忆开始；房间关闭后随对象一起丢弃。
-            opponentMemory: new OpponentMemory(),
-            memoryHandNumber: 0,
-            connections: /* @__PURE__ */ new Map([[connection.id, connection]]),
-            joinOrder: [connection.id],
-            game: null,
-            aiDecisionService: null,
-            pendingBotTurn: null,
-            pendingStageTransition: null,
-            pendingNextHand: null,
-            handNumber: 0,
-            resolvedShowdownHandNumber: -1,
-            showdownSummary: null,
-            publicHandPlayerIds: /* @__PURE__ */ new Set(),
-            seatIndexByPlayerId: /* @__PURE__ */ new Map(),
-            departedPlayerIds: /* @__PURE__ */ new Set(),
-            botPlayerIds: [],
-            lastDealerId: null,
-            nextBotId: -1
-          };
-          rooms.set(code, room);
-          connection.roomCode = code;
-          connection.membershipId = nextMembershipId++;
-          const joinedPayload = {
-            type: "room_joined",
-            code,
-            playerId: connection.id,
-            membershipId: connection.membershipId,
-            hostId: room.hostId,
-            seatCount: room.seatCount,
-            botCount: room.botCount,
-            botProfiles: [...room.botProfiles],
-            memorySeats: [...room.memorySeats]
-          };
-          send(ws, joinedPayload);
-          broadcastRoom(room, buildRoomState(room));
-          return;
-        }
-        case "join_room": {
-          if (!payload.code) {
-            sendError(ws, "Room code required.");
-            return;
-          }
-          if (connection.roomCode) {
-            sendError(ws, "Already in a room.");
-            return;
-          }
-          const code = payload.code.toUpperCase();
-          const room = rooms.get(code);
-          if (!room) {
-            sendError(ws, "Room not found.");
-            return;
-          }
-          if (room.game) {
-            sendError(ws, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u53C2\u4E0E\u540D\u5355\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
-            return;
-          }
-          const humanIds = room.joinOrder.filter((id) => room.connections.has(id));
-          const maxHumans = room.seatCount - room.botCount;
-          if (humanIds.length >= maxHumans) {
-            sendError(ws, "Room is full.");
-            return;
-          }
-          room.connections.set(connection.id, connection);
-          room.joinOrder.push(connection.id);
-          connection.roomCode = room.code;
-          connection.membershipId = nextMembershipId++;
-          const joinedPayload = {
-            type: "room_joined",
-            code: room.code,
-            playerId: connection.id,
-            membershipId: connection.membershipId,
-            hostId: room.hostId,
-            seatCount: room.seatCount,
-            botCount: room.botCount,
-            botProfiles: [...room.botProfiles],
-            memorySeats: [...room.memorySeats]
-          };
-          send(ws, joinedPayload);
-          broadcastRoom(room, buildRoomState(room));
-          if (room.game) {
-            broadcastGameState(room);
-          }
-          return;
-        }
-        case "leave_room": {
-          if (connection.roomCode && payload.membershipId === void 0) {
-            sendError(ws, "\u8BF7\u5237\u65B0\u8054\u673A\u9875\u9762\u540E\u518D\u8FD4\u56DE\u5927\u5385\u3002");
-            return;
-          }
-          if (connection.membershipId === void 0 || payload.membershipId !== connection.membershipId) return;
-          leaveRoom(connection);
-          send(ws, { type: "room_left" });
-          return;
-        }
-        case "configure_room": {
-          if (!connection.roomCode) {
-            sendError(ws, "Not in a room.");
-            return;
-          }
-          const room = rooms.get(connection.roomCode);
-          if (!room) return;
-          if (room.hostId !== connection.id) {
-            sendError(ws, "Only host can configure room.");
-            return;
-          }
-          const seatCount = normalizeSeatCount(payload.seatCount);
-          let botCount = normalizeBotCount(seatCount, payload.botCount);
-          const humanCount = room.joinOrder.filter((id) => room.connections.has(id)).length;
-          if (humanCount > seatCount - botCount) {
-            botCount = Math.max(0, seatCount - humanCount);
-          }
-          if (room.game && (seatCount !== room.seatCount || botCount !== room.botCount)) {
-            sendError(ws, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u5EA7\u4F4D\u4E0E\u53C2\u4E0E\u540D\u5355\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
-            return;
-          }
-          const botProfiles = normalizeBotProfiles(
-            payload.botProfiles !== void 0 ? payload.botProfiles : room.botProfiles,
-            botCount
-          );
-          if (room.game && botProfiles.some((profile, index) => profile !== room.botProfiles[index])) {
-            sendError(ws, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u7535\u8111\u73A9\u5BB6\u6863\u4F4D\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
-            return;
-          }
-          const memorySeats = normalizeMemorySeatsForProfiles(
-            payload.memorySeats !== void 0 ? payload.memorySeats : [],
-            botProfiles
-          );
-          if (room.game && memorySeats.some((enabled, index) => enabled !== room.memorySeats[index])) {
-            sendError(ws, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u7535\u8111\u73A9\u5BB6\u5BF9\u624B\u8BB0\u5FC6\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
-            return;
-          }
-          room.seatCount = seatCount;
-          room.botCount = botCount;
-          room.botProfiles = botProfiles;
-          room.memorySeats = memorySeats;
-          broadcastRoom(room, buildRoomState(room));
-          return;
-        }
-        case "start_game": {
-          if (!connection.roomCode) {
-            sendError(ws, "Not in a room.");
-            return;
-          }
-          const room = rooms.get(connection.roomCode);
-          if (!room) return;
-          if (room.hostId !== connection.id) {
-            sendError(ws, "Only host can start the game.");
-            return;
-          }
-          if (payload.handNumber !== void 0 && payload.handNumber !== room.handNumber) return;
-          if (room.game?.getState() === "showdown" && payload.handNumber === void 0) {
-            sendError(ws, "\u8BF7\u5237\u65B0\u8054\u673A\u9875\u9762\u540E\u518D\u63D0\u524D\u53D1\u724C\u3002");
-            return;
-          }
-          try {
-            handleStartGame(room);
-          } catch (error) {
-            sendError(ws, error?.message || "Failed to start game.");
-          }
-          return;
-        }
-        case "player_action": {
-          if (!connection.roomCode) {
-            sendError(ws, "Not in a room.");
-            return;
-          }
-          const room = rooms.get(connection.roomCode);
-          if (!room) return;
-          if (!payload.action) {
-            sendError(ws, "Missing action.");
-            return;
-          }
-          try {
-            handlePlayerAction(room, connection.id, payload.action, payload.amount || 0);
-          } catch (error) {
-            sendError(ws, error?.message || "Action failed.");
-          }
-          return;
-        }
-        case "show_hand": {
-          const room = connection.roomCode ? rooms.get(connection.roomCode) : void 0;
-          if (!room || payload.code !== room.code || payload.handNumber !== room.handNumber || payload.playerId !== void 0 && payload.playerId !== connection.id) {
-            sendError(ws, "Show Hand request does not match your current hand.");
-            return;
-          }
-          const player = room.game?.getPlayers().find((player2) => player2.id === connection.id);
-          if (!canTableOwnHand(room, player)) {
-            sendError(ws, "You can only show your own hand after settlement.");
-            return;
-          }
-          if (!room.publicHandPlayerIds.has(connection.id)) {
-            room.publicHandPlayerIds.add(connection.id);
-            broadcastGameState(room);
-          }
-          return;
-        }
-        default:
-          sendError(ws, "Unknown message type.");
+        return;
       }
-    });
-    ws.on("close", () => {
-      connections.delete(connectionId);
-      leaveRoom(connection);
-    });
-  });
+      case "create_room": {
+        if (connection.roomCode) {
+          sendError(connection, "Already in a room.");
+          return;
+        }
+        let code = generateRoomCode();
+        while (rooms.has(code)) {
+          code = generateRoomCode();
+        }
+        const seatCount = normalizeSeatCount(payload.seatCount);
+        const botCount = normalizeBotCount(seatCount, payload.botCount);
+        const botProfiles = payload.botProfiles === void 0 ? resizeBotProfiles(void 0, botCount) : normalizeBotProfiles(payload.botProfiles, botCount);
+        const memorySeats = normalizeMemorySeatsForProfiles(payload.memorySeats, botProfiles);
+        const room = {
+          code,
+          hostId: connection.id,
+          seatCount,
+          botCount,
+          botProfiles,
+          memorySeats,
+          // 新房间从空记忆开始；房间关闭后随对象一起丢弃。
+          opponentMemory: new OpponentMemory(),
+          memoryHandNumber: 0,
+          connections: /* @__PURE__ */ new Map([[connection.id, connection]]),
+          joinOrder: [connection.id],
+          game: null,
+          aiDecisionService: null,
+          pendingBotTurn: null,
+          pendingStageTransition: null,
+          pendingNextHand: null,
+          handNumber: 0,
+          resolvedShowdownHandNumber: -1,
+          showdownSummary: null,
+          publicHandPlayerIds: /* @__PURE__ */ new Set(),
+          seatIndexByPlayerId: /* @__PURE__ */ new Map(),
+          departedPlayerIds: /* @__PURE__ */ new Set(),
+          sittingOutPlayerIds: /* @__PURE__ */ new Set(),
+          handledRequestIds: /* @__PURE__ */ new Set(),
+          sessions: /* @__PURE__ */ new Map(),
+          seatNames: /* @__PURE__ */ new Map(),
+          botPlayerIds: [],
+          lastDealerId: null,
+          nextBotId: -1
+        };
+        rooms.set(code, room);
+        connection.roomCode = code;
+        connection.membershipId = nextMembershipId++;
+        connection.sessionId = generateSessionId();
+        room.sessions.set(connection.id, connection.sessionId);
+        room.seatNames.set(connection.id, connection.name);
+        const joinedPayload = {
+          type: "room_joined",
+          code,
+          playerId: connection.id,
+          membershipId: connection.membershipId,
+          sessionId: connection.sessionId,
+          hostId: room.hostId,
+          seatCount: room.seatCount,
+          botCount: room.botCount,
+          botProfiles: [...room.botProfiles],
+          memorySeats: [...room.memorySeats]
+        };
+        send(connection, joinedPayload);
+        broadcastRoom(room, buildRoomState(room));
+        return;
+      }
+      case "join_room": {
+        if (!payload.code) {
+          sendError(connection, "Room code required.");
+          return;
+        }
+        if (connection.roomCode) {
+          sendError(connection, "Already in a room.");
+          return;
+        }
+        const code = payload.code.toUpperCase();
+        const room = rooms.get(code);
+        if (!room) {
+          sendError(connection, "Room not found.");
+          return;
+        }
+        if (room.game) {
+          sendError(connection, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u53C2\u4E0E\u540D\u5355\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
+          return;
+        }
+        const maxHumans = room.seatCount - room.botCount;
+        if (room.joinOrder.length >= maxHumans) {
+          sendError(connection, "Room is full.");
+          return;
+        }
+        room.connections.set(connection.id, connection);
+        room.joinOrder.push(connection.id);
+        connection.roomCode = room.code;
+        connection.membershipId = nextMembershipId++;
+        connection.sessionId = generateSessionId();
+        room.sessions.set(connection.id, connection.sessionId);
+        room.seatNames.set(connection.id, connection.name);
+        const joinedPayload = {
+          type: "room_joined",
+          code: room.code,
+          playerId: connection.id,
+          membershipId: connection.membershipId,
+          sessionId: connection.sessionId,
+          hostId: room.hostId,
+          seatCount: room.seatCount,
+          botCount: room.botCount,
+          botProfiles: [...room.botProfiles],
+          memorySeats: [...room.memorySeats]
+        };
+        send(connection, joinedPayload);
+        broadcastRoom(room, buildRoomState(room));
+        if (room.game) {
+          broadcastGameState(room);
+        }
+        return;
+      }
+      case "leave_room": {
+        if (connection.roomCode && payload.membershipId === void 0) {
+          sendError(connection, "\u8BF7\u5237\u65B0\u8054\u673A\u9875\u9762\u540E\u518D\u8FD4\u56DE\u5927\u5385\u3002");
+          return;
+        }
+        if (connection.membershipId === void 0 || payload.membershipId !== connection.membershipId) return;
+        leaveRoom(connection);
+        send(connection, { type: "room_left" });
+        return;
+      }
+      case "configure_room": {
+        if (!connection.roomCode) {
+          sendError(connection, "Not in a room.");
+          return;
+        }
+        const room = rooms.get(connection.roomCode);
+        if (!room) return;
+        if (room.hostId !== connection.id) {
+          sendError(connection, "Only host can configure room.");
+          return;
+        }
+        const seatCount = normalizeSeatCount(payload.seatCount);
+        let botCount = normalizeBotCount(seatCount, payload.botCount);
+        const humanCount = room.joinOrder.length;
+        if (humanCount > seatCount - botCount) {
+          botCount = Math.max(0, seatCount - humanCount);
+        }
+        if (room.game && (seatCount !== room.seatCount || botCount !== room.botCount)) {
+          sendError(connection, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u5EA7\u4F4D\u4E0E\u53C2\u4E0E\u540D\u5355\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
+          return;
+        }
+        const botProfiles = normalizeBotProfiles(
+          payload.botProfiles !== void 0 ? payload.botProfiles : room.botProfiles,
+          botCount
+        );
+        if (room.game && botProfiles.some((profile, index) => profile !== room.botProfiles[index])) {
+          sendError(connection, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u7535\u8111\u73A9\u5BB6\u6863\u4F4D\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
+          return;
+        }
+        const memorySeats = normalizeMemorySeatsForProfiles(
+          payload.memorySeats !== void 0 ? payload.memorySeats : [],
+          botProfiles
+        );
+        if (room.game && memorySeats.some((enabled, index) => enabled !== room.memorySeats[index])) {
+          sendError(connection, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u7535\u8111\u73A9\u5BB6\u5BF9\u624B\u8BB0\u5FC6\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
+          return;
+        }
+        room.seatCount = seatCount;
+        room.botCount = botCount;
+        room.botProfiles = botProfiles;
+        room.memorySeats = memorySeats;
+        broadcastRoom(room, buildRoomState(room));
+        return;
+      }
+      case "start_game": {
+        if (!connection.roomCode) {
+          sendError(connection, "Not in a room.");
+          return;
+        }
+        const room = rooms.get(connection.roomCode);
+        if (!room) return;
+        if (room.hostId !== connection.id) {
+          sendError(connection, "Only host can start the game.");
+          return;
+        }
+        if (payload.handNumber !== void 0 && payload.handNumber !== room.handNumber) return;
+        if (room.game?.getState() === "showdown" && payload.handNumber === void 0) {
+          sendError(connection, "\u8BF7\u5237\u65B0\u8054\u673A\u9875\u9762\u540E\u518D\u63D0\u524D\u53D1\u724C\u3002");
+          return;
+        }
+        try {
+          handleStartGame(room);
+        } catch (error) {
+          sendError(connection, error?.message || "Failed to start game.");
+        }
+        return;
+      }
+      case "player_action": {
+        if (!connection.roomCode) {
+          sendError(connection, "Not in a room.");
+          return;
+        }
+        const room = rooms.get(connection.roomCode);
+        if (!room) return;
+        if (!payload.action) {
+          sendError(connection, "Missing action.");
+          return;
+        }
+        const requestKey = payload.requestId ? `${connection.id}:${payload.requestId}` : null;
+        if (requestKey && room.handledRequestIds.has(requestKey)) return;
+        try {
+          handlePlayerAction(room, connection.id, payload.action, payload.amount || 0);
+        } catch (error) {
+          sendError(connection, error?.message || "Action failed.");
+          return;
+        }
+        if (requestKey) {
+          room.handledRequestIds.add(requestKey);
+          if (room.handledRequestIds.size > REQUEST_ID_MEMORY) {
+            const oldest = room.handledRequestIds.values().next().value;
+            if (oldest !== void 0) room.handledRequestIds.delete(oldest);
+          }
+        }
+        return;
+      }
+      case "resume_session": {
+        handleResumeSession(connection, payload);
+        return;
+      }
+      case "ping": {
+        send(connection, { type: "pong" });
+        return;
+      }
+      case "show_hand": {
+        const room = connection.roomCode ? rooms.get(connection.roomCode) : void 0;
+        if (!room || payload.code !== room.code || payload.handNumber !== room.handNumber || payload.playerId !== void 0 && payload.playerId !== connection.id) {
+          sendError(connection, "Show Hand request does not match your current hand.");
+          return;
+        }
+        const player = room.game?.getPlayers().find((player2) => player2.id === connection.id);
+        if (!canTableOwnHand(room, player)) {
+          sendError(connection, "You can only show your own hand after settlement.");
+          return;
+        }
+        if (!room.publicHandPlayerIds.has(connection.id)) {
+          room.publicHandPlayerIds.add(connection.id);
+          broadcastGameState(room);
+        }
+        return;
+      }
+      default:
+        sendError(connection, "Unknown message type.");
+    }
+  };
+  const handleResumeSession = (connection, payload) => {
+    if (connection.roomCode) {
+      sendError(connection, "Already in a room.");
+      return false;
+    }
+    const code = payload.code?.toUpperCase();
+    const expired = (message) => {
+      const body = { type: "session_expired", code: code ?? "", message };
+      send(connection, body);
+      return false;
+    };
+    if (!code) return expired("\u7F3A\u5C11\u623F\u95F4\u53F7\uFF0C\u65E0\u6CD5\u91CD\u8FDE\u3002");
+    if (!payload.sessionId) return expired("\u672C\u673A\u6CA1\u6709\u4FDD\u5B58\u7684\u91CD\u8FDE\u51ED\u636E\uFF0C\u8BF7\u8BA9\u623F\u4E3B\u91CD\u65B0\u9080\u8BF7\u3002");
+    const room = rooms.get(code);
+    if (!room) return expired("\u623F\u95F4\u5DF2\u7ED3\u675F\uFF0C\u8BF7\u8BA9\u623F\u4E3B\u91CD\u65B0\u5EFA\u623F\u3002");
+    const seatedId = room.joinOrder.find((id) => room.sessions.get(id) === payload.sessionId);
+    if (seatedId === void 0) return expired("\u91CD\u8FDE\u51ED\u636E\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u52A0\u5165\u3002");
+    if (seatedId === room.hostId) return expired("\u623F\u4E3B\u4F1A\u8BDD\u65E0\u6CD5\u91CD\u8FDE\uFF0C\u8BF7\u91CD\u65B0\u5EFA\u623F\u3002");
+    const previous = room.connections.get(seatedId);
+    if (previous) {
+      connections.delete(previous.id);
+      previous.transport.close("Replaced by a newer connection.");
+    }
+    if (connection.id !== seatedId) {
+      connections.delete(connection.id);
+      connection.id = seatedId;
+      connections.set(seatedId, connection);
+    }
+    const sessionId = generateSessionId();
+    connection.name = room.seatNames.get(seatedId) ?? connection.name;
+    connection.roomCode = room.code;
+    connection.membershipId = nextMembershipId++;
+    connection.sessionId = sessionId;
+    room.connections.set(seatedId, connection);
+    room.sessions.set(seatedId, sessionId);
+    room.sittingOutPlayerIds.delete(seatedId);
+    room.departedPlayerIds.delete(seatedId);
+    const payloadOut = {
+      type: "session_resumed",
+      code: room.code,
+      playerId: seatedId,
+      membershipId: connection.membershipId,
+      sessionId,
+      hostId: room.hostId,
+      seatCount: room.seatCount,
+      botCount: room.botCount,
+      botProfiles: [...room.botProfiles],
+      memorySeats: [...room.memorySeats]
+    };
+    send(connection, payloadOut);
+    broadcastRoom(room, buildRoomState(room));
+    publishHandProgress(room);
+    return true;
+  };
+  const detachConnection = (connection) => {
+    if (connections.get(connection.id) !== connection) return;
+    connections.delete(connection.id);
+    handleDisconnect(connection);
+  };
   return {
-    server: server2,
-    close: async () => {
+    attachConnection,
+    handleMessage,
+    detachConnection,
+    close: () => {
       for (const room of rooms.values()) {
         clearPendingStageTransition(room);
         clearNextHandCountdown(room);
         clearPendingBotTurn(room);
       }
       rooms.clear();
-      for (const connection of connections.values()) connection.ws.terminate();
+      for (const connection of connections.values()) connection.transport.close("Server shutting down.");
+      connections.clear();
+    }
+  };
+};
+
+// server/talibusRuntime.ts
+import { Worker } from "worker_threads";
+var MAX_WAITING = 8;
+function createTalibusServerRuntime() {
+  const queue = [];
+  let worker;
+  let active;
+  let running;
+  let closed = false;
+  const startWorker = () => {
+    const started = new Worker(new URL("./talibus.worker.js", import.meta.url), { execArgv: [] });
+    started.on("error", () => {
+    });
+    started.once("exit", () => {
+      if (worker === started) worker = void 0;
+    });
+    return started;
+  };
+  const run = async (job) => {
+    let responded = false;
+    try {
+      const current = worker ?? (worker = startWorker());
+      const reply = await new Promise((resolve, reject) => {
+        const exit = (code) => reject(new Error(`Talibus worker exited (${code})`));
+        current.once("message", resolve);
+        current.once("error", reject);
+        current.once("exit", exit);
+        job.stop = reject;
+        const cleanup = job.cleanup;
+        job.cleanup = () => {
+          cleanup();
+          current.off("message", resolve);
+          current.off("error", reject);
+          current.off("exit", exit);
+        };
+        current.postMessage(job.input);
+      });
+      responded = true;
+      if ("error" in reply) throw new Error(reply.error);
+      job.resolve(reply.output);
+    } catch (error) {
+      job.reject(error);
+    } finally {
+      if (!responded && worker) {
+        await worker.terminate();
+        worker = void 0;
+      }
+      job.cleanup();
+    }
+  };
+  function drain() {
+    if (closed || running || queue.length === 0) return;
+    const job = queue.shift();
+    active = job;
+    running = run(job).finally(() => {
+      active = void 0;
+      running = void 0;
+      drain();
+    });
+  }
+  const infer = async (input, signal) => {
+    signal.throwIfAborted();
+    if (closed) throw new Error("Talibus worker is closed");
+    if (queue.length >= MAX_WAITING) throw new Error("Talibus worker queue is full");
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        if (job.stop) {
+          job.stop(signal.reason);
+        } else {
+          const index = queue.indexOf(job);
+          if (index !== -1) queue.splice(index, 1);
+          job.cleanup();
+          reject(signal.reason);
+        }
+      };
+      const job = { input, resolve, reject, cleanup: () => signal.removeEventListener("abort", abort) };
+      signal.addEventListener("abort", abort, { once: true });
+      queue.push(job);
+      drain();
+    });
+  };
+  const close = async () => {
+    closed = true;
+    const error = new Error("Talibus worker is closed");
+    for (const job of queue.splice(0)) {
+      job.cleanup();
+      job.reject(error);
+    }
+    active?.stop?.(error);
+    await running;
+    if (worker) {
+      await worker.terminate();
+      worker = void 0;
+    }
+  };
+  return { infer, close };
+}
+
+// server/createPokerServer.ts
+var __filename = fileURLToPath(import.meta.url);
+var __dirname = path.dirname(__filename);
+var createPokerServer = (options = {}) => {
+  const talibusRuntime = createTalibusServerRuntime();
+  const hub = createPokerHub({ ...options, infer: options.infer ?? talibusRuntime.infer });
+  const app = express();
+  const server2 = http.createServer(app);
+  const wss = new WebSocketServer({ server: server2, path: "/ws" });
+  const distDir = path.resolve(__dirname, "../dist");
+  app.use(express.static(distDir));
+  app.get("*", (req, res) => {
+    res.sendFile(path.join(distDir, "index.html"));
+  });
+  const connectionsBySocket = /* @__PURE__ */ new Map();
+  wss.on("connection", (ws) => {
+    const transport = {
+      isOpen: () => ws.readyState === WebSocket.OPEN,
+      send: (data) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(data);
+      },
+      close: () => ws.close()
+    };
+    const connection = hub.attachConnection(transport);
+    connectionsBySocket.set(ws, connection);
+    ws.on("pong", () => {
+      connection.awaitingPong = false;
+    });
+    ws.on("message", (message) => {
+      hub.handleMessage(connection, message.toString());
+    });
+    ws.on("close", () => {
+      connectionsBySocket.delete(ws);
+      hub.detachConnection(connection);
+    });
+  });
+  const heartbeat = setInterval(() => {
+    for (const [ws, connection] of connectionsBySocket) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (connection.awaitingPong) {
+        ws.terminate();
+        continue;
+      }
+      connection.awaitingPong = true;
+      ws.ping();
+    }
+  }, options.heartbeatIntervalMs ?? 15e3);
+  heartbeat.unref();
+  wss.once("close", () => clearInterval(heartbeat));
+  return {
+    server: server2,
+    close: async () => {
+      clearInterval(heartbeat);
+      hub.close();
       await Promise.all([
         new Promise((resolve, reject) => wss.close((error) => error ? reject(error) : resolve())),
         new Promise((resolve, reject) => server2.close((error) => error ? reject(error) : resolve())),

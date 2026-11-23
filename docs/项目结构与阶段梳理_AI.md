@@ -1,11 +1,12 @@
 # 项目结构与阶段梳理（AI 维护版）
 
-> 版本：v2.34
-> 更新日期：2026-11-18（#38 缩座与协议修复，恢复跨手记忆回归并补强隔离断言）
+> 版本：v2.35
+> 更新日期：2026-11-24（安卓 APK 原型独立复审）
 > 目标：在一次对话内让新进入的协作者快速理解“现在做什么、哪里改、要注意什么”。
 > 约定：本文件是当前状态与开发注意事项的“单点来源”，提交重要改动后要同步更新。
 
 ## 1. 当前在做什么（摘要）
+- 2026-11-24 [#41](https://github.com/Aiden-J112/Texas_poker/issues/41) 复审：正式大厅验证加入、掉线保座、同街再次行动、重连入下一手及主动离桌后再建房。安卓原生层补齐退到后台时停止宿主、关闭被接管的连接及发现回调隔离。相同裁决继续由 Node 与 APK 共用。真机、热点和 Safari 仍待验收。[构建与验收](android-apk/apk-build-and-device-verification.md) · [BUG 记录](迁移后存在的BUG列表.md#2026-11-24-独立复审)
 - 2026-11-18 [#38](https://github.com/Aiden-J112/Texas_poker/issues/38) 缩座同步收敛电脑数量、档位与记忆开关。`configure_room` 省略 `memorySeats` 时全部关闭。房间记忆回归要求第二手写入后仍能读到第一手观察，按实例保存写入记录并逐份核对快照。已验证开手清空、首次写入前清空以及同电脑玩家 ID、同手号的单条串房观察都会触发断言。[BUG 记录](迁移后存在的BUG列表.md#联机-talibus-与房间级记忆38)
 - 2026-11-17 [#38](https://github.com/Aiden-J112/Texas_poker/issues/38)：联机支持 Talibus+ 与逐座位「对手记忆」。档位与开关语义与单机统一：`normalizeBotProfiles` 不再剥离 `talibus-plus`，`memorySeats` 与 `botProfiles` 同序、只对 Talibus+ 座位可能为真，服务端在 `create_room`／`configure_room` 归一化缺省、非法与非 Talibus+ 座位的设置，开局后档位与开关一并锁定。记忆从适配器移到房间：`Room` 持有自己的 `OpponentMemory` 与房间内手数（`memoryHandNumber`），跨手累积、关闭房间即丢弃，因此不同房间天然隔离、新房间从空记忆开始；记录口径复用单机「成功执行且真正写入公开行动日志」，重复提交、引擎拒绝与搜索模拟都不产生观察。服务端 `runTalibusTurn` 改为 Talibus+ 链路：开启记忆的座位按单机同口径判据（排除自身、已弃牌、已 all-in 与搜索走不到的阶段）决定是否传快照，每个决策点先从注入流抽 32 位种子派生搜索抽样，取种失败不调用决策服务而直接走安全出牌；关闭记忆的 Talibus+ 仍搜索。前端大厅新增逐座位记忆开关（仅 Talibus+ 可勾选）、牌桌座位新增「对手记忆」徽标，`room_state`／`game_state`／`room_joined` 同步 `memorySeats` 与 `memoryEnabled`；决策明细、上帝视角与配对复盘仍只在单机。Codex 复审后修掉两处 P2：记忆记录放宽 `playerId` 的非负限制（联机电脑玩家是负 id，原先学不到其他 Bot 的公开行动），`resetRoom` 复位座位／档位／记忆开关并把这几项控件抽成 `BotSetupFields` 供建房前表单复用（原先退出后再建房会带入上一桌设置）。[ADR 0004](adr/0004-online-talibus-plus-memory.md) · [规则第 8 节](德州扑克流程与行为逻辑规范.md#8-连续开手零筹码与留座观看) · [BUG 记录](迁移后存在的BUG列表.md#联机-talibus-与房间级记忆38)
 - 2026-11-16 [#37](https://github.com/Aiden-J112/Texas_poker/pull/37)：第 12 轮复审修复抽种子异常。`SimpleGameAdapter.runTalibusAction` 把 `drawSeed` 单独包 try/catch：抛错时记日志、`turnSeed` 留 `undefined`、且不再调用决策服务（`decideBotAction` 会拿同一条坏 `random` 在模型 roll 上再抛一次），让 `proposed` 保持 `null` 落到 `applyTalibusAction` 既有安全出牌路径，提交 `check`/`call`/`fold` 并照常推进回合。新增适配器回归：注入抛错 `random` 后断言 Bot 动作真的写入公开动作流、`model` 统计为 0、回合不再停在 Bot。同一轮复审的兼容性说明经与实现比对发现原叙述有误，已按实际口径改写：种子只派生搜索侧，**原模型动作的 roll 仍直接读注入流的下一个值**，同一决策点连取两个值，历史固定随机输入的逐位结果因此改变；同桌浏览器配对可观察性仍待真人试玩验收。[BUG 记录](迁移后存在的BUG列表.md#talibus-对手记忆第-12-轮复审修复37)

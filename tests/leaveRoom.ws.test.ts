@@ -262,11 +262,11 @@ await test('a funded host and existing bot continue without filling the departed
   } finally { await table.close(); }
 });
 
-await test('three players can finish the hand and start heads-up after a guest disconnects', async () => {
+await test('a disconnected guest keeps the seat, is skipped next hand and the others continue', async () => {
   const table = await createTable([100, 100, 100]);
   try {
     const [host, smallBlind, bigBlind] = table.clients;
-    const [a, b] = table.seats;
+    const [a, b, c] = table.seats;
     await act(host, 'call');
     await smallBlind.waitFor(message => message.type === 'game_state' && message.state.canHumanAct);
     const after = smallBlind.messages.length;
@@ -274,6 +274,10 @@ await test('three players can finish the hand and start heads-up after a guest d
     const decision = (await smallBlind.waitFor(message => message.type === 'game_state' && !message.state.players[2].isActive, after)).state;
     assert.equal(decision.currentPlayerId, b.playerId);
     assert.equal(decision.canHumanAct, true);
+    // 掉线是保座，不是离桌：座位与筹码保留，只是本手不参与。
+    const dropped = decision.players.find((player: any) => player.id === c.playerId);
+    assert.equal(dropped.isDeparted, false);
+    assert.equal(dropped.isDisconnected, true);
     await act(smallBlind, 'fold');
 
     const result = await showdown(host);
@@ -283,13 +287,15 @@ await test('three players can finish the hand and start heads-up after a guest d
     const nextAfter = host.messages.length;
     host.send({ type: 'start_game', handNumber: result.handNumber });
     const next = (await host.waitFor(message => message.type === 'game_state' && message.state.stage === 'pre-flop', nextAfter)).state;
-    assert.deepEqual(next.players.map((player: any) => [player.id, player.seatIndex, player.chips, player.chipsInPot]), [
-      [a.playerId, 0, 105, 10], [b.playerId, 1, 90, 5]
+    // 保座座位仍按物理位置保留，但跳过发牌、盲注与庄家轮转。
+    assert.deepEqual(next.players.map((player: any) => [player.id, player.seatIndex, player.chips, player.chipsInPot, player.isActive]), [
+      [a.playerId, 0, 105, 10, true], [b.playerId, 1, 90, 5, true], [c.playerId, 2, 90, 0, false]
     ]);
+    assert.equal(next.players.find((player: any) => player.id === c.playerId).isDisconnected, true);
   } finally { await table.close(); }
 });
 
-await test('an unresponsive current guest is dropped by the heartbeat and the action moves on', async () => {
+await test('an unresponsive current guest is dropped by the heartbeat and keeps the seat', async () => {
   const table = await createTable([100, 100, 100], { silentSeat: 1 });
   try {
     const [host, smallBlind, bigBlind] = table.clients;
@@ -298,9 +304,11 @@ await test('an unresponsive current guest is dropped by the heartbeat and the ac
     await smallBlind.waitFor(message => message.type === 'game_state' && message.state.canHumanAct);
     const decision = (await bigBlind.waitFor(message => message.type === 'game_state' && message.state.canHumanAct)).state;
     assert.equal(decision.currentPlayerId, c.playerId);
-    const departed = decision.players.find((player: any) => player.id === b.playerId);
-    assert.equal(departed.isDeparted, true);
-    assert.equal(departed.isActive, false);
+    const dropped = decision.players.find((player: any) => player.id === b.playerId);
+    // 心跳超时同样是「确认失联」：保座等重连，不是主动离桌。
+    assert.equal(dropped.isDisconnected, true);
+    assert.equal(dropped.isDeparted, false);
+    assert.equal(dropped.isActive, false);
     await act(bigBlind, 'fold');
     const result = await showdown(host);
     assert.equal(result.canStartHand, true, result.startHandBlockedReason);

@@ -1,0 +1,50 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+
+buildscript {
+
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        // AGP 8.7.3 与本机 Gradle 8.11.1 配套（AGP 8.7 要求 Gradle 8.9+），
+        // Capacitor 8 模板默认的 AGP 8.13.0 需要 Gradle 8.13+，本机没有该发行版。
+        classpath 'com.android.tools.build:gradle:8.7.3'
+        classpath 'com.google.gms:google-services:4.4.4'
+
+        // NOTE: Do not place your application dependencies here; they belong
+        // in the individual module build.gradle files
+    }
+}
+
+apply from: "variables.gradle"
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+
+    // Capacitor 的 android / cordova 两个库模块没有锁定 build-tools 版本，
+    // AGP 8.7 会默认去找 34.0.0，而工具链只装了 35.0.0，导致
+    // "Failed to find Build Tools revision 34.0.0" 并尝试联网下载。
+    // 这里在 configure 阶段给所有 Android 模块统一指定，避免挨个改第三方模块的 gradle 文件。
+    pluginManager.withPlugin('com.android.library') {
+        project.extensions.getByName('android').buildToolsVersion = rootProject.ext.buildToolsVersion
+    }
+    pluginManager.withPlugin('com.android.application') {
+        project.extensions.getByName('android').buildToolsVersion = rootProject.ext.buildToolsVersion
+    }
+
+    // :capacitor-android 的源码目录位于 node_modules/ 下，本机对该路径的写入被拒绝
+    // （AarMetadata 写 aar-metadata.properties 时报「拒绝访问」）。把它和同样来自
+    // node_modules 的模块的构建输出重定向到 android/.build/<模块名>，既绕开权限问题，
+    // 也避免构建产物污染 node_modules。:app 与 cordova 插件的默认路径保持不变。
+    if (project.projectDir.absolutePath.replace('\\', '/').contains('/node_modules/')) {
+        project.buildDir = new File(rootProject.projectDir, ".build/${project.name}")
+    }
+}
+
+task clean(type: Delete) {
+    delete rootProject.buildDir
+}

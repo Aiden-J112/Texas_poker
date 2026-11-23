@@ -227,13 +227,17 @@ export class GameStateManager {
 
   /**
    * 轮转庄家到下一位玩家
+   *
+   * `departedPlayerIds` 是已经解除入座、下一手要移除的座位；
+   * `sittingOutPlayerIds` 是保座但本手不参与的座位（掉线未重连），只跳过、不移除。
    */
-  public rotateDealer(departedPlayerIds?: ReadonlySet<number>): void {
+  public rotateDealer(departedPlayerIds?: ReadonlySet<number>, sittingOutPlayerIds?: ReadonlySet<number>): void {
     const currentDealerIndex = this.players.findIndex(p => p.isDealer);
     for (let offset = 1; offset <= this.players.length; offset++) {
       const index = (currentDealerIndex + offset) % this.players.length;
-      if (this.players[index].chips > 0 && !departedPlayerIds?.has(this.players[index].id)) {
-        this.setDealer(this.players[index].id);
+      const candidate = this.players[index];
+      if (candidate.chips > 0 && !departedPlayerIds?.has(candidate.id) && !sittingOutPlayerIds?.has(candidate.id)) {
+        this.setDealer(candidate.id);
         return;
       }
     }
@@ -288,13 +292,16 @@ export class GameStateManager {
 
   /**
    * 开始游戏
+   *
+   * `departedPlayerIds` 的座位会在本手开始前被移除；
+   * `sittingOutPlayerIds` 的座位保留但本手不参加（掉线未重连），跳过发牌、盲注与庄家轮转。
    * @returns 是否开始成功
    */
-  public startGame(departedPlayerIds?: ReadonlySet<number>): boolean {
-    if (!this.getHandStartAvailability(departedPlayerIds).canStartHand) return false;
+  public startGame(departedPlayerIds?: ReadonlySet<number>, sittingOutPlayerIds?: ReadonlySet<number>): boolean {
+    if (!this.getHandStartAvailability(departedPlayerIds, sittingOutPlayerIds).canStartHand) return false;
 
     // Rotate from the previous button's physical seat before removing departed players.
-    this.rotateDealer(departedPlayerIds);
+    this.rotateDealer(departedPlayerIds, sittingOutPlayerIds);
     if (departedPlayerIds?.size) {
       this.players = this.players.filter(player => !departedPlayerIds.has(player.id));
     }
@@ -308,13 +315,17 @@ export class GameStateManager {
     this.communityCards = [];
     this.deck = this.createShuffledDeck();
     this.handContributions.clear();
-    this.handSeatIds = this.players.filter(player => player.chips > 0).map(player => player.id);
+    this.handSeatIds = this.players
+      .filter(player => player.chips > 0 && !sittingOutPlayerIds?.has(player.id))
+      .map(player => player.id);
     this.publicActions = [];
     this.actionBaselines.clear();
     
     // 重置玩家状态
     for (const player of this.players) {
-      player.inGame = player.chips > 0;
+      // 保座未重连的座位本手不参与：不发牌、不扣盲注、不进入行动队列。
+      const isSittingOut = sittingOutPlayerIds?.has(player.id) === true;
+      player.inGame = !isSittingOut && player.chips > 0;
       player.chipsInPot = 0;
       player.isActive = player.inGame;
       player.hasActed = false;
@@ -325,8 +336,8 @@ export class GameStateManager {
 
     this.dealHoleCards();
 
-    // 处理盲注
-    if (this.players.length >= 2) {
+    // 处理盲注（保座未重连的座位 `inGame` 为 false，会被跳过）
+    if (this.players.filter(player => player.inGame).length >= 2) {
       const dealerIndex = this.players.findIndex(p => p.isDealer);
       const smallBlindIndex = this.getSmallBlindIndex(dealerIndex);
       const bigBlindIndex = this.getBigBlindIndex(dealerIndex);
@@ -352,13 +363,18 @@ export class GameStateManager {
     return true;
   }
 
-  public getHandStartAvailability(departedPlayerIds?: ReadonlySet<number>): { canStartHand: boolean; startHandBlockedReason: string | null } {
+  public getHandStartAvailability(
+    departedPlayerIds?: ReadonlySet<number>,
+    sittingOutPlayerIds?: ReadonlySet<number>
+  ): { canStartHand: boolean; startHandBlockedReason: string | null } {
     let reason: string | null = null;
     if (this.state !== 'waiting' && this.state !== 'showdown') {
       reason = '当前手牌尚未结束，请等待结算。';
     } else if (this.pot > 0) {
       reason = '上一手尚未完成结算。';
-    } else if (this.players.filter(player => player.chips > 0 && !departedPlayerIds?.has(player.id)).length < 2) {
+    } else if (this.players.filter(player =>
+      player.chips > 0 && !departedPlayerIds?.has(player.id) && !sittingOutPlayerIds?.has(player.id)
+    ).length < 2) {
       reason = '至少两名有筹码玩家才能继续发牌；零筹码玩家留座观看，不自动补码。';
     }
     return { canStartHand: reason === null, startHandBlockedReason: reason };
