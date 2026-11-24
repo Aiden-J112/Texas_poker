@@ -17,6 +17,9 @@
  *
  * 可选环境变量：
  *   APK_PROXY=127.0.0.1:7890  # 需要代理下载依赖时设置，脚本会转成 Gradle 的代理参数
+ *
+ * 应用图标：图标资源由 scripts/generate-app-icon.mjs 生成并随仓库提交，构建前会跑一次
+ * `--check` 确认磁盘上的图标与生成脚本一致（不一致就报错并提示重新生成，而不是悄悄改写）。
  */
 
 import { spawnSync } from 'node:child_process';
@@ -222,10 +225,42 @@ function ensureDebugKeystore(env) {
   log('调试签名库已生成。');
 }
 
+/**
+ * 校验应用图标资源与生成脚本一致。
+ *
+ * 图标本身随仓库提交（Gradle 只认 res/ 下的文件，不能运行时生成），
+ * 这里只做一致性检查：有人改了图形参数却忘了重新生成时，尽早用中文报错，
+ * 而不是打出一个图标和源码对不上的包。
+ */
+function checkAppIcon(env) {
+  const entry = path.join(repoRoot, 'scripts', 'generate-app-icon.mjs');
+  if (!fs.existsSync(entry)) {
+    fail('找不到 scripts/generate-app-icon.mjs，无法校验应用图标。');
+  }
+  log('校验应用图标资源…');
+  const result = spawnSync(process.execPath, [entry, '--check'], {
+    cwd: repoRoot,
+    env,
+    stdio: 'inherit',
+  });
+  if (result.error) {
+    fail(`校验应用图标时无法启动子进程：${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    fail(
+      '应用图标与生成脚本不一致。',
+      '请执行 node scripts/generate-app-icon.mjs 重新生成图标（会同时刷新 docs/android-apk/icon-preview.png），再重新构建。',
+    );
+  }
+}
+
 function main() {
   log(`仓库根目录：${repoRoot}`);
   const gradleLauncher = checkToolchain();
   const env = buildEnv();
+
+  // 0) 图标资源一致性（只检查，不自动改写仓库文件）。
+  checkAppIcon(env);
 
   // 1) 网页资源：与线上模式一致，避免打进单机模式的构建产物。
   if (!skipWeb) {
