@@ -22,11 +22,11 @@
 | AI 候选选型 | [德州扑克电脑玩家开源与算法调研](bot模型优化/德州扑克Bot开源与算法调研_2026-11-08.md) | GitHub Bot、论文和商业求解器的适用范围，以及项目内的对战验证方案 |
 | Jax 风格来源 | [我的德扑策略](bot模型优化/我的德普策略.md) | 用户策略输入；影响电脑决策，不改写扑克合法动作规则；不是逐条实现承诺 |
 | 当前电脑服务联机 | [联机部署指南](联机对战部署指南.md) | 当前 Node 服务的启动与部署；不代表安卓可独立开房 |
-| 安卓 APK 原型：构建与真机验证 | [APK 构建与真机验证](android-apk/apk-build-and-device-verification.md)、[LanHost 契约](android-apk/lan-host-bridge-contract.md)、[联机协议与重连](android-apk/online-reconnect-protocol.md) | #41 的调试包构建步骤、插件接口边界与重连协议；已构建与单测的部分与真机未测部分分开记录 |
+| 安卓 APK 原型：构建与真机验证 | [APK 构建与真机验证](android-apk/apk-build-and-device-verification.md)、[LanHost 契约](android-apk/lan-host-bridge-contract.md)、[联机协议与重连](android-apk/online-reconnect-protocol.md) | 调试包构建步骤、插件接口、重连协议及真机试玩记录 |
 | 问题与历史修复证据 | [BUG 列表](迁移后存在的BUG列表.md) | 保存现象、根因、修复和原始验证；新任务状态由 GitHub Issues 维护 |
 | 本次自查修复设计 | [修复规格](游戏自查修复规格_2026-11-05.md) 与 [任务拆分](游戏自查修复任务拆分_2026-11-05.md) | 2026-11-06 已确认并发布，见规格 [#1](https://github.com/Aiden-J112/Texas_poker/issues/1) 及其五张子任务 |
 | 综合自动回归与真机试玩 | [综合回归记录](综合回归与真机试玩_2026-11-06.md) | `npm test`／`npm run check`、23 测试文件和 28 浏览器场景的证据、固定随机输入说明与待用户执行的真机步骤 |
-| APK 与混合设备局域网目标 | [APK 规划](android-apk/texas-poker-apk-lan-plan-2026-11-05.md) | 产品边界、阶段和就绪条件；先读第 12 节，技术方案仍待原型验证 |
+| APK 与混合设备局域网目标 | [首版规格 #42](https://github.com/Aiden-J112/Texas_poker/issues/42)、[APK 规划](android-apk/texas-poker-apk-lan-plan-2026-11-05.md) | 首版范围和验收以规格为准，规划保留原型前的路线与取舍 |
 
 ## 2. 开发流程配置
 
