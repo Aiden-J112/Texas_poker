@@ -16,6 +16,8 @@ npm run apk:debug    # 构建网页 + 同步进 APK + Gradle assembleDebug
 - `npm run apk:sync`：只构建网页并同步进 `android/`，不打包。
 - `npm run apk:debug -- --skip-web`：复用已有 `dist/`，只同步 + 打包（改原生代码时更快）。
 
+构建开始前会校验应用图标资源与生成脚本一致（见第 7 节）；改了图标参数却忘了重新生成会直接报错。
+
 ## 2. 工具链
 
 脚本把工具链锁定在仓库根的 `.android-toolchain/`，不依赖机器上的全局安装，也不入版本库。
@@ -130,4 +132,73 @@ $env:TMPDIR = $env:TEMP
 - 房间号不是密码，只是找桌标识；重连靠入座时下发的 128 位会话凭据。
 - 房主切后台或进程被杀即结束本桌，不做自动房主迁移。
 - NSD 发现失败时会退化为逐个尝试已搜到的服务；浏览器加入不依赖 NSD。
-- 没有正式签名、图标打磨、六座大厅与完整 UI 适配，这些属于后续实现任务。
+- 没有正式签名、六座大厅与完整 UI 适配，这些属于后续实现任务。
+- 应用图标已在首版 [#44](https://github.com/Aiden-J112/Texas_poker/issues/44) 交付（见第 7 节），
+  但尚未取得真机桌面截图。
+
+## 7. 应用图标
+
+对应 [Issue #44](https://github.com/Aiden-J112/Texas_poker/issues/44)：桌面图标改为可识别的原创德州扑克主题，
+替换 Capacitor 模板的蓝色 X 形占位图。
+
+### 7.1 设计与规则
+
+- **主视觉**：两张扇形展开的底牌，左黑桃、右红桃，牌堆下方压一枚红色筹码；底色是台呢绿 `#0B3B2C`。
+- **全部原创**：图形由 `scripts/generate-app-icon.mjs` 用几何参数直接绘制，不引用任何网络素材或第三方图标库。
+- **可复现**：只用 Node 内置模块（`zlib` 写 PNG），不需要 `npm install`，不联网；同样输入必定产出同样字节。
+
+![图标预览：遮罩模拟、各密度方形与圆形图标](icon-preview.png)
+
+### 7.2 资源清单
+
+| 路径 | 作用 | 尺寸 |
+| --- | --- | --- |
+| `mipmap-anydpi-v26/ic_launcher.xml` | 自适应图标（方形/圆角遮罩入口） | — |
+| `mipmap-anydpi-v26/ic_launcher_round.xml` | 自适应图标（圆形遮罩入口） | — |
+| `values/ic_launcher_background.xml` | 背景色 `#0B3B2C` | — |
+| `mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher_foreground.png` | 自适应前景（透明底，图案居中） | 108 / 162 / 216 / 324 / 432 |
+| `mipmap-{...}/ic_launcher.png` | legacy 方形图标（带底色） | 48 / 72 / 96 / 144 / 192 |
+| `mipmap-{...}/ic_launcher_round.png` | legacy 圆形图标（圆形遮罩，圆外透明） | 48 / 72 / 96 / 144 / 192 |
+| `drawable*/splash.png` | 启动画面，与新图标统一配色 | 沿用模板原尺寸 |
+| `docs/android-apk/icon-preview.png` | 预览拼版（交付物，不随 APK 打包） | 1280 × 900 |
+
+尺寸换算：桌面图标基准 48dp，前景 108dp。密度倍数 1 / 1.5 / 2 / 3 / 4，所以
+`mdpi 48·108`、`hdpi 72·162`、`xhdpi 96·216`、`xxhdpi 144·324`、`xxxhdpi 192·432`。
+
+### 7.3 裁切安全区
+
+自适应图标画布是 108dp × 108dp，但启动器只会显示其中一部分：
+
+| 区域 | 直径 | 说明 |
+| --- | --- | --- |
+| 完整画布 | 108dp | 可能被任意裁切，不要放信息 |
+| 可见区域 | 72dp（半径 36dp） | 常见启动器最多显示到这里 |
+| **安全区** | **66dp（半径 33dp）** | 圆形、圆角、方形遮罩都保证保留 |
+
+当前图案（含投影模糊）的最大半径是 **32.1dp**，全部落在 66dp 安全圆内，
+因此圆形、圆角、方形三种遮罩都不会切掉主体。改动图形参数后重新生成，
+脚本会在结尾打印新的最大半径，`tests/appIcon.test.ts` 会重新校验这一条。
+
+### 7.4 复现命令
+
+```powershell
+node scripts/generate-app-icon.mjs            # 重新生成全部图标 + 启动画面 + 预览拼版
+node scripts/generate-app-icon.mjs --check    # 只校验磁盘资源与脚本是否一致（不写文件）
+node scripts/generate-app-icon.mjs --no-preview  # 只生成资源，不重画预览拼版
+node --import tsx tests/appIcon.test.ts      # 图标静态回归
+```
+
+`npm run apk:debug` / `npm run apk:sync` 启动时会先跑一次 `--check`：
+如果改了图形参数却没重新生成，构建会直接报错并提示重跑生成命令，不会打出图标与源码不一致的包。
+
+需要提交的文件：上面 7.2 表中除预览图外的资源 + `scripts/generate-app-icon.mjs` + `tests/appIcon.test.ts` + 预览图。
+
+### 7.5 验证状态
+
+| 项目 | 结果 |
+| --- | --- |
+| `node --import tsx tests/appIcon.test.ts` | 通过（7 项）：各密度存在与尺寸、前景为 RGBA、adaptive XML 引用、安全区无溢出且覆盖率达标、圆形图标四角透明/中心不透明、方形图标不透明、预览图存在 |
+| 安全区实测 | 5 个密度均为 0 个主体像素越出 33dp；最大不透明半径 29.1–29.8dp（含柔和投影后总外沿 32.1dp） |
+| `node scripts/generate-app-icon.mjs --check` | 通过：30 个文件与脚本一致，可复现 |
+| `npx tsc --noEmit` | 通过 |
+| **真机桌面截图（手机 / K Pad、小尺寸与圆形裁切）** | **未测**：本机 `adb devices` 为空，无已连接设备 |
