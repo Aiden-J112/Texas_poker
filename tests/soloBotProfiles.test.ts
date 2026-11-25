@@ -5,6 +5,7 @@ import {
   SOLO_BOT_PROFILE_LABELS,
   applySeatCountChange,
   clampBotCount,
+  clampBotCountForHumans,
   getBotProfileLabel,
   getSuggestionProfileId,
   normalizeBotProfiles,
@@ -39,6 +40,16 @@ test('电脑数量最多占 seatCount - 1 个座位', () => {
   assert.equal(clampBotCount(2, 6), 2, '没超上限时保持原值');
   assert.equal(clampBotCount(3.7, 6), 3, '小数向下取整');
   assert.equal(clampBotCount(Number.NaN, 6), 0);
+});
+
+test('多名真人入座后电脑上限是 seatCount - 真人数（#47）', () => {
+  assert.equal(clampBotCountForHumans(5, 6, 1), 5, '只有房主时保持原上限');
+  assert.equal(clampBotCountForHumans(5, 6, 3), 3, '3 名真人、6 座最多 3 个电脑');
+  assert.equal(clampBotCountForHumans(2, 4, 3), 1, '4 座 3 真人最多 1 个电脑');
+  assert.equal(clampBotCountForHumans(3, 3, 3), 0, '座位全被真人占满时没有电脑位');
+  assert.equal(clampBotCountForHumans(3, 3, 5), 0, '真人数超过座位数时至少不再是负数');
+  assert.deepEqual(applySeatCountChange(4, 3, ['talibus', 'jax', 'simple'], 3),
+    { botCount: 1, botProfiles: ['talibus'] }, '缩座时电脑档位随真人数一起收敛');
 });
 
 test('缩座同步收缩电脑数量、档位与记忆开关（复审 P2）', () => {

@@ -1536,7 +1536,13 @@ const handleMessage = (connection: ConnectionInfo, raw: string | object) => {
         }
         const seatCount = normalizeSeatCount(payload.seatCount);
         let botCount = normalizeBotCount(seatCount, payload.botCount);
+        // 保座未重连的真人同样占座，因此按 `joinOrder` 而不是在线连接数判断。
         const humanCount = room.joinOrder.length;
+        // 缩到比在座真人还少会让房间永远无法开局（大厅显示的人比座位多），直接拒绝并保留原配置。
+        if (humanCount > seatCount) {
+          sendError(connection, `座位数不能小于已在桌的真人数量（当前 ${humanCount} 人）。`);
+          return;
+        }
         if (humanCount > seatCount - botCount) {
           botCount = Math.max(0, seatCount - humanCount);
         }

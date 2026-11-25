@@ -11,7 +11,7 @@ import {
   BOT_PROFILE_LABELS,
   type BotProfileId,
   applySeatCountChange,
-  clampBotCount,
+  clampBotCountForHumans,
   normalizeBotProfileId,
   resizeBotProfiles
 } from '@/app/ai/config/aiProfiles';
@@ -261,6 +261,8 @@ interface BotSetupFieldsProps {
   memorySeats: boolean[];
   /** 房间已建立后只有房主可改；建房前表单所有人都可改。 */
   editable: boolean;
+  /** 已在桌的真人数量：座位数不能低于它，电脑数量也要给它留位。 */
+  humanCount: number;
   onSeatCountChange: (value: number) => void;
   onBotCountChange: (value: number) => void;
   onBotProfileChange: (index: number, value: string) => void;
@@ -280,12 +282,18 @@ const BotSetupFields: React.FC<BotSetupFieldsProps> = ({
   botProfiles,
   memorySeats,
   editable,
+  humanCount,
   onSeatCountChange,
   onBotCountChange,
   onBotProfileChange,
   onAllBotProfilesChange,
   onMemorySeatChange
-}) => (
+}) => {
+  // 座位数必须容得下已在桌的真人；电脑最多占 seatCount - 真人 个座位，
+  // 与服务端 `normalizeBotCount` / `maxHumans` 的收敛方向一致。
+  const minSeatCount = Math.max(2, humanCount);
+  const effectiveBotCount = Math.max(0, Math.min(botCount, seatCount - humanCount, Math.max(0, seatCount - 1)));
+  return (
   <>
     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
       <div className="flex flex-col gap-2">
@@ -297,7 +305,7 @@ const BotSetupFields: React.FC<BotSetupFieldsProps> = ({
           disabled={!editable}
           className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
         >
-          {[2, 3, 4, 5, 6].map(count => (
+          {[2, 3, 4, 5, 6].filter(count => count >= minSeatCount).map(count => (
             <option key={count} value={count}>
               {count}
             </option>
@@ -309,12 +317,12 @@ const BotSetupFields: React.FC<BotSetupFieldsProps> = ({
         <label htmlFor="bot-count" className="text-xs uppercase tracking-widest text-slate-300">Bots</label>
         <select
           id="bot-count"
-          value={botCount}
+          value={effectiveBotCount}
           onChange={event => onBotCountChange(Number(event.target.value))}
           disabled={!editable}
           className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
         >
-          {Array.from({ length: seatCount }, (_, index) => index).map(count => (
+          {Array.from({ length: Math.max(0, seatCount - humanCount) + 1 }, (_, index) => index).map(count => (
             <option key={count} value={count}>
               {count}
             </option>
@@ -322,6 +330,9 @@ const BotSetupFields: React.FC<BotSetupFieldsProps> = ({
         </select>
       </div>
     </div>
+    <p className="mt-2 text-xs text-slate-400">
+      真人与电脑合计最多 6 座；当前 {humanCount} 名真人、{effectiveBotCount} 个电脑，共 {humanCount + effectiveBotCount} 座。
+    </p>
 
     <div className="mt-4 flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -331,7 +342,7 @@ const BotSetupFields: React.FC<BotSetupFieldsProps> = ({
           <select
             aria-label="全部设为"
             value=""
-            disabled={!editable || botCount === 0}
+            disabled={!editable || effectiveBotCount === 0}
             onChange={event => {
               if (event.target.value) onAllBotProfilesChange(event.target.value);
             }}
@@ -345,11 +356,11 @@ const BotSetupFields: React.FC<BotSetupFieldsProps> = ({
         </label>
       </div>
 
-      {botCount === 0 ? (
+      {effectiveBotCount === 0 ? (
         <div className="text-xs text-slate-400">当前没有电脑玩家，增加后第一个默认为 Talibus。</div>
       ) : (
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-          {Array.from({ length: botCount }, (_, index) => {
+          {Array.from({ length: effectiveBotCount }, (_, index) => {
             const profileId = botProfiles[index] ?? 'simple';
             const memorySupported = profileId === 'talibus-plus';
             return (
@@ -389,7 +400,8 @@ const BotSetupFields: React.FC<BotSetupFieldsProps> = ({
       )}
     </div>
   </>
-);
+  );
+};
 
 const NEXT_HAND_DURATION_MS = 10_000;
 // The 100 × 52 frame leaves four pixels around the 92 × 44 pill.
@@ -907,6 +919,16 @@ export const IntegratedPokerGame: React.FC = () => {
   const handPreview = buildHandPreview(humanPlayer?.cards || [], gameState.communityCards || []);
   const canStartGame = isHost && displayPlayers.filter(player => !player.isDisconnected).length >= 2;
   const isAndroid = isAndroidHostAvailable();
+  /**
+   * 大厅里已在桌的真人数量（含保座未重连者）。
+   *
+   * 座位数不能低于它，电脑数量也要给它留位，否则大厅显示的配置会与实际开局不一致。
+   * 建房前表单还没房间，按「自己一个人」算。
+   */
+  const lobbyHumanCount = useMemo(() => {
+    const seated = roomPlayers.filter(player => !player.isAI).length;
+    return Math.max(1, seated);
+  }, [roomPlayers]);
 
   /** APK 客人：按房间号在局域网里搜索房主。 */
   const handleDiscoverRoom = async () => {
@@ -1043,12 +1065,12 @@ export const IntegratedPokerGame: React.FC = () => {
   }, [botCount, botProfiles, isHost, memorySeats, seatCount, sendMessage]);
 
   /**
-   * 缩座时同步收敛电脑数量、档位与记忆开关。
+   * 缩座或减电脑时同步收敛电脑数量、档位与记忆开关。
    * 只改 seatCount 会留下「界面显示 0 个电脑、实际带着旧配置开局」的错位。
    */
   const handleSeatCountChange = (value: number) => {
     const nextSeatCount = Math.min(6, Math.max(2, Math.floor(value)));
-    const next = applySeatCountChange(nextSeatCount, botCount, botProfiles);
+    const next = applySeatCountChange(nextSeatCount, botCount, botProfiles, lobbyHumanCount);
     const nextMemorySeats = normalizeMemorySeatsForProfiles(memorySeats, next.botProfiles);
     setSeatCount(nextSeatCount);
     setBotCount(next.botCount);
@@ -1063,7 +1085,7 @@ export const IntegratedPokerGame: React.FC = () => {
   };
 
   const handleBotCountChange = (value: number) => {
-    const nextBotCount = clampBotCount(value, seatCount);
+    const nextBotCount = clampBotCountForHumans(value, seatCount, lobbyHumanCount);
     const nextProfiles = resizeBotProfiles(botProfiles, nextBotCount);
     const nextMemorySeats = normalizeMemorySeatsForProfiles(memorySeats, nextProfiles);
     setBotCount(nextBotCount);
@@ -1361,13 +1383,14 @@ export const IntegratedPokerGame: React.FC = () => {
 
               <div className="mt-6 border-t border-white/10 pt-4">
                 <div className="text-xs uppercase tracking-widest text-slate-300 mb-1">建房设置</div>
-                <p className="mb-3 text-xs text-slate-400">创建房间时按这里的设置开局，默认 3 座 1 个普通 Talibus、记忆全部关闭。</p>
+                <p className="mb-3 text-xs text-slate-400">创建房间时按这里的设置开局，默认 3 座 1 个普通 Talibus、记忆全部关闭；真人与电脑合计最多 6 座。</p>
                 <BotSetupFields
                   seatCount={seatCount}
                   botCount={botCount}
                   botProfiles={botProfiles}
                   memorySeats={memorySeats}
                   editable
+                  humanCount={1}
                   onSeatCountChange={handleSeatCountChange}
                   onBotCountChange={handleBotCountChange}
                   onBotProfileChange={handleBotProfileChange}
@@ -1429,6 +1452,7 @@ export const IntegratedPokerGame: React.FC = () => {
                 botProfiles={botProfiles}
                 memorySeats={memorySeats}
                 editable={isHost}
+                humanCount={lobbyHumanCount}
                 onSeatCountChange={handleSeatCountChange}
                 onBotCountChange={handleBotCountChange}
                 onBotProfileChange={handleBotProfileChange}
@@ -1479,7 +1503,7 @@ export const IntegratedPokerGame: React.FC = () => {
               <div className="mt-4 text-sm text-slate-200">
                 当前玩家：{displayPlayers.map(player => player.isDisconnected ? `${player.name}（掉线）` : player.name).join(' / ') || '等待加入'}
               </div>
-              <p className="mt-2 text-xs text-slate-300">开始后锁定座位、电脑玩家数量、档位和对手记忆开关。非房主可以离桌，空位不补人，不自动补码。</p>
+              <p className="mt-2 text-xs text-slate-300">开始后锁定座位、电脑玩家数量、档位和对手记忆开关。真人与电脑合计最多 6 座，座位数不会小于已在桌的真人数量。非房主可以离桌，空位不补人，不自动补码。</p>
 
               <div className="mt-6 flex flex-col items-center gap-2">
                 {isHost ? (
