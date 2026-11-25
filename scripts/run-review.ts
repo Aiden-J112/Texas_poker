@@ -5,6 +5,7 @@ import { createServer } from 'vite';
 import { createPokerServer } from '../server/createPokerServer';
 import type { LocalGameOptions } from '../src/app/types/localGameOptions';
 import { checkReviewScenario } from './check-review.mjs';
+import { warmUpFrontends } from './warm-up-frontends.mjs';
 
 const output = process.env.RESPONSIVE_OUTPUT || 'output/playwright/responsive';
 const results: unknown[] = [];
@@ -55,6 +56,9 @@ try {
         await frontend.listen();
         urls[mode] = frontend.resolvedUrls!.local[0];
       }
+      // 预热：Vite 按需编译入口模块，本脚本的 page.goto 只有 30 秒上限，
+      // 冷启动时会在进入场景前就超时，看不到真正的断言结果。
+      await warmUpFrontends([urls.solo, urls.online]);
       await checkReviewScenario({ scenario, urls, output, results, errors });
     } finally {
       await Promise.all(frontends.map(frontend => frontend.close()));
