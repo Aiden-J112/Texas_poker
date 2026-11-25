@@ -3,6 +3,7 @@ import { Player } from './Player';
 import { Controls } from './Controls';
 import { Card } from './Card';
 import { TablePot } from './TablePot';
+import { RotateHint } from './RotateHint';
 import { Card as CardType, HandResult } from './utils';
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
@@ -1405,7 +1406,7 @@ export const IntegratedPokerGame: React.FC = () => {
         {roomCode && gameState.stage === 'idle' && (
           <div className="poker-lobby">
             <div className="poker-lobby-panel bg-black/70 border border-white/10 rounded-2xl shadow-2xl">
-              <div className="flex items-center justify-between mb-4">
+              <div className="poker-lobby-header flex items-center justify-between mb-4">
                 <div className="flex items-center gap-3">
                   <div className="text-white text-xl font-bold">房间 {roomCode}</div>
                   <button
@@ -1423,27 +1424,16 @@ export const IntegratedPokerGame: React.FC = () => {
                 </div>
               )}
 
-              <BotSetupFields
-                seatCount={seatCount}
-                botCount={botCount}
-                botProfiles={botProfiles}
-                memorySeats={memorySeats}
-                editable={isHost}
-                onSeatCountChange={handleSeatCountChange}
-                onBotCountChange={handleBotCountChange}
-                onBotProfileChange={handleBotProfileChange}
-                onAllBotProfilesChange={handleAllBotProfilesChange}
-                onMemorySeatChange={handleMemorySeatChange}
-              />
-
+              {/* 分享区紧跟房间号：横屏矮视口下面板要滚，房主最先要用的东西
+                  必须和房间号一起出现在第一屏里，而不是压在档位设置之后。 */}
               {isHost && (
-                <div className="mt-4 border-t border-white/10 pt-4">
+                <div className="poker-share-block mb-4 border-t border-white/10 pt-4">
                   <div className="text-xs uppercase tracking-widest text-slate-300 mb-2">让朋友加入</div>
                   {lanHostStatus.error && (
                     <p className="mb-2 text-xs text-amber-300">{lanHostStatus.error}</p>
                   )}
                   {shareUrl ? (
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <div className="poker-share-row flex flex-col gap-2 sm:flex-row sm:items-center">
                       {shareQr && (
                         <img
                           src={shareQr}
@@ -1475,6 +1465,19 @@ export const IntegratedPokerGame: React.FC = () => {
                   )}
                 </div>
               )}
+
+              <BotSetupFields
+                seatCount={seatCount}
+                botCount={botCount}
+                botProfiles={botProfiles}
+                memorySeats={memorySeats}
+                editable={isHost}
+                onSeatCountChange={handleSeatCountChange}
+                onBotCountChange={handleBotCountChange}
+                onBotProfileChange={handleBotProfileChange}
+                onAllBotProfilesChange={handleAllBotProfilesChange}
+                onMemorySeatChange={handleMemorySeatChange}
+              />
 
               <div className="mt-4 text-sm text-slate-200">
                 当前玩家：{displayPlayers.map(player => player.isDisconnected ? `${player.name}（掉线）` : player.name).join(' / ') || '等待加入'}
@@ -1544,6 +1547,7 @@ export const IntegratedPokerGame: React.FC = () => {
       )}
       {gameState.stage !== 'idle' && roomCode && (
         <div className="poker-action-zone" aria-label="玩家操作区">
+          <RotateHint />
           {gameState.stage !== 'showdown' && (
             <Controls
               onFold={handleFold}
