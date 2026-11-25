@@ -134,17 +134,28 @@ export const clampBotCount = (botCount: number, seatCount: number): number => {
 };
 
 /**
+ * 大厅里电脑数量的真实上限：真人与电脑合计不超过座位数。
+ *
+ * `clampBotCount` 只保证留一个真人位；已经有多名真人入座时，
+ * 电脑数量还要再压到 `seatCount - humanCount`，否则大厅显示与实际开局不一致。
+ */
+export const clampBotCountForHumans = (botCount: number, seatCount: number, humanCount: number): number =>
+  Math.min(clampBotCount(botCount, seatCount), Math.max(0, Math.floor(seatCount) - Math.floor(humanCount)));
+
+/**
  * 改变座位数时同时收敛电脑数量、档位与记忆开关。
  *
  * 缩座必须把多出来的电脑一起裁掉，否则界面显示 0 个电脑、实际却带着旧配置开局
  * （包括原座位开启的对手记忆）。联机大厅用它；单机大厅的 `clampBots` 与之等价。
+ * 已在桌的真人数通过 `humanCount` 传入时一并换算，保证「真人＋电脑 ≤ 座位数」。
  */
 export const applySeatCountChange = (
   seatCount: number,
   botCount: number,
-  botProfiles: readonly BotProfileId[] | undefined
+  botProfiles: readonly BotProfileId[] | undefined,
+  humanCount = 1
 ): { botCount: number; botProfiles: BotProfileId[] } => {
-  const nextBotCount = clampBotCount(botCount, seatCount);
+  const nextBotCount = clampBotCountForHumans(botCount, seatCount, humanCount);
   return { botCount: nextBotCount, botProfiles: resizeBotProfiles(botProfiles, nextBotCount) };
 };
 
