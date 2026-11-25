@@ -190,7 +190,10 @@ try {
       await resume.click();
       // 连的是播种的房主地址；该会话在服务端不存在，因此按「会话过期」回到大厅并给出提示。
       await page.getByRole('button', { name: '创建房间', exact: true }).waitFor({ timeout: 20_000 });
-      await page.getByText(/失效|过期|重新建房|不存在/).first().waitFor({ timeout: 10_000 });
+      // 房间不存在走 `reason: 'room_ended'`，界面统一用 `describeRoomEnd` 的文案
+      // （「原桌已结束。请用房主的新房间号或新链接加入新桌。」）。这里匹配语义而不是
+      // 逐字文案：房间结束/凭据失效都必须把玩家带回大厅并说明原因。
+      await page.getByText(/原桌已结束|失效|过期|重新建房|不存在/).first().waitFor({ timeout: 10_000 });
       results.push({ name: 'apk-resume-session', preferred: true, target: wsUrl });
       console.log('PASS apk-resume-session: 已有会话优先恢复并连到原房主地址');
     } finally {

@@ -140,6 +140,11 @@ async function openApkHostShare(page, viewport) {
     };
   `);
   await page.goto(onlineUrl);
+  // APK 启动后先到模式入口（#43）：必须先选「创建牌桌」才会进联机大厅。
+  // 这里走的是真实路径，不是绕过入口——K Pad 玩家也是这么点的。
+  const createTableEntry = page.getByTestId('mode-entry-create-room');
+  await createTableEntry.waitFor({ timeout: 30_000 });
+  await createTableEntry.click();
   await page.getByRole('button', { name: '创建房间', exact: true }).waitFor();
   // 六座 + 五个电脑玩家是分享面板最高的形态，也是 K Pad 上最容易顶出视口的情形。
   await page.getByLabel('Seats', { exact: true }).selectOption('6');

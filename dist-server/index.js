@@ -4586,6 +4586,18 @@ var createPokerHub = (options = {}) => {
   const DEFAULT_BOT_COUNT = 1;
   const MAX_SEAT_COUNT = 6;
   const NEXT_HAND_DELAY_MS = 1e4;
+  const now = options.now ?? (() => Date.now());
+  const hostGraceMs = Number.isFinite(options.hostGraceMs) && options.hostGraceMs > 0 ? options.hostGraceMs : 0;
+  const isHostGraceEnabled = hostGraceMs > 0;
+  const createHostGraceState = () => isHostGraceEnabled ? {
+    graceMs: hostGraceMs,
+    isPaused: false,
+    pausedAt: null,
+    deadline: null,
+    timer: null,
+    pendingStageTransitionMs: null,
+    pendingNextHandMs: null
+  } : null;
   const deferToEventLoop = (task) => {
     setTimeout(task, 0);
   };
@@ -4682,7 +4694,9 @@ var createPokerHub = (options = {}) => {
       botCount: room.botCount,
       botProfiles: [...room.botProfiles],
       memorySeats: [...room.memorySeats],
-      players
+      players,
+      awaitingHost: room.hostGrace?.isPaused === true,
+      awaitingHostDeadline: room.hostGrace?.deadline ?? null
     };
   };
   const hasExpectedRoster = (room) => {
@@ -4798,6 +4812,7 @@ var createPokerHub = (options = {}) => {
     const showdownWinnerId = snapshot.state === "showdown" ? getPrimaryShowdownWinnerId(room.showdownSummary?.pots || [], room.showdownSummary?.payouts || []) ?? (activePlayers.length === 1 ? activePlayers[0].id : null) : null;
     const showdownReason = snapshot.state !== "showdown" ? null : room.showdownSummary?.reason ?? (showdownWinnerId !== null ? "fold" : "cards");
     const canHumanAct = (() => {
+      if (room.hostGrace?.isPaused) return false;
       if (room.pendingStageTransition || room.game?.isBettingRoundComplete()) {
         return false;
       }
@@ -4845,7 +4860,8 @@ var createPokerHub = (options = {}) => {
     return {
       ...getHandStartAvailability(room),
       handNumber: room.handNumber,
-      nextHandDeadline: room.pendingNextHand?.deadline ?? null,
+      // 暂停期间下一手倒计时冻结，不向客户端公布任何截止时刻。
+      nextHandDeadline: room.hostGrace?.isPaused ? null : room.pendingNextHand?.deadline ?? null,
       canShowHand: canTableOwnHand(room, viewer) && !room.publicHandPlayerIds.has(viewerId),
       stage: mapStage(snapshot.state),
       players,
@@ -4865,7 +4881,9 @@ var createPokerHub = (options = {}) => {
       botProfiles: [...room.botProfiles],
       memorySeats: [...room.memorySeats],
       showdownWinnerId,
-      showdownReason
+      showdownReason,
+      awaitingHost: room.hostGrace?.isPaused === true,
+      awaitingHostDeadline: room.hostGrace?.deadline ?? null
     };
   };
   const isHandBettingComplete = (game, livePlayers = game.getActiveInGamePlayers()) => (game.getState() === "river" || livePlayers.filter((player) => player.chips > 0).length <= 1) && game.isBettingRoundComplete();
@@ -4876,7 +4894,7 @@ var createPokerHub = (options = {}) => {
     for (const player of livePlayers) room.publicHandPlayerIds.add(player.id);
   };
   const broadcastGameState = (room) => {
-    const serverTime = Date.now();
+    const serverTime = now();
     for (const connection of room.connections.values()) {
       const state = buildGameStateForPlayer(room, connection.id);
       if (!state) continue;
@@ -4899,14 +4917,9 @@ var createPokerHub = (options = {}) => {
       room.pendingNextHand = null;
     }
   };
-  const syncNextHandCountdown = (room) => {
-    if (!getHandStartAvailability(room).canStartHand) {
-      clearNextHandCountdown(room);
-      return;
-    }
-    if (room.pendingNextHand) return;
+  const scheduleNextHandCountdown = (room, delayMs) => {
     const handNumber = room.handNumber;
-    const deadline = Date.now() + NEXT_HAND_DELAY_MS;
+    const deadline = now() + delayMs;
     const timer = setTimeout(() => {
       if (room.pendingNextHand?.timer !== timer || room.handNumber !== handNumber) return;
       room.pendingNextHand = null;
@@ -4915,8 +4928,17 @@ var createPokerHub = (options = {}) => {
         return;
       }
       handleStartGame(room);
-    }, NEXT_HAND_DELAY_MS);
+    }, delayMs);
     room.pendingNextHand = { deadline, timer };
+  };
+  const syncNextHandCountdown = (room) => {
+    if (!getHandStartAvailability(room).canStartHand) {
+      clearNextHandCountdown(room);
+      return;
+    }
+    if (room.pendingNextHand) return;
+    if (room.hostGrace?.isPaused) return;
+    scheduleNextHandCountdown(room, NEXT_HAND_DELAY_MS);
   };
   const publishHandProgress = (room) => {
     const game = room.game;
@@ -4935,10 +4957,88 @@ var createPokerHub = (options = {}) => {
       clearTimeout(room.pendingStageTransition);
       room.pendingStageTransition = null;
     }
+    room.pendingStageTransitionAt = null;
   };
   const clearPendingBotTurn = (room) => {
     room.pendingBotTurn?.abort();
     room.pendingBotTurn = null;
+  };
+  const pauseRoomForHostGrace = (room) => {
+    const grace = room.hostGrace;
+    if (!grace || grace.isPaused) return;
+    grace.isPaused = true;
+    grace.pausedAt = now();
+    grace.deadline = grace.pausedAt + grace.graceMs;
+    if (room.pendingStageTransition) {
+      const remaining = Math.max(0, (room.pendingStageTransitionAt ?? grace.pausedAt) - grace.pausedAt);
+      grace.pendingStageTransitionMs = remaining;
+      clearTimeout(room.pendingStageTransition);
+      room.pendingStageTransition = null;
+      room.pendingStageTransitionAt = null;
+    }
+    if (room.pendingNextHand) {
+      grace.pendingNextHandMs = Math.max(0, room.pendingNextHand.deadline - grace.pausedAt);
+      clearTimeout(room.pendingNextHand.timer);
+      room.pendingNextHand = null;
+    }
+    clearPendingBotTurn(room);
+  };
+  const resumeRoomFromHostGrace = (room) => {
+    const grace = room.hostGrace;
+    if (!grace || !grace.isPaused) return;
+    const pendingStage = grace.pendingStageTransitionMs;
+    const pendingNextHand = grace.pendingNextHandMs;
+    grace.isPaused = false;
+    grace.pausedAt = null;
+    grace.deadline = null;
+    grace.pendingStageTransitionMs = null;
+    grace.pendingNextHandMs = null;
+    applyDeferredLeaves(room);
+    if (pendingNextHand !== null) {
+      scheduleNextHandCountdown(room, pendingNextHand);
+      return;
+    }
+    if (pendingStage !== null) {
+      scheduleStageTransition(room, pendingStage);
+      return;
+    }
+    autoPlayFromCurrentTurn(room);
+  };
+  const applyDeferredLeaves = (room) => {
+    const pending = room.deferredLeavePlayerIds;
+    room.deferredLeavePlayerIds = [];
+    for (const playerId of pending) {
+      if (!room.game) return;
+      if (room.game.getState() === "waiting" || room.game.getState() === "showdown") {
+        publishHandProgress(room);
+        continue;
+      }
+      applyLeaveToCurrentHand(room, playerId);
+    }
+  };
+  const clearHostGrace = (room) => {
+    const grace = room.hostGrace;
+    if (!grace) return;
+    if (grace.timer) {
+      clearTimeout(grace.timer);
+      grace.timer = null;
+    }
+    grace.isPaused = false;
+    grace.pausedAt = null;
+    grace.deadline = null;
+    grace.pendingStageTransitionMs = null;
+    grace.pendingNextHandMs = null;
+    room.deferredLeavePlayerIds = [];
+  };
+  const expireHostGrace = (room) => {
+    const grace = room.hostGrace;
+    if (!grace) return;
+    grace.timer = null;
+    closeRoom(room, "\u623F\u4E3B\u8D85\u8FC7 120 \u79D2\u6CA1\u6709\u56DE\u5230\u724C\u684C\uFF0C\u672C\u684C\u5DF2\u7ED3\u675F\u3002\u8BF7\u7528\u623F\u4E3B\u7684\u65B0\u623F\u95F4\u53F7\u6216\u65B0\u94FE\u63A5\u52A0\u5165\u65B0\u684C\u3002", "host_timeout");
+  };
+  const endRoomWithReason = (room, reason, message) => {
+    clearHostGrace(room);
+    closeRoom(room, message, reason);
   };
   const finalizeHandIfSinglePlayerRemaining = (room) => {
     if (!room.game) return false;
@@ -5008,6 +5108,21 @@ var createPokerHub = (options = {}) => {
       hand: room.memoryHandNumber
     });
   };
+  const scheduleStageTransition = (room, delayMs) => {
+    room.pendingStageTransitionAt = now() + delayMs;
+    room.pendingStageTransition = setTimeout(() => {
+      room.pendingStageTransition = null;
+      room.pendingStageTransitionAt = null;
+      if (!room.game) return;
+      if (finalizeHandIfSinglePlayerRemaining(room)) {
+        publishHandProgress(room);
+        return;
+      }
+      room.game.nextState();
+      publishHandProgress(room);
+      autoPlayFromCurrentTurn(room);
+    }, delayMs);
+  };
   const scheduleNextState = (room) => {
     if (!room.game) return;
     if (finalizeHandIfSinglePlayerRemaining(room)) {
@@ -5021,17 +5136,8 @@ var createPokerHub = (options = {}) => {
     if (room.pendingStageTransition) {
       return;
     }
-    room.pendingStageTransition = setTimeout(() => {
-      room.pendingStageTransition = null;
-      if (!room.game) return;
-      if (finalizeHandIfSinglePlayerRemaining(room)) {
-        publishHandProgress(room);
-        return;
-      }
-      room.game.nextState();
-      publishHandProgress(room);
-      autoPlayFromCurrentTurn(room);
-    }, options.stageTransitionDelayMs ?? 600);
+    if (room.hostGrace?.isPaused) return;
+    scheduleStageTransition(room, options.stageTransitionDelayMs ?? 600);
   };
   const advanceAfterBotAction = (room, game) => {
     publishHandProgress(room);
@@ -5176,6 +5282,9 @@ var createPokerHub = (options = {}) => {
     }
   };
   const handleStartGame = (room) => {
+    if (room.hostGrace?.isPaused) {
+      throw new Error("\u623F\u4E3B\u6682\u65F6\u4E0D\u5728\u524D\u53F0\uFF0C\u724C\u684C\u5DF2\u6682\u505C\uFF1B\u8BF7\u7B49\u5F85\u623F\u4E3B\u6062\u590D\u3002");
+    }
     const humanIds = room.joinOrder;
     const maxHumans = room.seatCount - room.botCount;
     if (humanIds.length > maxHumans) {
@@ -5292,6 +5401,9 @@ var createPokerHub = (options = {}) => {
     if (!room.game) {
       throw new Error("Game has not started.");
     }
+    if (room.hostGrace?.isPaused) {
+      throw new Error("\u623F\u4E3B\u6682\u65F6\u4E0D\u5728\u524D\u53F0\uFF0C\u724C\u684C\u5DF2\u6682\u505C\uFF1B\u8BF7\u7B49\u5F85\u623F\u4E3B\u6062\u590D\u3002");
+    }
     if (room.pendingStageTransition || room.game.isBettingRoundComplete()) {
       throw new Error("Betting round is complete; waiting for the next stage.");
     }
@@ -5321,11 +5433,12 @@ var createPokerHub = (options = {}) => {
     broadcastGameState(room);
     autoPlayFromCurrentTurn(room);
   };
-  const closeRoom = (room, reason) => {
+  const closeRoom = (room, reason, endReason = "host_left") => {
+    clearHostGrace(room);
     clearPendingStageTransition(room);
     clearNextHandCountdown(room);
     clearPendingBotTurn(room);
-    const payload = { type: "room_closed", message: reason };
+    const payload = { type: "room_closed", message: reason, reason: endReason };
     broadcastRoom(room, payload);
     for (const connection of room.connections.values()) {
       connection.roomCode = void 0;
@@ -5367,11 +5480,15 @@ var createPokerHub = (options = {}) => {
     connection.membershipId = void 0;
     connection.sessionId = void 0;
     if (room.hostId === connection.id) {
-      closeRoom(room, "Room closed because host left.");
+      endRoomWithReason(room, "host_left", "Room closed because host left.");
       return;
     }
     if (room.game) room.departedPlayerIds.add(connection.id);
     broadcastRoom(room, buildRoomState(room));
+    if (room.hostGrace?.isPaused) {
+      room.deferredLeavePlayerIds.push(connection.id);
+      return;
+    }
     applyLeaveToCurrentHand(room, connection.id);
   };
   const handleDisconnect = (connection) => {
@@ -5382,12 +5499,63 @@ var createPokerHub = (options = {}) => {
     connection.roomCode = void 0;
     connection.membershipId = void 0;
     if (room.hostId === connection.id) {
-      closeRoom(room, "Room closed because host left.");
+      if (room.hostGrace) {
+        pauseRoomForHostGrace(room);
+        broadcastRoom(room, buildRoomState(room));
+        broadcastGameState(room);
+        return;
+      }
+      endRoomWithReason(room, "host_left", "Room closed because host left.");
       return;
     }
     room.sittingOutPlayerIds.add(connection.id);
     broadcastRoom(room, buildRoomState(room));
     applyLeaveToCurrentHand(room, connection.id);
+  };
+  const handleHostAppState = (state) => {
+    if (state === "foreground") {
+      let resumed = false;
+      for (const room of rooms.values()) {
+        const grace = room.hostGrace;
+        if (!grace?.isPaused) continue;
+        resumed = true;
+        if (grace.deadline !== null && now() >= grace.deadline) {
+          expireHostGrace(room);
+          continue;
+        }
+        resumeRoomFromHostGrace(room);
+        broadcastRoom(room, buildRoomState(room));
+        broadcastGameState(room);
+      }
+      return resumed;
+    }
+    let paused = false;
+    for (const room of rooms.values()) {
+      const grace = room.hostGrace;
+      if (!grace || grace.isPaused) continue;
+      pauseRoomForHostGrace(room);
+      paused = true;
+      scheduleGraceExpiry(room);
+      broadcastRoom(room, buildRoomState(room));
+      broadcastGameState(room);
+    }
+    return paused;
+  };
+  const scheduleGraceExpiry = (room) => {
+    const grace = room.hostGrace;
+    if (!grace || grace.deadline === null) return;
+    if (grace.timer) clearTimeout(grace.timer);
+    grace.timer = setTimeout(() => {
+      const current = room.hostGrace;
+      if (!current) return;
+      current.timer = null;
+      if (!current.isPaused) return;
+      if (current.deadline !== null && now() < current.deadline) {
+        scheduleGraceExpiry(room);
+        return;
+      }
+      expireHostGrace(room);
+    }, Math.max(0, grace.deadline - now()));
   };
   const attachConnection = (transport, name) => {
     const connectionId = nextConnectionId++;
@@ -5461,6 +5629,7 @@ var createPokerHub = (options = {}) => {
           aiDecisionService: null,
           pendingBotTurn: null,
           pendingStageTransition: null,
+          pendingStageTransitionAt: null,
           pendingNextHand: null,
           handNumber: 0,
           resolvedShowdownHandNumber: -1,
@@ -5474,7 +5643,9 @@ var createPokerHub = (options = {}) => {
           seatNames: /* @__PURE__ */ new Map(),
           botPlayerIds: [],
           lastDealerId: null,
-          nextBotId: -1
+          nextBotId: -1,
+          hostGrace: createHostGraceState(),
+          deferredLeavePlayerIds: []
         };
         rooms.set(code, room);
         connection.roomCode = code;
@@ -5572,6 +5743,10 @@ var createPokerHub = (options = {}) => {
         const seatCount = normalizeSeatCount(payload.seatCount);
         let botCount = normalizeBotCount(seatCount, payload.botCount);
         const humanCount = room.joinOrder.length;
+        if (humanCount > seatCount) {
+          sendError(connection, `\u5EA7\u4F4D\u6570\u4E0D\u80FD\u5C0F\u4E8E\u5DF2\u5728\u684C\u7684\u771F\u4EBA\u6570\u91CF\uFF08\u5F53\u524D ${humanCount} \u4EBA\uFF09\u3002`);
+          return;
+        }
         if (humanCount > seatCount - botCount) {
           botCount = Math.max(0, seatCount - humanCount);
         }
@@ -5611,6 +5786,10 @@ var createPokerHub = (options = {}) => {
         if (!room) return;
         if (room.hostId !== connection.id) {
           sendError(connection, "Only host can start the game.");
+          return;
+        }
+        if (room.hostGrace?.isPaused) {
+          sendError(connection, "\u623F\u4E3B\u6682\u65F6\u4E0D\u5728\u524D\u53F0\uFF0C\u724C\u684C\u5DF2\u6682\u505C\uFF1B\u8BF7\u7B49\u5F85\u623F\u4E3B\u6062\u590D\u3002");
           return;
         }
         if (payload.handNumber !== void 0 && payload.handNumber !== room.handNumber) return;
@@ -5688,18 +5867,20 @@ var createPokerHub = (options = {}) => {
       return false;
     }
     const code = payload.code?.toUpperCase();
-    const expired = (message) => {
-      const body = { type: "session_expired", code: code ?? "", message };
+    const expired = (message, reason = "invalid_session") => {
+      const body = { type: "session_expired", code: code ?? "", message, reason };
       send(connection, body);
       return false;
     };
     if (!code) return expired("\u7F3A\u5C11\u623F\u95F4\u53F7\uFF0C\u65E0\u6CD5\u91CD\u8FDE\u3002");
     if (!payload.sessionId) return expired("\u672C\u673A\u6CA1\u6709\u4FDD\u5B58\u7684\u91CD\u8FDE\u51ED\u636E\uFF0C\u8BF7\u8BA9\u623F\u4E3B\u91CD\u65B0\u9080\u8BF7\u3002");
     const room = rooms.get(code);
-    if (!room) return expired("\u623F\u95F4\u5DF2\u7ED3\u675F\uFF0C\u8BF7\u8BA9\u623F\u4E3B\u91CD\u65B0\u5EFA\u623F\u3002");
+    if (!room) return expired("\u623F\u95F4\u5DF2\u7ED3\u675F\uFF0C\u8BF7\u8BA9\u623F\u4E3B\u91CD\u65B0\u5EFA\u623F\u3002", "room_ended");
     const seatedId = room.joinOrder.find((id) => room.sessions.get(id) === payload.sessionId);
     if (seatedId === void 0) return expired("\u91CD\u8FDE\u51ED\u636E\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u52A0\u5165\u3002");
-    if (seatedId === room.hostId) return expired("\u623F\u4E3B\u4F1A\u8BDD\u65E0\u6CD5\u91CD\u8FDE\uFF0C\u8BF7\u91CD\u65B0\u5EFA\u623F\u3002");
+    if (seatedId === room.hostId && !room.hostGrace) {
+      return expired("\u623F\u4E3B\u4F1A\u8BDD\u65E0\u6CD5\u91CD\u8FDE\uFF0C\u8BF7\u91CD\u65B0\u5EFA\u623F\u3002");
+    }
     const previous = room.connections.get(seatedId);
     if (previous) {
       connections.delete(previous.id);
@@ -5745,8 +5926,18 @@ var createPokerHub = (options = {}) => {
     attachConnection,
     handleMessage,
     detachConnection,
+    /**
+     * 房主切到后台 / 回到前台。只有声明了 `hostGraceMs` 的适配层（APK）会调用。
+     *
+     * 重复的同向信号不重复生效：已在暂停中收到 background 或未暂停收到
+     * foreground 时都不会重新计时或重复恢复。
+     */
+    handleHostAppState,
+    /** 当前是否有房间处于房主宽限暂停中；供适配层决定是否需要等待提示。 */
+    isHostPaused: () => Array.from(rooms.values()).some((room) => room.hostGrace?.isPaused === true),
     close: () => {
       for (const room of rooms.values()) {
+        clearHostGrace(room);
         clearPendingStageTransition(room);
         clearNextHandCountdown(room);
         clearPendingBotTurn(room);

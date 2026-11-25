@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createPokerServer } from '../server/createPokerServer';
+import { warmUpFrontends } from './warm-up-frontends.mjs';
 
 /**
  * #43 浏览器层验证入口：`npm run check:mode-entry`。
@@ -30,6 +31,8 @@ try {
     await frontend.listen();
     process.env[variable] = frontend.resolvedUrls?.local[0];
   }
+  // 预热：Vite 按需编译入口模块，首个 page.goto 冷启动常超过默认导航超时。
+  await warmUpFrontends([process.env.SOLO_URL, process.env.ONLINE_URL]);
   await import('./check-mode-entry.mjs');
 } finally {
   await Promise.all(frontends.map(frontend => frontend.close()));

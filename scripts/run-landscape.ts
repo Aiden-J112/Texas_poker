@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createPokerServer } from '../server/createPokerServer';
+import { warmUpFrontends } from './warm-up-frontends.mjs';
 
 // 横屏 / 顶部裁切的独立入口：`npm run check:landscape`。
 //
@@ -30,15 +31,9 @@ try {
     await frontend.listen();
     process.env[variable] = frontend.resolvedUrls?.local[0];
   }
-  // 预热：首个场景的 page.goto 会等 Vite 现编译入口与依赖，冷启动常超过默认导航超时。
-  // 这里先把两个前端各请求一次，让后面的场景从热状态开始，避免第一个视口稳定超时。
-  for (const variable of ['SOLO_URL', 'ONLINE_URL']) {
-    const url = process.env[variable];
-    if (!url) continue;
-    const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
-    if (!response.ok) throw new Error(`Frontend warm-up failed for ${variable}: ${response.status}`);
-    await response.text();
-  }
+  // 预热：首个场景的 page.goto 会等 Vite 现编译入口模块与依赖，冷启动常超过默认导航超时。
+  // 只 fetch HTML 不够——那不会触发入口 JS 的编译；必须用真实浏览器把整页加载一遍。
+  await warmUpFrontends([process.env.SOLO_URL, process.env.ONLINE_URL]);
   await import(process.env.LANDSCAPE_SCENARIO || './check-landscape.mjs');
 } finally {
   await Promise.all(frontends.map(frontend => frontend.close()));
