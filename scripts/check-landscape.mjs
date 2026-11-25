@@ -219,7 +219,11 @@ try {
       results.push({ name, share: 'pass', table: 'pass', rotationHint: 'hidden' });
       console.log(`PASS ${name}: share / table / no clipping`);
     } catch (error) {
-      failures.length ? console.log(`FAIL ${name}:\n  - ${failures.join('\n  - ')}`) : console.log(`FAIL ${name}: ${error.message}`);
+      // 场景在第一个 check 之前就失败时 failures 还是空的；把它记进去，
+      // 否则末尾按 `failures.length` 过滤会把这条失败当成通过。
+      const message = error.message;
+      if (failures.length === 0) failures.push(message);
+      failures.length ? console.log(`FAIL ${name}:\n  - ${failures.join('\n  - ')}`) : console.log(`FAIL ${name}: ${message}`);
       results.push({ name, failures });
       await page.screenshot({ path: `${output}/${name}-fail.png` }).catch(() => {});
     } finally {

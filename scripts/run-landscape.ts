@@ -30,6 +30,15 @@ try {
     await frontend.listen();
     process.env[variable] = frontend.resolvedUrls?.local[0];
   }
+  // 预热：首个场景的 page.goto 会等 Vite 现编译入口与依赖，冷启动常超过默认导航超时。
+  // 这里先把两个前端各请求一次，让后面的场景从热状态开始，避免第一个视口稳定超时。
+  for (const variable of ['SOLO_URL', 'ONLINE_URL']) {
+    const url = process.env[variable];
+    if (!url) continue;
+    const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+    if (!response.ok) throw new Error(`Frontend warm-up failed for ${variable}: ${response.status}`);
+    await response.text();
+  }
   await import(process.env.LANDSCAPE_SCENARIO || './check-landscape.mjs');
 } finally {
   await Promise.all(frontends.map(frontend => frontend.close()));
