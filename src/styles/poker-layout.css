@@ -127,9 +127,55 @@
 .poker-suggestion > summary { cursor: pointer; padding: 10px 14px; color: #bfdbfe; font-weight: 700; }
 .poker-suggestion-body { max-height: min(240px, 45dvh); overflow: auto; padding: 0 14px 12px; overscroll-behavior: contain; }
 .poker-suggestion-close { width: 100%; margin-top: 12px; background: #334155; border-radius: 8px; }
-.poker-lobby { position: absolute; inset: 0; z-index: 30; display: grid; align-content: start; justify-items: center; padding: 8px; background: #0009; border-radius: 24px; }
+/* The lobby is an overlay inside the table, so `inset: 0` never scrolls by itself:
+   with centered alignment its overflow escapes above the visible area and the top
+   of the share panel (room code) can never be reached. Make it the scroll container
+   and let the safe area keep the first line clear of the APK status bar / notch. */
+.poker-lobby {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+    max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  background: #0009;
+  border-radius: 24px;
+}
 .poker-lobby-panel { width: 100%; max-width: 576px; margin: 0; padding: 16px; overflow-wrap: anywhere; }
-.poker-game[data-stage='idle'] .poker-table { min-height: 640px; }
+/* At idle the table is only the frame around the lobby. The old fixed 640px made the
+   overlay taller than a short landscape stage, which is where the top of the share
+   panel went missing; keep 640px where there is room and cap it to the stage otherwise. */
+.poker-game[data-stage='idle'] .poker-table { min-height: min(640px, 100%); }
+/* Horizontal room is cheap in landscape while vertical room is not: keep the QR beside
+   its text and shrink it, so the room code and the QR still share one screen. */
+@media (max-height: 640px) and (min-width: 560px) {
+  .poker-lobby-panel { padding: 12px; }
+  .poker-share-row { flex-direction: row; align-items: center; }
+  .poker-share-row > img { width: 96px; height: 96px; flex-shrink: 0; }
+}
+/* Portrait phone in the middle of a hand: the short side crops the table, so ask for
+   landscape. Touch-only, so a desktop pointer never sees it. */
+.poker-rotate-hint { display: none; }
+@media (pointer: coarse) and (max-width: 819px) and (aspect-ratio < 4/5) {
+  .poker-rotate-hint {
+    display: block;
+    margin: 0;
+    padding: 6px 10px;
+    border: 1px solid #f59e0b66;
+    border-radius: 8px;
+    background: #451a03cc;
+    color: #fcd34d;
+    font-size: 12px;
+    line-height: 1.4;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+}
 .poker-lobby-panel > div:first-child { flex-wrap: wrap; gap: 8px; }
 .poker-lobby-panel > div:first-child > div { flex-wrap: wrap; }
 .poker-settlement {
@@ -355,7 +401,10 @@
   .poker-raise-input { flex: 1; }
   .poker-hand-preview { width: 300px; flex-shrink: 0; }
   .poker-game[data-stage='idle'] .poker-table { min-height: 100%; }
-  .poker-lobby { align-content: center; }
+  /* `safe` keeps the centering when it fits but falls back to the top when the panel
+     is taller than the stage — plain `center` pushes overflow above the scroll origin,
+     where it can never be scrolled back into view. */
+  .poker-lobby { align-content: safe center; }
 }
 @media (max-height: 500px) and (min-width: 560px) {
   .poker-game { grid-template-columns: minmax(0, 1fr) 288px; grid-template-rows: minmax(0, 1fr); }
@@ -364,5 +413,5 @@
   .poker-game[data-stage='idle'] .poker-sidebar { display: none; }
   .poker-lobby-panel { max-width: 720px; }
   .poker-lobby-panel .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .poker-game[data-stage='idle'] .poker-table { min-height: 440px; }
+  .poker-game[data-stage='idle'] .poker-table { min-height: min(440px, 100%); }
 }

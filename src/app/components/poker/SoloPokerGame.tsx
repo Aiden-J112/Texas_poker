@@ -3,6 +3,7 @@ import { Player } from './Player';
 import { Controls } from './Controls';
 import { Card } from './Card';
 import { TablePot } from './TablePot';
+import { RotateHint } from './RotateHint';
 import { Card as CardType, HandResult } from './utils';
 import { SimpleGameAdapter, type BotDecisionRecord, type BotDecisionSource, type HumanSuggestion, type TalibusStats } from '@/app/adapters/SimpleGameAdapter';
 import { SOLO_BOT_PROFILE_LABELS, getBotProfileLabel, type BotProfileId, normalizeBotProfileId, resizeBotProfiles } from '@/app/ai/config/aiProfiles';
@@ -1150,6 +1151,7 @@ export const SoloPokerGame: React.FC = () => {
       )}
       {gameState.stage !== 'idle' && (
         <div className="poker-action-zone" aria-label="玩家操作区">
+          <RotateHint />
           {gameState.stage !== 'showdown' && (
             <Controls
               onFold={handleFold}
