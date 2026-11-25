@@ -10,6 +10,7 @@
         "build": "vite build",
         "check:responsive": "tsx scripts/run-responsive.ts",
         "check:landscape": "tsx scripts/run-landscape.ts",
+        "check:mode-entry": "tsx scripts/run-mode-entry.ts",
         "check:talibus": "vite build --mode solo && node scripts/check-talibus.mjs",
         "check:talibus-plus": "vite build --mode solo && node scripts/check-talibus-plus-solo.mjs",
         "check:talibus-plus-memory": "vite build --mode solo && node scripts/check-talibus-plus-memory-solo.mjs",

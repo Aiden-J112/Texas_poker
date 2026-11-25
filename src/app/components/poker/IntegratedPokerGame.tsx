@@ -516,7 +516,9 @@ const getWebSocketUrl = (): string | null => {
 /** 由房主地址推出 WebSocket 地址；APK 客人用它连到搜到的房主。 */
 const toWebSocketUrl = (host: string, port: number) => `ws://${host}:${port}/ws`;
 
-export const IntegratedPokerGame: React.FC = () => {
+export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | null }> = ({
+  initialConnectionTarget
+}) => {
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
   const [playerId, setPlayerId] = useState<number | null>(null);
   const [roomCode, setRoomCode] = useState<string | null>(null);
@@ -580,7 +582,9 @@ export const IntegratedPokerGame: React.FC = () => {
    * APK 客人搜到房间后把目标换成房主的 `host:port`；
    * 房主则先启动本机宿主，再连自己的地址。
    */
-  const [connectionTarget, setConnectionTarget] = useState<string | null>(getWebSocketUrl);
+  const [connectionTarget, setConnectionTarget] = useState<string | null>(
+    () => initialConnectionTarget ?? getWebSocketUrl()
+  );
   const [lanHostStatus, setLanHostStatus] = useState<LanHostStatus>({
     port: null, urls: [], roomCode: null, error: null
   });
@@ -837,6 +841,19 @@ export const IntegratedPokerGame: React.FC = () => {
     setIsSplitPot(false);
     setHandResults([]);
   }, [gameState.stage, gameState.showdownSummary]);
+
+  /**
+   * 卸载时停掉本机局域网宿主（#43 的「返回入口」会卸载联机界面）。
+   *
+   * 不这样做的话，APK 从联机退回入口再进单人时，原生宿主仍在监听端口、Hub 仍在内存里，
+   * 等于单机界面背后跑着联机服务。这里只停宿主，不动房间状态：房间已在传输断开时关闭。
+   */
+  useEffect(() => () => {
+    if (!lanHostInfoRef.current) return;
+    lanHostInfoRef.current = null;
+    pendingCreateRef.current = null;
+    void getLanHostController().stop();
+  }, []);
 
   const displayPlayers = useMemo(() => {
     if (gameState.players.length > 0) {
