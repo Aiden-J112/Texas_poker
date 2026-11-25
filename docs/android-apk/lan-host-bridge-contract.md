@@ -32,7 +32,12 @@
 
 ### 2.2 `stopHost(): Promise<void>`
 
-停止监听、关闭所有连接、撤销 NSD 注册。可重复调用。Android Activity 退到后台时也会停止宿主。
+停止监听、关闭所有连接、撤销 NSD 注册。可重复调用。
+
+**不再在退到后台时自动调用。** 房主切后台要走 120 秒宽限（见
+[规则第 8 节第 15 条](../德州扑克流程与行为逻辑规范.md#8-连续开手零筹码与留座观看) 与
+[协议第 5.1 节](online-reconnect-protocol.md#51-房主宽限apk-房主120-秒)），
+一停监听客人就立刻断线、NSD 也不再广播房间号。后台信号改由 `appState` 事件上报，是否暂停由 Hub 决定。
 
 ### 2.3 `send(options: { clientId: string; data: string }): Promise<void>`
 
@@ -47,8 +52,11 @@
 | `connect` | `{ clientId: string }` | WebSocket 握手完成 |
 | `disconnect` | `{ clientId: string }` | 连接关闭（对端关闭、心跳超时、宿主停止） |
 | `message` | `{ clientId: string; data: string }` | 收到一条完整文本帧 |
+| `appState` | `{ foreground: boolean }` | Activity 回到前台（`true`）或退到后台（`false`） |
 
-三条事件都必须在主线程外的安全时机投递；`message` 的顺序必须与收到顺序一致。
+前三条事件都必须在主线程外的安全时机投递；`message` 的顺序必须与收到顺序一致。
+`appState` 只上报前后台事实，**不携带任何牌局内容**：宽限计时、暂停与恢复全部由 Hub 决定，
+原生层仍然不解析牌局消息（ADR 0005）。
 
 ### 2.5 `publishRoom(options: { port: number; roomCode: string; name: string }): Promise<void>`
 

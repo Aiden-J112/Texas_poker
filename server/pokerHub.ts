@@ -64,6 +64,10 @@ interface RoomStatePayload {
   botProfiles: BotProfileId[];
   memorySeats: boolean[];
   players: RoomPlayerInfo[];
+  /** 房主在宽限内不在前台：牌桌暂停，客人等待房主恢复。 */
+  awaitingHost: boolean;
+  /** 宽限截止时刻（毫秒时间戳）；未暂停时为 null。 */
+  awaitingHostDeadline: number | null;
 }
 
 interface RoomJoinedPayload {
@@ -85,11 +89,20 @@ interface SessionResumedPayload extends Omit<RoomJoinedPayload, 'type'> {
   type: 'session_resumed';
 }
 
+/**
+ * 会话无法恢复的原因。
+ *
+ * `room_ended` 表示原桌已确认不存在（关闭、超时或进程重启），
+ * 客户端据此提示「已结束」而不是「凭据错误」。
+ */
+type SessionExpiredReason = 'room_ended' | 'invalid_session';
+
 /** 会话无法恢复（房间已结束、会话已销毁或凭据不匹配）。 */
 interface SessionExpiredPayload {
   type: 'session_expired';
   code: string;
   message: string;
+  reason: SessionExpiredReason;
 }
 
 interface ErrorPayload {
@@ -102,9 +115,13 @@ interface KickPayload {
   message: string;
 }
 
+/** 原桌结束的原因：房主主动结束，或超过宽限仍未回到前台。 */
+type RoomEndReason = 'host_left' | 'host_timeout';
+
 interface RoomClosedPayload {
   type: 'room_closed';
   message: string;
+  reason: RoomEndReason;
 }
 
 interface ShowdownPotResult {
@@ -172,6 +189,10 @@ interface AdapterState {
   memorySeats: boolean[];
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
+  /** 房主在宽限内不在前台：牌桌暂停，客人等待房主恢复。 */
+  awaitingHost: boolean;
+  /** 宽限截止时刻（毫秒时间戳）；未暂停时为 null。 */
+  awaitingHostDeadline: number | null;
 }
 
 interface GameStatePayload {
@@ -233,6 +254,8 @@ interface Room {
   aiDecisionService: AIDecisionService | null;
   pendingBotTurn: AbortController | null;
   pendingStageTransition: ReturnType<typeof setTimeout> | null;
+  /** 阶段推进定时器的预定触发时刻；暂停时据此折算剩余时间。 */
+  pendingStageTransitionAt: number | null;
   pendingNextHand: { deadline: number; timer: ReturnType<typeof setTimeout> } | null;
   handNumber: number;
   resolvedShowdownHandNumber: number;
@@ -265,6 +288,43 @@ interface Room {
    * 否则掉线玩家在大厅里连名字都不显示。
    */
   seatNames: Map<number, string>;
+  /**
+   * 房主宽限状态；适配层未声明 `hostGraceMs` 时恒为 null。
+   *
+   * 暂停期间所有牌局定时器都被撤销，并记录剩余时间；
+   * 恢复时按剩余时间重新排期，保证暂停与恢复各只生效一次。
+   */
+  hostGrace: HostGraceState | null;
+  /**
+   * 暂停期间主动返回大厅的座位。
+   *
+   * 暂停中只解除入座并记在这里，恢复时才补上当手处理，
+   * 否则「暂停牌局推进」就会被一次离桌请求打破。
+   */
+  deferredLeavePlayerIds: number[];
+}
+
+/**
+ * 房主宽限状态机。
+ *
+ * 只有适配层显式声明支持宽限（`hostGraceMs > 0`）时才创建；
+ * 电脑版联机服务不声明，因此「房主断线即关桌」保持不变。
+ */
+interface HostGraceState {
+  /** 宽限总时长。 */
+  graceMs: number;
+  /** 是否处于「房主不在前台，牌桌暂停」。 */
+  isPaused: boolean;
+  /** 暂停开始时刻；未暂停时为 null。 */
+  pausedAt: number | null;
+  /** 宽限截止时刻；未暂停时为 null。 */
+  deadline: number | null;
+  /** 宽限到期定时器。 */
+  timer: ReturnType<typeof setTimeout> | null;
+  /** 恢复时要重新排期的阶段推进剩余时间；null 表示没有待办。 */
+  pendingStageTransitionMs: number | null;
+  /** 恢复时要重新排期的下一手倒计时剩余时间；null 表示没有待办。 */
+  pendingNextHandMs: number | null;
 }
 
 export type TalibusDecisionEvent = {
@@ -281,6 +341,15 @@ interface PokerServerOptions extends LocalGameOptions {
   onTalibusDecision?: (event: TalibusDecisionEvent) => void;
   /** 供 Hub 使用的 Talibus 推理入口；Node 适配层传入 worker 运行时，APK 传入浏览器运行时。 */
   infer?: TalibusInference;
+  /**
+   * 房主短暂离开前台时的宽限时长（毫秒）。
+   *
+   * 只有提供正数才启用宽限：APK 房主传 120_000；
+   * 电脑版联机服务没有「切到后台」概念，保持 undefined，房主断线仍立即关桌。
+   */
+  hostGraceMs?: number;
+  /** 供测试注入的时钟；缺省用 `Date.now`。 */
+  now?: () => number;
 }
 
 /**
@@ -302,6 +371,32 @@ const DEFAULT_SEAT_COUNT = 3;
 const DEFAULT_BOT_COUNT = 1;
 const MAX_SEAT_COUNT = 6;
 const NEXT_HAND_DELAY_MS = 10_000;
+/** Hub 的时钟；测试可注入固定时钟来精确验证暂停/恢复。 */
+const now = options.now ?? (() => Date.now());
+/** 房主宽限时长；未声明或非正数表示不启用宽限（电脑版联机服务）。 */
+const hostGraceMs = Number.isFinite(options.hostGraceMs) && (options.hostGraceMs as number) > 0
+  ? (options.hostGraceMs as number)
+  : 0;
+const isHostGraceEnabled = hostGraceMs > 0;
+
+/**
+ * 新建房间的宽限状态。
+ *
+ * 未启用宽限的适配层（电脑版联机服务）返回 null，此后所有宽限路径都会跳过，
+ * 「房主断线即关桌」的旧行为原样保留。
+ */
+const createHostGraceState = (): HostGraceState | null => (isHostGraceEnabled
+  ? {
+      graceMs: hostGraceMs,
+      isPaused: false,
+      pausedAt: null,
+      deadline: null,
+      timer: null,
+      pendingStageTransitionMs: null,
+      pendingNextHandMs: null
+    }
+  : null);
+
 /**
  * 把一次 Bot 决策推迟到当前事件循环之后。
  *
@@ -433,7 +528,9 @@ const buildRoomState = (room: Room): RoomStatePayload => {
     botCount: room.botCount,
     botProfiles: [...room.botProfiles],
     memorySeats: [...room.memorySeats],
-    players
+    players,
+    awaitingHost: room.hostGrace?.isPaused === true,
+    awaitingHostDeadline: room.hostGrace?.deadline ?? null
   };
 };
 
@@ -592,6 +689,8 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
     : room.showdownSummary?.reason ?? (showdownWinnerId !== null ? 'fold' : 'cards');
 
   const canHumanAct = (() => {
+    // 房主宽限暂停期间整桌冻结：任何座位都不接受行动。
+    if (room.hostGrace?.isPaused) return false;
     if (room.pendingStageTransition || room.game?.isBettingRoundComplete()) {
       return false;
     }
@@ -647,7 +746,8 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
   return {
     ...getHandStartAvailability(room),
     handNumber: room.handNumber,
-    nextHandDeadline: room.pendingNextHand?.deadline ?? null,
+    // 暂停期间下一手倒计时冻结，不向客户端公布任何截止时刻。
+    nextHandDeadline: room.hostGrace?.isPaused ? null : room.pendingNextHand?.deadline ?? null,
     canShowHand: canTableOwnHand(room, viewer) && !room.publicHandPlayerIds.has(viewerId),
     stage: mapStage(snapshot.state),
     players,
@@ -667,7 +767,9 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
     botProfiles: [...room.botProfiles],
     memorySeats: [...room.memorySeats],
     showdownWinnerId,
-    showdownReason
+    showdownReason,
+    awaitingHost: room.hostGrace?.isPaused === true,
+    awaitingHostDeadline: room.hostGrace?.deadline ?? null
   };
 };
 
@@ -685,7 +787,7 @@ const revealAllInHandsIfBettingFinished = (room: Room, game: GameStateManager) =
 };
 
 const broadcastGameState = (room: Room) => {
-  const serverTime = Date.now();
+  const serverTime = now();
   for (const connection of room.connections.values()) {
     const state = buildGameStateForPlayer(room, connection.id);
     if (!state) continue;
@@ -710,15 +812,15 @@ const clearNextHandCountdown = (room: Room) => {
   }
 };
 
-const syncNextHandCountdown = (room: Room) => {
-  if (!getHandStartAvailability(room).canStartHand) {
-    clearNextHandCountdown(room);
-    return;
-  }
-  if (room.pendingNextHand) return;
-
+/**
+ * 下一手倒计时：按 `delayMs` 排期，暂停时撤销并记下剩余时间。
+ *
+ * `deadline` 始终由「本次排期开始时刻 + 剩余时长」推出，因此暂停与恢复
+ * 只会把截止时刻向后顺延暂停时长，不会重新开一个完整的 10 秒。
+ */
+const scheduleNextHandCountdown = (room: Room, delayMs: number) => {
   const handNumber = room.handNumber;
-  const deadline = Date.now() + NEXT_HAND_DELAY_MS;
+  const deadline = now() + delayMs;
   const timer = setTimeout(() => {
     if (room.pendingNextHand?.timer !== timer || room.handNumber !== handNumber) return;
     room.pendingNextHand = null;
@@ -727,8 +829,19 @@ const syncNextHandCountdown = (room: Room) => {
       return;
     }
     handleStartGame(room);
-  }, NEXT_HAND_DELAY_MS);
+  }, delayMs);
   room.pendingNextHand = { deadline, timer };
+};
+
+const syncNextHandCountdown = (room: Room) => {
+  if (!getHandStartAvailability(room).canStartHand) {
+    clearNextHandCountdown(room);
+    return;
+  }
+  if (room.pendingNextHand) return;
+  // 房主不在前台：不排期，等恢复时按剩余时间补上。
+  if (room.hostGrace?.isPaused) return;
+  scheduleNextHandCountdown(room, NEXT_HAND_DELAY_MS);
 };
 
 const publishHandProgress = (room: Room) => {
@@ -749,11 +862,123 @@ const clearPendingStageTransition = (room: Room) => {
     clearTimeout(room.pendingStageTransition);
     room.pendingStageTransition = null;
   }
+  room.pendingStageTransitionAt = null;
 };
 
 const clearPendingBotTurn = (room: Room) => {
   room.pendingBotTurn?.abort();
   room.pendingBotTurn = null;
+};
+
+/**
+ * 暂停牌局：撤销全部推进定时器并记下剩余时间。
+ *
+ * 不重放动作、不重复扣款；`pendingBotTurn` 直接中止（Bot 轮次还没执行过动作），
+ * 恢复时由 `autoPlayFromCurrentTurn` 从同一行动点重新开始。
+ */
+const pauseRoomForHostGrace = (room: Room) => {
+  const grace = room.hostGrace;
+  if (!grace || grace.isPaused) return;
+
+  grace.isPaused = true;
+  grace.pausedAt = now();
+  grace.deadline = grace.pausedAt + grace.graceMs;
+
+  if (room.pendingStageTransition) {
+    const remaining = Math.max(0, (room.pendingStageTransitionAt ?? grace.pausedAt) - grace.pausedAt);
+    grace.pendingStageTransitionMs = remaining;
+    clearTimeout(room.pendingStageTransition);
+    room.pendingStageTransition = null;
+    room.pendingStageTransitionAt = null;
+  }
+  if (room.pendingNextHand) {
+    grace.pendingNextHandMs = Math.max(0, room.pendingNextHand.deadline - grace.pausedAt);
+    clearTimeout(room.pendingNextHand.timer);
+    room.pendingNextHand = null;
+  }
+  // Bot 尚未执行动作就被中止：恢复后从同一行动点重来，不会重复扣款。
+  clearPendingBotTurn(room);
+};
+
+/**
+ * 恢复牌局：按暂停时记录的剩余时间重新排期。
+ *
+ * 不重放已执行的动作；阶段推进与下一手倒计时各只生效一次。
+ */
+const resumeRoomFromHostGrace = (room: Room) => {
+  const grace = room.hostGrace;
+  if (!grace || !grace.isPaused) return;
+
+  const pendingStage = grace.pendingStageTransitionMs;
+  const pendingNextHand = grace.pendingNextHandMs;
+  grace.isPaused = false;
+  grace.pausedAt = null;
+  grace.deadline = null;
+  grace.pendingStageTransitionMs = null;
+  grace.pendingNextHandMs = null;
+
+  // 先补上暂停期间累计的离桌，再按剩余时间恢复计时。
+  applyDeferredLeaves(room);
+
+  if (pendingNextHand !== null) {
+    scheduleNextHandCountdown(room, pendingNextHand);
+    return;
+  }
+  if (pendingStage !== null) {
+    scheduleStageTransition(room, pendingStage);
+    return;
+  }
+  // 没有待办定时器：可能本来就在等某个真人。让自动推进重新判断当前行动点。
+  autoPlayFromCurrentTurn(room);
+};
+
+/**
+ * 暂停期间累计的离桌请求：恢复时统一补上当手处理。
+ *
+ * 暂停中解除入座只影响座位，不推进牌局；这里按申请顺序补上弃牌/换行动者，
+ * 与暂停前一次正常离桌的结果一致。
+ */
+const applyDeferredLeaves = (room: Room) => {
+  const pending = room.deferredLeavePlayerIds;
+  room.deferredLeavePlayerIds = [];
+  for (const playerId of pending) {
+    if (!room.game) return;
+    if (room.game.getState() === 'waiting' || room.game.getState() === 'showdown') {
+      publishHandProgress(room);
+      continue;
+    }
+    applyLeaveToCurrentHand(room, playerId);
+  }
+};
+
+/** 清理宽限状态与它的到期定时器（不触碰其它牌局定时器）。 */
+const clearHostGrace = (room: Room) => {
+  const grace = room.hostGrace;
+  if (!grace) return;
+  if (grace.timer) {
+    clearTimeout(grace.timer);
+    grace.timer = null;
+  }
+  grace.isPaused = false;
+  grace.pausedAt = null;
+  grace.deadline = null;
+  grace.pendingStageTransitionMs = null;
+  grace.pendingNextHandMs = null;
+  room.deferredLeavePlayerIds = [];
+};
+
+/** 宽度到期：结束原桌并通知客人。 */
+const expireHostGrace = (room: Room) => {
+  const grace = room.hostGrace;
+  if (!grace) return;
+  grace.timer = null;
+  closeRoom(room, '房主超过 120 秒没有回到牌桌，本桌已结束。请用房主的新房间号或新链接加入新桌。', 'host_timeout');
+};
+
+/** 结束原桌：清理宽限状态并广播带原因的 `room_closed`。 */
+const endRoomWithReason = (room: Room, reason: RoomEndReason, message: string) => {
+  clearHostGrace(room);
+  closeRoom(room, message, reason);
 };
 
 const finalizeHandIfSinglePlayerRemaining = (room: Room): boolean => {
@@ -853,6 +1078,28 @@ const recordOpponentMemory = (
   });
 };
 
+/**
+ * 阶段推进定时器：排期 `delayMs` 后切下一街。
+ *
+ * 与下一手倒计时一样，暂停时撤销并把剩余时间记在房间上，
+ * 恢复后按剩余时间重新排期，保证一次推进只生效一次。
+ */
+const scheduleStageTransition = (room: Room, delayMs: number) => {
+  room.pendingStageTransitionAt = now() + delayMs;
+  room.pendingStageTransition = setTimeout(() => {
+    room.pendingStageTransition = null;
+    room.pendingStageTransitionAt = null;
+    if (!room.game) return;
+    if (finalizeHandIfSinglePlayerRemaining(room)) {
+      publishHandProgress(room);
+      return;
+    }
+    room.game.nextState();
+    publishHandProgress(room);
+    autoPlayFromCurrentTurn(room);
+  }, delayMs);
+};
+
 const scheduleNextState = (room: Room) => {
   if (!room.game) return;
   if (finalizeHandIfSinglePlayerRemaining(room)) {
@@ -869,17 +1116,10 @@ const scheduleNextState = (room: Room) => {
     return;
   }
 
-  room.pendingStageTransition = setTimeout(() => {
-    room.pendingStageTransition = null;
-    if (!room.game) return;
-    if (finalizeHandIfSinglePlayerRemaining(room)) {
-      publishHandProgress(room);
-      return;
-    }
-    room.game.nextState();
-    publishHandProgress(room);
-    autoPlayFromCurrentTurn(room);
-  }, options.stageTransitionDelayMs ?? 600);
+  // 房主不在前台：不排期，等恢复时按剩余时间补上。
+  if (room.hostGrace?.isPaused) return;
+
+  scheduleStageTransition(room, options.stageTransitionDelayMs ?? 600);
 };
 
 const advanceAfterBotAction = (room: Room, game: GameStateManager) => {
@@ -1061,6 +1301,10 @@ const autoPlayFromCurrentTurn = (room: Room) => {
 };
 
 const handleStartGame = (room: Room) => {
+  // 房主宽限暂停期间不得发新牌：倒计时到点也不开手。
+  if (room.hostGrace?.isPaused) {
+    throw new Error('房主暂时不在前台，牌桌已暂停；请等待房主恢复。');
+  }
   // 保座未重连的玩家仍在名单里，只是本手会被跳过。
   const humanIds = room.joinOrder;
   const maxHumans = room.seatCount - room.botCount;
@@ -1197,6 +1441,10 @@ const handlePlayerAction = (room: Room, playerId: number, action: AIAction, amou
   if (!room.game) {
     throw new Error('Game has not started.');
   }
+  // 房主宽限暂停期间整桌冻结：不接受任何行动。
+  if (room.hostGrace?.isPaused) {
+    throw new Error('房主暂时不在前台，牌桌已暂停；请等待房主恢复。');
+  }
   if (room.pendingStageTransition || room.game.isBettingRoundComplete()) {
     throw new Error('Betting round is complete; waiting for the next stage.');
   }
@@ -1234,11 +1482,12 @@ const handlePlayerAction = (room: Room, playerId: number, action: AIAction, amou
   autoPlayFromCurrentTurn(room);
 };
 
-const closeRoom = (room: Room, reason: string) => {
+const closeRoom = (room: Room, reason: string, endReason: RoomEndReason = 'host_left') => {
+  clearHostGrace(room);
   clearPendingStageTransition(room);
   clearNextHandCountdown(room);
   clearPendingBotTurn(room);
-  const payload: RoomClosedPayload = { type: 'room_closed', message: reason };
+  const payload: RoomClosedPayload = { type: 'room_closed', message: reason, reason: endReason };
   broadcastRoom(room, payload);
   for (const connection of room.connections.values()) {
     connection.roomCode = undefined;
@@ -1294,19 +1543,27 @@ const leaveRoom = (connection: ConnectionInfo) => {
   connection.sessionId = undefined;
 
   if (room.hostId === connection.id) {
-    closeRoom(room, 'Room closed because host left.');
+    // 保留原消息文本：客户端按 `reason` 给出中文提示，老客户端也能继续匹配。
+    endRoomWithReason(room, 'host_left', 'Room closed because host left.');
     return;
   }
 
   if (room.game) room.departedPlayerIds.add(connection.id);
   broadcastRoom(room, buildRoomState(room));
+  // 暂停期间只解除入座、不推进牌局：把当手处理留到恢复时统一补上。
+  if (room.hostGrace?.isPaused) {
+    room.deferredLeavePlayerIds.push(connection.id);
+    return;
+  }
   applyLeaveToCurrentHand(room, connection.id);
 };
 
 /**
  * 确认失联：保留座位与筹码，当手按离桌规则处理。
  *
- * 房主失联仍结束本桌；不做自动房主迁移。
+ * 房主失联时：启用宽限的适配层（APK）进入暂停等待房主回到前台；
+ * 未启用的（电脑版联机服务）保持「房主断线即关桌」。
+ * 不做自动房主迁移。
  */
 const handleDisconnect = (connection: ConnectionInfo) => {
   if (!connection.roomCode) return;
@@ -1318,7 +1575,14 @@ const handleDisconnect = (connection: ConnectionInfo) => {
   connection.membershipId = undefined;
 
   if (room.hostId === connection.id) {
-    closeRoom(room, 'Room closed because host left.');
+    // APK 房主切后台会先走前台信号进入宽限；这里只兜底没有信号就直接断开的场景。
+    if (room.hostGrace) {
+      pauseRoomForHostGrace(room);
+      broadcastRoom(room, buildRoomState(room));
+      broadcastGameState(room);
+      return;
+    }
+    endRoomWithReason(room, 'host_left', 'Room closed because host left.');
     return;
   }
 
@@ -1326,6 +1590,66 @@ const handleDisconnect = (connection: ConnectionInfo) => {
   room.sittingOutPlayerIds.add(connection.id);
   broadcastRoom(room, buildRoomState(room));
   applyLeaveToCurrentHand(room, connection.id);
+};
+
+/**
+ * 房主前后台信号：进入或离开 120 秒宽限。
+ *
+ * 由 APK 适配层（`lanHostRuntime`）从原生 `LanHost` 的生命周期事件转发；
+ * 电脑版联机服务没有这个概念，因此不会调用，也不会创建宽限状态。
+ *
+ * @returns 本次调用是否真的改变了状态（重复信号不重复生效）。
+ */
+const handleHostAppState = (state: 'background' | 'foreground'): boolean => {
+  if (state === 'foreground') {
+    let resumed = false;
+    for (const room of rooms.values()) {
+      const grace = room.hostGrace;
+      if (!grace?.isPaused) continue;
+      resumed = true;
+      // 后台可能冻结了 WebView 的 JS 定时器，导致到期回调没跑。
+      // 回到前台先按真实时间核对：已超时的一律结束，不能悄悄恢复。
+      if (grace.deadline !== null && now() >= grace.deadline) {
+        expireHostGrace(room);
+        continue;
+      }
+      resumeRoomFromHostGrace(room);
+      broadcastRoom(room, buildRoomState(room));
+      broadcastGameState(room);
+    }
+    return resumed;
+  }
+
+  let paused = false;
+  for (const room of rooms.values()) {
+    const grace = room.hostGrace;
+    if (!grace || grace.isPaused) continue;
+    pauseRoomForHostGrace(room);
+    paused = true;
+    // 宽限到期仍没回到前台：结束原桌并给出明确结束提示。
+    scheduleGraceExpiry(room);
+    broadcastRoom(room, buildRoomState(room));
+    broadcastGameState(room);
+  }
+  return paused;
+};
+
+/** 宽限到期定时器；到期时再核对一次时钟，避免定时器漂移导致提前结束。 */
+const scheduleGraceExpiry = (room: Room) => {
+  const grace = room.hostGrace;
+  if (!grace || grace.deadline === null) return;
+  if (grace.timer) clearTimeout(grace.timer);
+  grace.timer = setTimeout(() => {
+    const current = room.hostGrace;
+    if (!current) return;
+    current.timer = null;
+    if (!current.isPaused) return;
+    if (current.deadline !== null && now() < current.deadline) {
+      scheduleGraceExpiry(room);
+      return;
+    }
+    expireHostGrace(room);
+  }, Math.max(0, grace.deadline - now()));
 };
 
 /**
@@ -1420,6 +1744,7 @@ const handleMessage = (connection: ConnectionInfo, raw: string | object) => {
           aiDecisionService: null,
           pendingBotTurn: null,
           pendingStageTransition: null,
+          pendingStageTransitionAt: null,
           pendingNextHand: null,
           handNumber: 0,
           resolvedShowdownHandNumber: -1,
@@ -1433,7 +1758,9 @@ const handleMessage = (connection: ConnectionInfo, raw: string | object) => {
           seatNames: new Map(),
           botPlayerIds: [],
           lastDealerId: null,
-          nextBotId: -1
+          nextBotId: -1,
+          hostGrace: createHostGraceState(),
+          deferredLeavePlayerIds: []
         };
 
         rooms.set(code, room);
@@ -1588,6 +1915,11 @@ const handleMessage = (connection: ConnectionInfo, raw: string | object) => {
           sendError(connection, 'Only host can start the game.');
           return;
         }
+        // 宽限暂停期间不推进牌局：连房主的「下一手」也要等恢复。
+        if (room.hostGrace?.isPaused) {
+          sendError(connection, '房主暂时不在前台，牌桌已暂停；请等待房主恢复。');
+          return;
+        }
         if (payload.handNumber !== undefined && payload.handNumber !== room.handNumber) return;
         if (room.game?.getState() === 'showdown' && payload.handNumber === undefined) {
           sendError(connection, '请刷新联机页面后再提前发牌。');
@@ -1671,8 +2003,8 @@ const handleResumeSession = (connection: ConnectionInfo, payload: ClientMessage)
     return false;
   }
   const code = payload.code?.toUpperCase();
-  const expired = (message: string) => {
-    const body: SessionExpiredPayload = { type: 'session_expired', code: code ?? '', message };
+  const expired = (message: string, reason: SessionExpiredReason = 'invalid_session') => {
+    const body: SessionExpiredPayload = { type: 'session_expired', code: code ?? '', message, reason };
     send(connection, body);
     return false;
   };
@@ -1681,12 +2013,17 @@ const handleResumeSession = (connection: ConnectionInfo, payload: ClientMessage)
   if (!payload.sessionId) return expired('本机没有保存的重连凭据，请让房主重新邀请。');
 
   const room = rooms.get(code);
-  if (!room) return expired('房间已结束，请让房主重新建房。');
+  if (!room) return expired('房间已结束，请让房主重新建房。', 'room_ended');
 
   // 凭据按座位保存在房间级；保座期间该座位没有活连接，因此只查 sessions 即可。
   const seatedId = room.joinOrder.find(id => room.sessions.get(id) === payload.sessionId);
   if (seatedId === undefined) return expired('重连凭据已失效，请重新加入。');
-  if (seatedId === room.hostId) return expired('房主会话无法重连，请重新建房。');
+  // 房主座位默认不重连（电脑版联机服务里房主断线就关桌）。
+  // 启用宽限的 APK 房主是个例外：切后台可能让本地 WebSocket 被读超时踢掉，
+  // 回到前台必须能凭原凭据接回自己的座位，否则会退回大厅。
+  if (seatedId === room.hostId && !room.hostGrace) {
+    return expired('房主会话无法重连，请重新建房。');
+  }
 
   // 同一座位的新连接接管：先关旧连接，保证一个座位只有一条活跃连接。
   const previous = room.connections.get(seatedId);
@@ -1745,8 +2082,18 @@ return {
   attachConnection,
   handleMessage,
   detachConnection,
+  /**
+   * 房主切到后台 / 回到前台。只有声明了 `hostGraceMs` 的适配层（APK）会调用。
+   *
+   * 重复的同向信号不重复生效：已在暂停中收到 background 或未暂停收到
+   * foreground 时都不会重新计时或重复恢复。
+   */
+  handleHostAppState,
+  /** 当前是否有房间处于房主宽限暂停中；供适配层决定是否需要等待提示。 */
+  isHostPaused: () => Array.from(rooms.values()).some(room => room.hostGrace?.isPaused === true),
   close: () => {
     for (const room of rooms.values()) {
+      clearHostGrace(room);
       clearPendingStageTransition(room);
       clearNextHandCountdown(room);
       clearPendingBotTurn(room);

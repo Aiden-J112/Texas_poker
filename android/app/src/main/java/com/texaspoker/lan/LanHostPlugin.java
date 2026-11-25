@@ -28,7 +28,7 @@ import java.util.concurrent.RejectedExecutionException;
  *
  * <p>方法：{@code startHost}、{@code stopHost}、{@code send}、{@code publishRoom}、
  * {@code unpublishRoom}、{@code discoverRooms}。
- * 事件：{@code connect}、{@code disconnect}、{@code message}。
+ * 事件：{@code connect}、{@code disconnect}、{@code message}、{@code appState}。
  */
 @CapacitorPlugin(
         name = "LanHost",
@@ -97,16 +97,20 @@ public class LanHostPlugin extends Plugin {
     protected void handleOnStart() {
         activityStarted = true;
         super.handleOnStart();
+        notifyAppState(true);
     }
 
+    /**
+     * 退到后台：只通知 JS「房主失去前台」，宽限计时与牌局暂停都由 Hub 决定。
+     *
+     * <p>这里<b>不</b>停止监听：一旦停止，客人的连接立刻断开、房间号也从 NSD 消失，
+     * 120 秒宽限就无从谈起（见 ADR 0005）。
+     */
     @Override
     protected void handleOnStop() {
         activityStarted = false;
-        // 权限弹窗可能暂停 Activity，只有退到后台时才停止正在监听的房主服务。
-        hostExecutor.execute(() -> {
-            if (httpServer.isRunning()) stopEverything();
-        });
         super.handleOnStop();
+        notifyAppState(false);
     }
 
     @Override
@@ -319,6 +323,18 @@ public class LanHostPlugin extends Plugin {
     // ------------------------------------------------------------------
     // 内部工具
     // ------------------------------------------------------------------
+
+    /**
+     * 把前台/后台信号投递给 JS。
+     *
+     * <p>载荷是 {@code { foreground: boolean }}，与牌局内容无关；
+     * 原生仍然不解析任何牌局消息（ADR 0005）。
+     */
+    private void notifyAppState(boolean foreground) {
+        JSObject payload = new JSObject();
+        payload.put("foreground", foreground);
+        notifyListeners("appState", payload);
+    }
 
     /** 停止监听、断开全部连接、撤销 NSD 注册；可重复调用。 */
     private void stopEverything() {
