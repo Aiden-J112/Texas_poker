@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createPokerServer } from '../server/createPokerServer';
+import { warmUpFrontends } from './warm-up-frontends.mjs';
 
 // Local-only startup data gives the browser real unequal-stack side pots.
 // No test data can be selected through a remote WebSocket message.
@@ -27,6 +28,8 @@ try {
     await frontend.listen();
     process.env[variable] = frontend.resolvedUrls?.local[0];
   }
+  // 预热：Vite 按需编译入口模块，首个场景的 page.goto 冷启动常超过默认导航超时。
+  await warmUpFrontends([process.env.SOLO_URL, process.env.ONLINE_URL]);
   await import('./check-responsive.mjs');
   await import('./check-terminal.mjs');
   await import('./run-review.ts');
