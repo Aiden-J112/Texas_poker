@@ -1,5 +1,6 @@
 import { createPokerHub, type HubTransport } from '../../../server/pokerHub';
 import { createTalibusBrowserRuntime } from '../ai/talibus/browserRuntime';
+import { HOST_GRACE_MS } from './hostWait';
 import {
   describeLanHostError,
   getLanHost,
@@ -31,6 +32,13 @@ export interface LanHostController {
   publishRoom(roomCode: string, name: string): Promise<void>;
   discoverRooms(timeoutMs?: number): Promise<LanHostService[]>;
   status(): LanHostStatus;
+  /**
+   * 房主切到后台 / 回到前台。
+   *
+   * 原生只上报前后台信号（`appState` 事件），宽限计时与牌局暂停都由 Hub 决定；
+   * 未启动宿主时静默忽略。
+   */
+  notifyAppState(foreground: boolean): void;
 }
 
 const createLanHostController = (): LanHostController => {
@@ -43,6 +51,8 @@ const createLanHostController = (): LanHostController => {
   // clientId → Hub 连接；未入座的连接也在这里，掉线时统一摘掉。
   const hub = createPokerHub({
     infer: talibusRuntime.infer,
+    // APK 房主有 120 秒宽限；电脑版联机服务不传这个值，行为保持不变。
+    hostGraceMs: HOST_GRACE_MS,
     onTalibusDecision: event => {
       // APK 内没有控制台，把决策留在内存里方便排查；不写盘。
       if (import.meta.env.DEV) console.info('[Talibus]', event);
@@ -98,6 +108,12 @@ const createLanHostController = (): LanHostController => {
       });
       cleanup.push(() => onDisconnect.remove());
 
+      // 前台/后台：原生只上报信号，宽限计时与牌局暂停都由 Hub 状态机决定。
+      const onAppState = await plugin.addListener('appState', ({ foreground }: { foreground: boolean }) => {
+        hub.handleHostAppState(foreground ? 'foreground' : 'background');
+      });
+      cleanup.push(() => onAppState.remove());
+
       handle = await plugin.startHost({});
       currentStatus = {
         port: handle.port,
@@ -141,11 +157,23 @@ const createLanHostController = (): LanHostController => {
     return result.services ?? [];
   };
 
+  /**
+   * 原生前后台信号的中转入口。
+   *
+   * 通常由 `appState` 监听器直接调用；保留这个方法是为了在宿主重启、
+   * 或测试里模拟信号时能显式投递一次，语义与监听器完全一致。
+   */
+  const notifyAppState = (foreground: boolean) => {
+    if (!handle) return;
+    hub.handleHostAppState(foreground ? 'foreground' : 'background');
+  };
+
   return {
     start,
     stop,
     publishRoom,
     discoverRooms,
+    notifyAppState,
     status: () => currentStatus
   };
 };

@@ -33,7 +33,7 @@ export interface LanHostPlugin {
   unpublishRoom(): Promise<void>;
   discoverRooms(options?: { timeoutMs?: number }): Promise<{ services: LanHostService[] }>;
   addListener(
-    eventName: 'connect' | 'disconnect' | 'message',
+    eventName: 'connect' | 'disconnect' | 'message' | 'appState',
     listener: (payload: any) => void
   ): Promise<{ remove: () => Promise<void> }>;
 }

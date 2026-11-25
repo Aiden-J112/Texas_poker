@@ -65,7 +65,32 @@
 | `resume_session` 成功 | 保留 | 凭据轮换 | 从下一手正常入局 |
 | `leave_room` | 销毁 | 销毁 | 同失联的当手处理，但下一手移除座位 |
 | `resume_session`（旧连接仍在） | 保留 | 凭据轮换 | 旧连接被关闭，不产生第二个座位 |
-| 房主失联 | — | — | 关闭房间 |
+| 房主失联（未声明宽限） | — | — | 关闭房间 |
+| 房主切后台（声明了 `hostGraceMs`） | 保留 | 保留 | 暂停推进，见第 5.1 节 |
+
+### 5.1 房主宽限（APK 房主，120 秒）
+
+规则见 [规则第 8 节第 15 条](../德州扑克流程与行为逻辑规范.md#8-连续开手零筹码与留座观看)。
+
+- **只由适配层声明开启。** `createPokerHub({ hostGraceMs })` 传正数才启用；电脑版联机服务不传，保持「房主断线即关桌」的旧行为。APK 房主在 `lanHostRuntime.ts` 传 `HOST_GRACE_MS`（120 000）。
+- **触发信号来自原生 `appState` 事件**（`{ foreground: boolean }`），不是断线。原生退到后台时**不再停止监听**——一停监听，客人立刻断线、NSD 也不再广播房间号，宽限就无从谈起。
+- **暂停**：不发新牌、不推进阶段、不让电脑玩家行动、不推进下一手倒计时。`pendingStageTransition` 与 `pendingNextHand` 的剩余时间被记下后清除定时器；`pendingBotTurn` 直接中止（Bot 尚未执行动作，恢复后从同一行动点重来，不会重复扣款）。
+- **恢复**：按记下的剩余时间重新排期，先补上暂停期间累计的离桌（`deferredLeavePlayerIds`），再从同一行动点续打。暂停前后的计时只生效一次。
+- **结束**：超过宽限、房主主动结束、或确认原桌已不存在时结束原桌，`room_closed` 带 `reason`（`host_left` / `host_timeout`），客人据此显示不同文案并退回加入页。
+- **进程被杀**：客人收不到 `room_closed`，按最后下发的 `awaitingHostDeadline` 自行收尾，不得停留在旧桌的重连提示里。
+
+新增的客户端可见字段（`room_state` 与 `game_state` 同名字段）：
+
+```jsonc
+{
+  "awaitingHost": true,            // 牌桌正在等房主回到前台
+  "awaitingHostDeadline": 1732..., // 宽限截止的服务器时刻；未暂停时为 null
+  "reason": "host_timeout"         // 仅 room_closed：host_left | host_timeout
+}
+```
+
+`awaitingHost` 为真时，`nextHandDeadline` 一律为 `null`、`canHumanAct` 一律为 `false`，客人不能行动也不能提前开手。
+
 
 ## 6. 局域网入口
 

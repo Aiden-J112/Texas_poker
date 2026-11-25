@@ -1,11 +1,12 @@
-# 项目结构与阶段梳理（AI 维护版）
+﻿# 项目结构与阶段梳理（AI 维护版）
 
-> 版本：v2.35
-> 更新日期：2026-11-24（安卓 APK 原型独立复审）
+> 版本：v2.36
+> 更新日期：2026-11-24（房主 120 秒宽限与旧桌重连收尾）
 > 目标：在一次对话内让新进入的协作者快速理解“现在做什么、哪里改、要注意什么”。
 > 约定：本文件是当前状态与开发注意事项的“单点来源”，提交重要改动后要同步更新。
 
 ## 1. 当前在做什么（摘要）
+- 2026-11-24 [#46](https://github.com/Aiden-J112/Texas_poker/issues/46) 房主切后台 120 秒宽限与旧桌重连收尾。规则新增第 8 节第 15 条。宽限是 **Hub 状态机**（`server/pokerHub.ts` 的 `hostGrace`），只在适配层声明 `hostGraceMs` 时启用：APK 房主传 120 000，电脑版联机服务不传，保持「房主断线即关桌」。暂停时记下 `pendingStageTransition` / `pendingNextHand` 剩余时间并清定时器、中止未执行的 Bot 轮次；恢复时按剩余时间重排并从同一行动点续打，不重放动作、不重复扣款。原生 `LanHostPlugin` 退到后台**不再停止监听**（一停监听客人立刻断线、NSD 也不再广播房间号），改为上报 `appState` 事件（`{ foreground }`），是否暂停由 Hub 决定，原生仍不解析牌局消息。`room_closed` 带 `reason`（`host_left` / `host_timeout`），客人据此显示不同结束文案并退回加入页；进程被杀时按最后下发的 `awaitingHostDeadline` 自行收尾。新增 `tests/hostGrace.lanHost.test.ts` 12 组验收，含「电脑版联机保持旧行为」。[规则第 8 节](德州扑克流程与行为逻辑规范.md#8-连续开手零筹码与留座观看) · [协议 5.1](android-apk/online-reconnect-protocol.md) · [桥接契约](android-apk/lan-host-bridge-contract.md)
 - 2026-11-24 安卓 APK 真机首测：K Pad 与 1 名电脑玩家开房，iPhone 扫码入座、实际游玩并在掉线重连后参加下一手。K Pad 分享界面房间号裁切，房主切后台后重开时 iPhone 仍停留在旧桌的重连提示，均待排查。[真机试玩](android-apk/apk-build-and-device-verification.md#2026-11-24-真机试玩)
 - 2026-11-24 [#41](https://github.com/Aiden-J112/Texas_poker/issues/41) 复审：正式大厅验证加入、掉线保座、同街再次行动、重连入下一手及主动离桌后再建房。安卓原生层补齐退到后台时停止宿主、关闭被接管的连接及发现回调隔离。相同裁决继续由 Node 与 APK 共用。真机、热点和 Safari 仍待验收。[构建与验收](android-apk/apk-build-and-device-verification.md) · [BUG 记录](迁移后存在的BUG列表.md#2026-11-24-独立复审)
 - 2026-11-18 [#38](https://github.com/Aiden-J112/Texas_poker/issues/38) 缩座同步收敛电脑数量、档位与记忆开关。`configure_room` 省略 `memorySeats` 时全部关闭。房间记忆回归要求第二手写入后仍能读到第一手观察，按实例保存写入记录并逐份核对快照。已验证开手清空、首次写入前清空以及同电脑玩家 ID、同手号的单条串房观察都会触发断言。[BUG 记录](迁移后存在的BUG列表.md#联机-talibus-与房间级记忆38)

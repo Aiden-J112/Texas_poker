@@ -21,6 +21,7 @@ import { createWebSocketTransport } from '@/app/online/transport';
 import { clearSavedSession, loadNickname, loadSavedSession, saveNickname, saveSession, type SavedSession } from '@/app/online/session';
 import { buildShareUrl, copyText, renderShareQrCode } from '@/app/online/share';
 import { describeLanHostError, isAndroidHostAvailable, type LanHostHandle, type LanHostService } from '@/app/online/lanHost';
+import { HOST_GRACE_MS, describeHostWait, describeRoomEnd, hostWaitRemainingMs, toLocalDeadline } from '@/app/online/hostWait';
 import {
   getLanHostController,
   type LanHostStatus
@@ -35,12 +36,12 @@ type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 type ServerMessage =
   | { type: 'room_joined'; code: string; playerId: number; membershipId: number; sessionId: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotProfileId[]; memorySeats: boolean[] }
   | { type: 'session_resumed'; code: string; playerId: number; membershipId: number; sessionId: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotProfileId[]; memorySeats: boolean[] }
-  | { type: 'session_expired'; code: string; message: string }
+  | { type: 'session_expired'; code: string; message: string; reason?: 'room_ended' | 'invalid_session' }
   | { type: 'pong' }
-  | { type: 'room_state'; code: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotProfileId[]; memorySeats: boolean[]; players: RoomPlayer[] }
+  | { type: 'room_state'; code: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotProfileId[]; memorySeats: boolean[]; players: RoomPlayer[]; awaitingHost?: boolean; awaitingHostDeadline?: number | null }
   | { type: 'game_state'; code: string; seatCount: number; botCount: number; botProfiles: BotProfileId[]; memorySeats: boolean[]; serverTime: number; state: Omit<GameStateData, 'serverTime'> }
   | { type: 'error'; message: string }
-  | { type: 'room_closed'; message: string }
+  | { type: 'room_closed'; message: string; reason?: 'host_left' | 'host_timeout' }
   | { type: 'room_left' }
   | { type: 'kick'; message: string };
 
@@ -143,6 +144,10 @@ interface GameStateData {
   memorySeats: boolean[];
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
+  /** 房主在宽限内不在前台：牌桌暂停，客人等待房主恢复。 */
+  awaitingHost?: boolean;
+  /** 宽限截止时刻；未暂停时为 null。 */
+  awaitingHostDeadline?: number | null;
 }
 
 type SeatPosition = PlayerState['position'];
@@ -247,9 +252,10 @@ const initialGameState: GameStateData = {
   botProfiles: resizeBotProfiles(undefined, 1),
   memorySeats: [],
   showdownWinnerId: null,
-  showdownReason: null
+  showdownReason: null,
+  awaitingHost: false,
+  awaitingHostDeadline: null
 };
-
 /** 与服务端一致的大厅默认值：3 座 1 个电脑，档位为普通 Talibus，记忆全部关闭。 */
 const DEFAULT_SEAT_COUNT = 3;
 const DEFAULT_BOT_COUNT = 1;
@@ -441,6 +447,33 @@ function NextHandCountdown({ deadline, serverTime }: NextHandTiming) {
 }
 
 /**
+ * 房主宽限的倒计时。
+ *
+ * 只负责把截止时刻换算成秒数显示；真正的超时判断在 Hub（房主在线时）
+ * 或本地截止判断（房主进程被杀、收不到通知时）。
+ */
+function HostWaitCountdown({ deadline }: { deadline: number }) {
+  const [remainingMs, setRemainingMs] = useState(() => hostWaitRemainingMs(deadline));
+
+  useEffect(() => {
+    setRemainingMs(hostWaitRemainingMs(deadline));
+    const timer = window.setInterval(() => {
+      const remaining = hostWaitRemainingMs(deadline);
+      setRemainingMs(remaining);
+      if (remaining === 0) window.clearInterval(timer);
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [deadline]);
+
+  const seconds = Math.ceil(remainingMs / 1000);
+  return (
+    <span data-testid="host-wait-seconds" className="tabular-nums">
+      {seconds > 0 ? `${seconds} 秒` : '正在结束本桌…'}
+    </span>
+  );
+}
+
+/**
  * 初始连接目标；返回 null 表示「还没有可连的房主」。
  *
  * - 浏览器玩家：房主提供的网页把界面与 /ws 放在同一端口，因此同源即可。
@@ -491,6 +524,16 @@ export const IntegratedPokerGame: React.FC = () => {
   const [isSplitPot, setIsSplitPot] = useState(false);
   const [handResults, setHandResults] = useState<HandResult[]>([]);
   const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
+  /**
+   * 房主宽限的客户端状态。
+   *
+   * 真正的计时与暂停都在 Hub；这里只保存「是否等待」和「截止时刻」，
+   * 用来渲染剩余秒数并判断本地是否该结束等待（房主进程被杀时收不到关闭通知）。
+   */
+  const [hostWait, setHostWait] = useState<{ awaiting: boolean; deadline: number | null }>({
+    awaiting: false,
+    deadline: null
+  });
 
   const isHost = playerId !== null && hostId === playerId;
 
@@ -511,6 +554,7 @@ export const IntegratedPokerGame: React.FC = () => {
     setBotCount(DEFAULT_BOT_COUNT);
     setBotProfiles(resizeBotProfiles(undefined, DEFAULT_BOT_COUNT));
     setMemorySeats([]);
+    setHostWait({ awaiting: false, deadline: null });
   }, []);
 
   const sendMessage = useCallback((message: ClientMessage) => {
@@ -667,8 +711,9 @@ export const IntegratedPokerGame: React.FC = () => {
         }
         case 'session_expired': {
           // 凭据失效（房间结束或主动离桌）：回到大厅并清掉本机会话。
+          // 房间已结束与凭据无效要分开说，避免客人对着「凭据已失效」猜怎么继续。
           forgetSession();
-          resetRoom(message.message);
+          resetRoom(message.reason === 'room_ended' ? describeRoomEnd('room_ended') : message.message);
           return;
         }
         case 'pong':
@@ -680,6 +725,11 @@ export const IntegratedPokerGame: React.FC = () => {
           setBotCount(message.botCount);
           setBotProfiles(message.botProfiles ?? []);
           setMemorySeats(message.memorySeats ?? []);
+          // 大厅与牌桌共用同一份「等待房主恢复」状态；截止时刻以随后的 game_state 为准。
+          setHostWait(prev => ({
+            awaiting: message.awaitingHost === true,
+            deadline: message.awaitingHost === true ? prev.deadline ?? message.awaitingHostDeadline ?? null : null
+          }));
           setGameState(prev => {
             if (prev.stage !== 'idle') {
               return prev;
@@ -713,6 +763,11 @@ export const IntegratedPokerGame: React.FC = () => {
           setBotCount(message.botCount);
           setBotProfiles(message.botProfiles ?? []);
           setMemorySeats(message.memorySeats ?? []);
+          setHostWait({
+            awaiting: message.state.awaitingHost === true,
+            // 截止时刻是服务端时钟，换算成本机时钟，避免两台设备的时钟偏差。
+            deadline: toLocalDeadline(message.state.awaitingHostDeadline, message.serverTime)
+          });
           setGameState({ ...message.state, serverTime: message.serverTime });
           return;
         case 'error':
@@ -727,10 +782,13 @@ export const IntegratedPokerGame: React.FC = () => {
           resetRoom();
           return;
         case 'room_closed':
-        case 'kick':
+        case 'kick': {
+          // 旧桌结束：客人退回加入页并拿到结束原因，随后可用新房号/新链接入新桌。
+          const endReason = message.type === 'room_closed' ? message.reason : undefined;
           forgetSession();
-          resetRoom(message.message);
+          resetRoom(endReason ? describeRoomEnd(endReason) : message.message);
           return;
+        }
         default:
           return;
       }
@@ -860,6 +918,29 @@ export const IntegratedPokerGame: React.FC = () => {
   }, [connectionStatus, membershipId, sendMessage, stopLanHost]);
 
   const canHumanAct = connectionStatus === 'connected' && gameState.canHumanAct;
+
+  /**
+   * 房主进程被杀时收不到 `room_closed`，数据连接也会断。
+   * 等待期间本地按最后收到的截止时刻收尾：结束等待并回到加入页，避免停在重连提示。
+   */
+  useEffect(() => {
+    if (!hostWait.awaiting || hostWait.deadline === null) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const remaining = hostWaitRemainingMs(hostWait.deadline);
+    const expire = () => {
+      setHostWait({ awaiting: false, deadline: null });
+      forgetSession();
+      resetRoom(describeRoomEnd('host_timeout'));
+    };
+    if (remaining === 0) {
+      expire();
+      return;
+    }
+    timer = setTimeout(expire, remaining);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [forgetSession, hostWait.awaiting, hostWait.deadline, resetRoom]);
 
   const sendAction = useCallback((action: 'fold' | 'check' | 'call' | 'raise', amount = 0) => {
     if (!canHumanAct || closingRoomRef.current) return;
@@ -1518,6 +1599,20 @@ export const IntegratedPokerGame: React.FC = () => {
 
       </div>
       <div className="poker-sidebar">
+      {hostWait.awaiting && (
+        <div role="status" data-testid="host-wait" className="mb-2 rounded-lg border border-sky-400/40 bg-sky-500/10 px-3 py-2 text-xs text-sky-100">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>等待房主恢复：牌桌已暂停，房主回到前台后自动续打。</span>
+            {hostWait.deadline !== null && <HostWaitCountdown deadline={hostWait.deadline} />}
+          </div>
+          <div className="mt-1 text-sky-200/80">
+            也可以先返回加入页；本桌结束后用新房间号或新链接加入新桌。
+          </div>
+          <button onClick={returnToLobby} className="mt-2 px-3 py-1 bg-slate-700 text-white text-xs font-bold rounded-full hover:bg-slate-600 transition-colors">
+            返回加入页
+          </button>
+        </div>
+      )}
       {connectionNotice && (
         <div role="status" className="mb-2 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
           {connectionNotice}
@@ -1525,7 +1620,9 @@ export const IntegratedPokerGame: React.FC = () => {
       )}
       {connectionStatus === 'disconnected' && roomCode && (
         <div role="status" className="mb-2 rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          连接断开，正在自动重连；牌桌会继续，重连后你回到原座位。
+          {hostWait.awaiting
+            ? '等待房主恢复中；连接会一直重试，房主回来后自动回到原座位。'
+            : '连接断开，正在自动重连；牌桌会继续，重连后你回到原座位。'}
         </div>
       )}
       {gameState.stage !== 'idle' && roomCode && (
