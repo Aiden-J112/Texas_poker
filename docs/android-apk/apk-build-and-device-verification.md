@@ -15,6 +15,7 @@ npm run apk:debug    # 构建网页 + 同步进 APK + Gradle assembleDebug
 其它入口：
 - `npm run apk:sync`：只构建网页并同步进 `android/`，不打包。
 - `npm run apk:debug -- --skip-web`：复用已有 `dist/`，只同步 + 打包（改原生代码时更快）。
+- `npm run apk:release`：正式签名包（`assembleRelease`），流程见 [正式签名 APK 与覆盖升级](release-signing-and-upgrade.md)。
 
 ## 2. 工具链
 
@@ -60,9 +61,10 @@ npm run apk:debug    # 构建网页 + 同步进 APK + Gradle assembleDebug
 ## 3. 安装到真机
 
 ```powershell
-adb install -r "android\app\build\outputs\apk\debug\app-debug.apk"
+& '.\.android-toolchain\sdk\platform-tools\adb.exe' install -r "android\app\build\outputs\apk\debug\app-debug.apk"
 ```
 
+（本机 `adb` 不在 PATH 上，所以用工具链内的 `platform-tools/adb.exe`；全局装了 adb 时直接用 `adb` 亦可。）
 也可以把 APK 拷到设备上允许「安装未知来源」后点击安装。覆盖安装需要沿用原调试签名。
 
 ### 原生传输层单元测试
@@ -78,6 +80,24 @@ $env:TMPDIR = $env:TEMP
 ```
 
 覆盖静态资源、缓存头、SPA 回退与 `/ws` 握手/收发，不需要模拟器或真机。
+
+## 3.1 正式签名与发布包
+
+正式签名与调试签名的区别、密钥生成与保管、版本号递增、校验值记录和覆盖升级 checklist，
+单独维护在 [正式签名 APK 与覆盖升级](release-signing-and-upgrade.md)。要点：
+
+- 构建命令 `npm run apk:release`（Gradle `assembleRelease`），产物
+  `android/app/build/outputs/apk/release/app-release.apk`。
+- 密钥不入库：`android/keystore.properties` 与 `android/**/*.jks` 已在 `.gitignore`；模板是
+  `android/keystore.properties.example`。缺配置时脚本与 Gradle 都会用中文拒绝，不会退回调试签名。
+- 版本号唯一来源是 `android/version.properties`；递增用 `node scripts/bump-apk-version.mjs <版本>`。
+- 校验：`node scripts/verify-apk-signature.mjs`（apksigner + aapt，中文输出签名者与 `versionCode`）；
+  构建记录（含 SHA-256）落在 `output/apk-releases/`，不写进受版本控制的文档。
+- 覆盖安装：`adb install -r`，前提是 `applicationId` 相同、同签名、`versionCode` 严格递增。
+- **真机未测**：截至 2026-11-24 本机 `adb devices` 为空，正式签名包的覆盖升级与设置保留没有真机证据，
+  checklist 见新文档第 7.3 节。
+
+从调试包换装正式包时必须先卸载：两者签名不同，系统会拒绝覆盖安装（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。
 
 ## 4. 已验证的部分（2026-11-23，本机 Windows 11）
 
@@ -122,6 +142,8 @@ $env:TMPDIR = $env:TEMP
 4. 记录掉线重连前后的座位和筹码，分别验证当手弃牌、已全下时保留结算资格，以及离线期间跳过发牌和盲注。
 5. 房主主动离桌或被强制结束时，各端的状态和提示。
 6. 手机和 K Pad 横屏布局，复测 K Pad 顶部内容和房间号裁切。
+7. 正式签名包的首次安装，以及同签名旧版 → 新版的覆盖安装与设置保留（步骤见
+   [正式签名 APK 与覆盖升级](release-signing-and-upgrade.md) 第 7.3 节）。
 
 ## 6. 原型阶段的已知限制
 

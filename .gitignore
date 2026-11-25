@@ -38,3 +38,14 @@ android/app/src/main/assets/capacitor.config.json
 android/app/src/main/assets/capacitor.plugins.json
 android/app/src/main/res/xml/config.xml
 
+# 安卓正式签名（Issue #50）：签名库与口令文件绝不入库。
+# 模板 android/keystore.properties.example 才入库；真实口令只写本地 android/keystore.properties
+# 或环境变量 TP_RELEASE_*。签名库本体建议放在仓库之外的安全位置。
+android/keystore.properties
+# 兜底：任何落在 android/ 下的签名库文件都不入库（防止误把 .jks 拷进工程）。
+android/**/*.jks
+android/**/*.keystore
+
+# 发布构建的校验值记录（每次构建生成，含 SHA-256；不入库）
+output/apk-releases/
+

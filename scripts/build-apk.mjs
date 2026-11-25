@@ -14,23 +14,37 @@
  *   node scripts/build-apk.mjs            # 完整构建（网页 + 同步 + 打包）
  *   node scripts/build-apk.mjs --sync-only  # 只构建网页并同步到 android 工程
  *   node scripts/build-apk.mjs --skip-web   # 复用已有 dist，直接同步 + 打包
+ *   node scripts/build-apk.mjs --release    # 正式签名包 assembleRelease（需要 android/keystore.properties）
  *
  * 可选环境变量：
  *   APK_PROXY=127.0.0.1:7890  # 需要代理下载依赖时设置，脚本会转成 Gradle 的代理参数
+ *   TP_RELEASE_STORE_FILE / TP_RELEASE_STORE_PASSWORD / TP_RELEASE_KEY_ALIAS / TP_RELEASE_KEY_PASSWORD
+ *                             # 正式签名配置（也可写在 android/keystore.properties）
  */
 
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import {
+  readApkVersion,
+  readReleaseSigningConfig,
+  releaseApkPath,
+  releaseRecordDir,
+  resolveBuildMode,
+} from './apk-release-config.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, '..');
 
-const args = new Set(process.argv.slice(2));
-const syncOnly = args.has('--sync-only');
-const skipWeb = args.has('--skip-web');
+// 默认仍是调试包：--release 必须显式给出，避免误发未签名/调试签名的包。
+// 参数解析放在 apk-release-config.mjs，测试可以直接断言这个默认语义。
+const buildMode = resolveBuildMode(process.argv.slice(2));
+const syncOnly = buildMode.syncOnly;
+const skipWeb = buildMode.skipWeb;
+const releaseBuild = buildMode.mode === 'release';
 
 /** 构建过程中统一输出的前缀，便于在 npm 日志里分辨。 */
 const logPrefix = '[apk]';
@@ -186,6 +200,89 @@ function runGradle(gradleLauncher, gradleArgs, env) {
 }
 
 /**
+ * 把 APK_PROXY 转成 Gradle 的代理参数（调试与正式构建共用）。
+ *
+ * 行为与原先写在 main() 里的调试路径一致：设置了 APK_PROXY 才追加 -D*.proxyHost/Port。
+ */
+function applyProxyOptions(env) {
+  const proxy = process.env.APK_PROXY;
+  const gradleOpts = [];
+  if (proxy) {
+    const [host, port] = proxy.split(':');
+    if (host && port) {
+      gradleOpts.push(
+        `-Dhttps.proxyHost=${host}`,
+        `-Dhttps.proxyPort=${port}`,
+        `-Dhttp.proxyHost=${host}`,
+        `-Dhttp.proxyPort=${port}`,
+      );
+      log(`已启用代理：${proxy}`);
+    }
+  }
+  if (gradleOpts.length > 0) {
+    env.GRADLE_OPTS = [process.env.GRADLE_OPTS, gradleOpts.join(' ')].filter(Boolean).join(' ');
+  }
+}
+
+/**
+ * 安装命令提示。
+ *
+ * 本机 `adb` 不在 PATH 上，必须用工具链里的 platform-tools/adb.exe；
+ * 存在时直接打印完整绝对路径，避免发布者照着文档敲 adb 却报「找不到命令」。
+ */
+function adbInstallHint(apkPath) {
+  const adbName = process.platform === 'win32' ? 'adb.exe' : 'adb';
+  const toolchainAdb = path.join(sdkHome, 'platform-tools', adbName);
+  const adb = fs.existsSync(toolchainAdb) ? `& "${toolchainAdb}"` : 'adb';
+  return `${adb} install -r "${apkPath}"`;
+}
+
+/**
+ * 正式签名包的产物后处理：算 SHA-256、写构建记录、打印安装与升级命令。
+ *
+ * 校验值不写进受版本控制的文档，而是落到 `output/apk-releases/`（已 gitignore）：
+ * 每次发布都留下一条可追溯记录，仓库里不留会过期的哈希。
+ */
+function finishReleaseBuild() {
+  const apkPath = releaseApkPath(repoRoot);
+  if (!fs.existsSync(apkPath)) {
+    fail('Gradle 报告成功，但没有找到预期的正式签名 APK。', `预期路径：${apkPath}`);
+  }
+  const version = readApkVersion();
+  if (!version.ok) {
+    fail(`构建完成但读不出版本号：${version.problems.join(' ')}`);
+  }
+  const bytes = fs.readFileSync(apkPath);
+  const { size } = fs.statSync(apkPath);
+  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex').toUpperCase();
+
+  const recordDir = releaseRecordDir(repoRoot);
+  fs.mkdirSync(recordDir, { recursive: true });
+  const recordPath = path.join(recordDir, `v${version.versionName}-${version.versionCode}-${sha256.slice(0, 12)}.json`);
+  const record = {
+    builtAt: new Date().toISOString(),
+    versionCode: version.versionCode,
+    versionName: version.versionName,
+    applicationId: 'com.texaspoker.lan',
+    apkPath,
+    sizeBytes: size,
+    sha256,
+    command: 'npm run apk:release',
+    builtBy: process.env.USERNAME || process.env.USER || 'unknown',
+  };
+  fs.writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
+
+  log('正式签名包构建完成。');
+  console.log(`\n版本：versionName ${version.versionName}（versionCode ${version.versionCode}）`);
+  console.log(`路径：${apkPath}`);
+  console.log(`大小：${size} 字节（${(size / 1024 / 1024).toFixed(2)} MB）`);
+  console.log(`SHA-256：${sha256}`);
+  console.log(`构建记录：${recordPath}`);
+  console.log('\n校验签名与版本：node scripts/verify-apk-signature.mjs');
+  console.log(`安装／升级（覆盖安装保留设置）：${adbInstallHint(apkPath)}`);
+}
+
+/**
  * 确保调试签名库存在。
  *
  * `android/app/build.gradle` 把调试签名指向 `android/.debug-keystore/debug.keystore`，
@@ -222,8 +319,49 @@ function ensureDebugKeystore(env) {
   log('调试签名库已生成。');
 }
 
+/**
+ * 正式包的前置检查：版本号唯一来源可读 + 正式签名配置齐备。
+ *
+ * 任何一项不满足都直接退出并给出中文可执行指引。这一步刻意放在 Gradle 之前：
+ * 免得先花几分钟构建网页，最后才因为没签名库而失败。
+ */
+function preflightReleaseEnvironment() {
+  const version = readApkVersion();
+  if (!version.ok) {
+    fail(
+      `版本号唯一来源不可用：${version.problems.join(' ')}`,
+      `文件：${version.sourcePath}\n请先从版本库恢复 android/version.properties，或在其中写入合法的 versionCode 与 versionName。`,
+    );
+  }
+  log(
+    `版本号来源：${path.relative(repoRoot, version.sourcePath)}` +
+    `（versionCode ${version.versionCode}，versionName ${version.versionName}）`,
+  );
+
+  const signing = readReleaseSigningConfig();
+  if (!signing.ok) {
+    fail(`正式签名未就绪：${signing.problems.join(' ')}`, signing.hint);
+  }
+  log(`正式签名来源：${signing.source === 'keystore.properties' ? 'android/keystore.properties' : '环境变量 TP_RELEASE_*'}`);
+  return version;
+}
+
 function main() {
   log(`仓库根目录：${repoRoot}`);
+  if (buildMode.unknown.length > 0) {
+    // 不忽略未知参数：把 --release 敲成 --relase 时会静默产出调试包，是最坏的结果。
+    fail(
+      `无法识别的参数：${buildMode.unknown.join(' ')}`,
+      '可用参数：--release（正式签名包）、--skip-web（复用已有 dist）、--sync-only（只同步资源）。',
+    );
+  }
+  if (releaseBuild && syncOnly) {
+    fail('--release 与 --sync-only 不能同时使用。', '只同步资源请用 npm run apk:sync；打正式包请去掉 --sync-only。');
+  }
+
+  // 正式包：先校验签名配置与版本来源（不依赖工具链），缺任何一项都用中文拒绝，绝不退回调试签名。
+  const releaseVersion = releaseBuild ? preflightReleaseEnvironment() : null;
+
   const gradleLauncher = checkToolchain();
   const env = buildEnv();
 
@@ -252,26 +390,19 @@ function main() {
     return;
   }
 
+  if (releaseBuild) {
+    // 3R) 打正式签名包。不生成调试签名库，也不回退到调试签名。
+    log(`正式包版本：versionName ${releaseVersion.versionName}（versionCode ${releaseVersion.versionCode}）`);
+    applyProxyOptions(env);
+    runGradle(gradleLauncher, ['-p', path.join(repoRoot, 'android'), 'assembleRelease', '--console=plain'], env);
+    finishReleaseBuild();
+    return;
+  }
+
   // 3) 打调试包。Gradle 需要代理时由 APK_PROXY 提供。
   ensureDebugKeystore(env);
   const gradleArgs = ['-p', path.join(repoRoot, 'android'), 'assembleDebug', '--console=plain'];
-  const proxy = process.env.APK_PROXY;
-  const gradleOpts = [];
-  if (proxy) {
-    const [host, port] = proxy.split(':');
-    if (host && port) {
-      gradleOpts.push(
-        `-Dhttps.proxyHost=${host}`,
-        `-Dhttps.proxyPort=${port}`,
-        `-Dhttp.proxyHost=${host}`,
-        `-Dhttp.proxyPort=${port}`,
-      );
-      log(`已启用代理：${proxy}`);
-    }
-  }
-  if (gradleOpts.length > 0) {
-    env.GRADLE_OPTS = [process.env.GRADLE_OPTS, gradleOpts.join(' ')].filter(Boolean).join(' ');
-  }
+  applyProxyOptions(env);
 
   runGradle(gradleLauncher, gradleArgs, env);
 
