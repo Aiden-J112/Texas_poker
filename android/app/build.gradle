@@ -1,15 +1,119 @@
 apply plugin: 'com.android.application'
 
+// ---------------------------------------------------------------------------
+// 版本号：唯一来源是 android/version.properties（随仓库提交）。
+// 不要在别处再写 versionCode / versionName；scripts/build-apk.mjs 与
+// scripts/verify-apk-signature.mjs 也读同一份文件。
+// 同签名覆盖安装要求 versionCode 严格递增，递增命令见
+// docs/android-apk/release-signing-and-upgrade.md。
+// ---------------------------------------------------------------------------
+
+// 统一按 UTF-8 读 .properties 并去掉 BOM：
+// - Properties.load(InputStream) 按 ISO-8859-1 解码，中文口令会变乱码；
+// - Windows PowerShell 5.1 的 Set-Content -Encoding UTF8 会写 BOM，不去掉会让第一个键
+//   变成「BOM+versionCode」/「BOM+storeFile」而读不到，报错却看不出原因。
+def readUtf8Properties = { File propertiesFile ->
+    def properties = new Properties()
+    def text = propertiesFile.getText('UTF-8')
+    if (text.length() > 0 && text.charAt(0) == '\uFEFF') {
+        text = text.substring(1)
+    }
+    properties.load(new StringReader(text))
+    return properties
+}
+def versionPropertiesFile = rootProject.file('version.properties')
+if (!versionPropertiesFile.exists()) {
+    throw new GradleException(
+        "缺少 android/version.properties：它是 APK 版本号的唯一来源，" +
+        "请先从版本库恢复该文件（包含 versionCode 与 versionName 两行）。")
+}
+def versionProperties = readUtf8Properties(versionPropertiesFile)
+def apkVersionCodeText = versionProperties.getProperty('versionCode', '').trim()
+def apkVersionNameText = versionProperties.getProperty('versionName', '').trim()
+if (!(apkVersionCodeText ==~ /\d+/) || !apkVersionNameText) {
+    throw new GradleException(
+        "android/version.properties 内容不合法：versionCode 必须是正整数（当前 \"${apkVersionCodeText}\"），" +
+        "versionName 不能为空（当前 \"${apkVersionNameText}\"）。")
+}
+def apkVersionCode = apkVersionCodeText.toInteger()
+
+// ---------------------------------------------------------------------------
+// 正式签名：密钥不入库。
+// 读取顺序：android/keystore.properties（已 gitignore）→ 环境变量
+// TP_RELEASE_STORE_FILE / TP_RELEASE_STORE_PASSWORD / TP_RELEASE_KEY_ALIAS /
+// TP_RELEASE_KEY_PASSWORD。模板见 android/keystore.properties.example。
+//
+// 这里只在「配置齐备且签名库文件存在」时声明 signingConfigs.release，
+// 缺任何一项都不在这里抛异常——否则 assembleDebug 也会被连带拖死，
+// 其他人的调试包构建必须保持可用。缺配置时由下面的 validateReleaseSigning
+// 任务在真正打 release 包前用中文报错。
+// ---------------------------------------------------------------------------
+def keystoreProperties
+def keystorePropertiesFile = rootProject.file('keystore.properties')
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties = readUtf8Properties(keystorePropertiesFile)
+} else {
+    keystoreProperties = new Properties()
+}
+
+def releaseSetting = { String propertyName, String envName ->
+    def fromFile = keystoreProperties.getProperty(propertyName)
+    if (fromFile != null && fromFile.trim()) {
+        return fromFile.trim()
+    }
+    def fromEnv = System.getenv(envName)
+    return (fromEnv != null && fromEnv.trim()) ? fromEnv.trim() : null
+}
+
+def releaseStoreFileText = releaseSetting('storeFile', 'TP_RELEASE_STORE_FILE')
+def releaseStorePassword = releaseSetting('storePassword', 'TP_RELEASE_STORE_PASSWORD')
+def releaseKeyAlias = releaseSetting('keyAlias', 'TP_RELEASE_KEY_ALIAS')
+def releaseKeyPassword = releaseSetting('keyPassword', 'TP_RELEASE_KEY_PASSWORD')
+
+def releaseKeystore = releaseStoreFileText ? file(releaseStoreFileText) : null
+def releaseSigningConfigured = releaseKeystore != null
+        && releaseKeystore.exists()
+        && releaseStorePassword
+        && releaseKeyAlias
+        && releaseKeyPassword
+
+// 缺配置时给 lead／发布者看的中文提示。不包含任何口令。
+def releaseSigningProblem = releaseSigningConfigured ? null : """
+尚未配置正式签名，release 包不能构建（不会退回调试签名）。
+
+缺少的项：
+${releaseStoreFileText ? '' : '  - storeFile（签名库路径）'}
+${releaseStorePassword ? '' : '  - storePassword（签名库口令）'}
+${releaseKeyAlias ? '' : '  - keyAlias（密钥别名）'}
+${releaseKeyPassword ? '' : '  - keyPassword（密钥口令）'}
+${(releaseStoreFileText && !(releaseKeystore != null && releaseKeystore.exists())) ? "  - 签名库文件不存在：${releaseKeystore}" : ''}
+
+处理办法（二选一）：
+  1) 复制 android/keystore.properties.example 为 android/keystore.properties，
+     填入真实值（该文件已被 .gitignore 忽略，绝不提交）；
+  2) 设置环境变量 TP_RELEASE_STORE_FILE、TP_RELEASE_STORE_PASSWORD、
+     TP_RELEASE_KEY_ALIAS、TP_RELEASE_KEY_PASSWORD。
+
+还没有签名库时，用内置 JDK 生成（路径放在仓库之外）：
+  .android-toolchain\\jdk-21.0.13.1+2\\bin\\keytool.exe -genkeypair -v \\
+    -keystore D:\\secure\\texaspoker-release.jks -alias texaspoker \\
+    -keyalg RSA -keysize 4096 -validity 10000
+
+完整流程见 docs/android-apk/release-signing-and-upgrade.md。
+"""
+
 android {
     namespace = "com.texaspoker.lan"
     compileSdk = rootProject.ext.compileSdkVersion
     buildToolsVersion = rootProject.ext.buildToolsVersion
     defaultConfig {
+        // 应用标识必须保持 com.texaspoker.lan：与已安装的调试包、Capacitor 的
+        // appId 以及 FileProvider authorities 一致，否则无法覆盖升级。
         applicationId "com.texaspoker.lan"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode apkVersionCode
+        versionName apkVersionNameText
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -17,12 +121,7 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
-    buildTypes {
-        release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-        }
-    }
+    // 签名配置必须声明在 buildTypes 之前：下面 buildTypes.release 要引用 signingConfigs.release。
     signingConfigs {
         // 本机无法写入 %USERPROFILE%\.android，AGP 默认的调试签名会因
         // debug.keystore.lock 报 AccessDeniedException。把调试签名库固定到
@@ -32,6 +131,25 @@ android {
             storePassword "android"
             keyAlias "androiddebugkey"
             keyPassword "android"
+        }
+        // 正式签名库与口令不入库，见文件顶部说明。
+        if (releaseSigningConfigured) {
+            release {
+                storeFile releaseKeystore
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            // 正式签名：只有配置齐备时才绑定；缺失时不绑定，并由 validateReleaseSigning 用中文报错拦截。
+            if (releaseSigningConfigured) {
+                signingConfig signingConfigs.release
+            }
         }
     }
     compileOptions {
@@ -45,6 +163,25 @@ repositories {
     flatDir{
         dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
     }
+}
+
+// release 构建前的签名校验：缺配置时用中文报错并终止，绝不静默产出未签名/调试签名包。
+// 挂在 preReleaseBuild 上（所有 release 变体任务的起点），而不是只挂 assembleRelease：
+// 这样即使有人直接调 Gradle 的 packageRelease / bundleRelease，也会先被拦下。
+// 调试变体不经过 preReleaseBuild，assembleDebug 完全不受影响。
+tasks.register('validateReleaseSigning') {
+    description = '校验正式签名配置是否齐备（release 构建前置检查）。'
+    group = 'verification'
+    doLast {
+        if (releaseSigningProblem) {
+            throw new GradleException(releaseSigningProblem)
+        }
+        logger.lifecycle("正式签名配置已就绪：签名库 ${releaseKeystore}")
+    }
+}
+
+tasks.matching { it.name == 'preReleaseBuild' || it.name == 'assembleRelease' }.configureEach {
+    dependsOn 'validateReleaseSigning'
 }
 
 dependencies {
