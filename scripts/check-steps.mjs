@@ -18,6 +18,8 @@ export const fastSteps = [
 // 浏览器回归需要可用的 Chrome/Chromium，首版 CI 不含，见 docs/开发与审查流程复盘_2026-11-19.md。
 export const browserSteps = [
   ['响应式浏览器回归', ['--import', 'tsx', 'scripts/run-responsive.ts']],
+  // 横屏 / 顶部裁切与「不提示旋转」（Issue #45）。改 poker-layout.css 时这一步才是真正的验收面。
+  ['横屏与顶部裁切', ['--import', 'tsx', 'scripts/run-landscape.ts']],
   // 浏览器经房主网页加入与刷新后重连（Issue #41 的可自动化部分）。
   ['浏览器加入与重连', ['--import', 'tsx', 'scripts/check-browser-join.ts']],
   // APK 模式入口与浏览器行为不变（Issue #43）。

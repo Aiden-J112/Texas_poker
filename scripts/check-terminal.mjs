@@ -60,10 +60,28 @@ try {
         const next = page.getByRole('button', { name: '下一手', exact: true });
         assert(await next.isDisabled(), 'only one funded seat disables next hand');
         await reachable(next);
+        // 牌面快照必须与 DOM 插入顺序无关：整页 `getByRole('img')` 拍到的是一维顺序，
+        // 结算期只要重排一次（内容没变）就会误报。改为「按座位分组 + 座位名排序」，
+        // 只断言内容是否变化，不断言节点先后。
+        const readCards = async () => page.evaluate(() => {
+          const cardLabel = /^(牌背|[2-9TJQKA] [♠♥♦♣])$/;
+          const labelsIn = root => Array.from(root.querySelectorAll('[role="img"]'))
+            .map(node => node.getAttribute('aria-label'))
+            .filter(label => label && cardLabel.test(label));
+          const seats = Array.from(document.querySelectorAll('[role="group"]'))
+            .map(group => ({
+              seat: (group.getAttribute('aria-label') ?? '').replace(/，筹码.*$/, ''),
+              cards: labelsIn(group)
+            }))
+            .filter(entry => entry.cards.length > 0)
+            .sort((a, b) => a.seat.localeCompare(b.seat, 'zh-Hans-CN'));
+          const community = document.querySelector('.poker-community-cards');
+          return { seats, community: community ? labelsIn(community) : [] };
+        });
         const readResult = async () => ({
           seats: await page.getByRole('group', { name: /，筹码/ }).evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))),
           settlement: await settlement.innerText(),
-          cards: await page.getByRole('img').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')))
+          cards: await readCards()
         });
         const before = await readResult();
         assert(before.seats.some(text => text.includes('筹码 0')), 'busted seat remains visible');
