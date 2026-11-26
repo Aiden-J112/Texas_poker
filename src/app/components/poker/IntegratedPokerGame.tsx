@@ -696,9 +696,11 @@ export const IntegratedPokerGame: React.FC<{
       if (isDisposed) return;
       setConnectionStatus(status);
       if (status === 'connected') setErrorMessage(null);
-      if (status === 'disconnected' && pendingJoinRef.current?.sent) {
+      if (status === 'disconnected' && pendingJoinRef.current) {
+        setDiscoveryStatus(pendingJoinRef.current.sent
+          ? '连接在确认入座前断开，请重新选择牌桌。'
+          : '无法连接房主，请重新选择牌桌。');
         pendingJoinRef.current = null;
-        setDiscoveryStatus('连接在确认入座前断开，请重新选择牌桌。');
       }
       if (status === 'disconnected' && lanHostInfoRef.current) {
         stopLanHost('本机房主服务已停止，请重新建房。');
@@ -809,6 +811,7 @@ export const IntegratedPokerGame: React.FC<{
           setGameState({ ...message.state, serverTime: message.serverTime });
           return;
         case 'error':
+          if (pendingJoinRef.current) setDiscoveryStatus(null);
           pendingJoinRef.current = null;
           setErrorMessage(message.message);
           return;
