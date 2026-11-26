@@ -1727,7 +1727,7 @@ const handleMessage = (connection: ConnectionInfo, raw: string | object) => {
 
         const seatCount = normalizeSeatCount(payload.seatCount);
         const botCount = normalizeBotCount(seatCount, payload.botCount);
-        // 建房缺省沿用大厅语义（普通 Talibus），不沿用「协议缺失按 simple 补齐」。
+        // 建房和更新房间共用大厅的新座位默认值。
         const botProfiles = normalizeBotProfiles(payload.botProfiles, botCount);
         // 缺省、非法与非 Talibus+ 座位的记忆设置一律归一化为关闭。
         const memorySeats = normalizeMemorySeatsForProfiles(payload.memorySeats, botProfiles);

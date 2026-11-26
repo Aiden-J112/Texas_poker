@@ -604,7 +604,7 @@ export const IntegratedPokerGame: React.FC<{
   const lanHostInfoRef = useRef<LanHostHandle | null>(null);
   const [startingHost, setStartingHost] = useState(false);
   const hostStartupRef = useRef<object | null>(null);
-  const pendingJoinRef = useRef<{ code: string; name: string } | null>(null);
+  const pendingJoinRef = useRef<{ code: string; name: string; sent: boolean } | null>(null);
   const discoveryRequestRef = useRef(0);
   const pendingCreateRef = useRef<{
     seatCount: number;
@@ -680,7 +680,7 @@ export const IntegratedPokerGame: React.FC<{
         }
         // 只向下发凭据的房主恢复会话。
         const joining = pendingJoinRef.current;
-        pendingJoinRef.current = null;
+        if (joining) joining.sent = true;
         const saved = sessionRef.current ?? loadSavedSession();
         if (joining?.name) transport.send({ type: 'set_name', name: joining.name });
         if (saved?.wsUrl === connectionTarget && (!joining || saved.code === joining.code)) {
@@ -696,6 +696,10 @@ export const IntegratedPokerGame: React.FC<{
       if (isDisposed) return;
       setConnectionStatus(status);
       if (status === 'connected') setErrorMessage(null);
+      if (status === 'disconnected' && pendingJoinRef.current?.sent) {
+        pendingJoinRef.current = null;
+        setDiscoveryStatus('连接在确认入座前断开，请重新选择牌桌。');
+      }
       if (status === 'disconnected' && lanHostInfoRef.current) {
         stopLanHost('本机房主服务已停止，请重新建房。');
       }
@@ -708,6 +712,7 @@ export const IntegratedPokerGame: React.FC<{
       switch (message.type) {
         case 'room_joined':
         case 'session_resumed': {
+          pendingJoinRef.current = null;
           resetChips();
           if (message.type === 'room_joined') observeChips(0, 0);
           setRoomCode(message.code);
@@ -804,6 +809,7 @@ export const IntegratedPokerGame: React.FC<{
           setGameState({ ...message.state, serverTime: message.serverTime });
           return;
         case 'error':
+          pendingJoinRef.current = null;
           setErrorMessage(message.message);
           return;
         case 'room_left':
@@ -1128,13 +1134,16 @@ export const IntegratedPokerGame: React.FC<{
   const handleSelectDiscoveredRoom = (service: LanHostService) => {
     setJoinCode(service.roomCode);
     const target = toWebSocketUrl(service.host, service.port);
-    if (joinByDiscovery && target === connectionTarget && connectionStatus === 'connected') {
-      handleJoinRoom(service.roomCode);
-      return;
-    }
     if (joinByDiscovery) {
       const name = nickname.trim();
-      pendingJoinRef.current = { code: service.roomCode, name };
+      const connectedToTarget = target === connectionTarget && connectionStatus === 'connected';
+      if (connectedToTarget && pendingJoinRef.current?.sent) return;
+      pendingJoinRef.current = { code: service.roomCode, name, sent: connectedToTarget };
+      setDiscoveryStatus('正在加入牌桌…');
+      if (connectedToTarget) {
+        handleJoinRoom(service.roomCode);
+        return;
+      }
       if (name) saveNickname(name);
     }
     setConnectionTarget(target);

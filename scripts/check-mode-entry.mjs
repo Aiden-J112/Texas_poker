@@ -73,16 +73,15 @@ async function installApkRuntime(page, services = null) {
 
 const settlement = page => page.getByRole('region', { name: '本手结算' });
 
-async function watchChips(page) {
-  await page.evaluate(() => {
-    window.__chipFlights = [];
-    const layer = document.querySelector('.poker-chip-flights');
-    new MutationObserver(records => {
-      for (const record of records) for (const chip of record.addedNodes) {
-        if (chip instanceof HTMLElement) window.__chipFlights.push(Number(chip.dataset.chipPlayer));
+function watchChips() {
+  window.__chipFlights = [];
+  new MutationObserver(records => {
+    for (const record of records) for (const chip of record.addedNodes) {
+      if (chip instanceof HTMLElement && chip.matches('.poker-chip-flight')) {
+        window.__chipFlights.push(Number(chip.dataset.chipPlayer));
       }
-    }).observe(layer, { childList: true });
-  });
+    }
+  }).observe(document, { childList: true, subtree: true });
 }
 
 /** 入口按钮必须能滚动到屏幕内、点到中心、且不小于 44px（手机与横屏都适用）。 */
@@ -212,14 +211,29 @@ try {
         { host: target.hostname, port: Number(target.port), roomCode: 'WRONG' },
         { host: target.hostname, port: Number(target.port), roomCode: code }
       ]);
+      await guest.addInitScript(() => {
+        let interruptJoin = true;
+        const send = WebSocket.prototype.send;
+        WebSocket.prototype.send = function (data) {
+          if (interruptJoin && typeof data === 'string' && JSON.parse(data).type === 'join_room') {
+            interruptJoin = false;
+            this.close();
+            return;
+          }
+          return send.call(this, data);
+        };
+      });
       await guest.goto(onlineUrl);
       await guest.getByTestId('mode-entry-join-room').click();
       await guest.getByRole('textbox', { name: '加入房间号' }).fill(code.toLowerCase());
       await guest.getByRole('button', { name: '搜索局域网牌桌' }).click();
       assert.equal(await guest.getByRole('button', { name: /WRONG/ }).count(), 0);
-      await guest.getByRole('button', { name: new RegExp(code) }).click();
+      const matchingRoom = guest.getByRole('button', { name: new RegExp(code) });
+      await matchingRoom.click();
+      await guest.getByText('连接在确认入座前断开，请重新选择牌桌。').waitFor();
+      await matchingRoom.click();
       await guest.getByText('等待房主开始游戏...').waitFor();
-      await Promise.all([watchChips(host), watchChips(guest)]);
+      await Promise.all([host.evaluate(watchChips), guest.evaluate(watchChips)]);
       await host.getByRole('button', { name: 'Start Game' }).click();
       const callOrFinish = page => page.getByRole('button', { name: /^Call /, disabled: false });
       const caller = await Promise.any([host, guest].map(async page => {
@@ -233,9 +247,9 @@ try {
       const hostFlights = await host.evaluate(() => window.__chipFlights);
       assert.equal(hostFlights.length, 1);
       assert.deepEqual(await guest.evaluate(() => window.__chipFlights), hostFlights, 'both viewers animate the same accepted contribution once');
+      await guest.addInitScript(watchChips);
       await guest.reload();
       await guest.getByTestId('mode-entry-resume-session').click();
-      await watchChips(guest);
       await guest.getByText(/已回到原座位/).waitFor();
       assert.deepEqual(await guest.evaluate(() => window.__chipFlights), [], 'the first resumed snapshot does not replay the call');
       results.push({ name: 'apk-discovery-to-seat', matched: true, wsJoined: true });
@@ -322,7 +336,7 @@ try {
       await page.getByLabel('Bots', { exact: true }).selectOption('1');
       await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
       await page.getByRole('button', { name: 'Start Game', exact: true }).click();
-      await watchChips(page);
+      await page.evaluate(watchChips);
       await page.waitForFunction(() => window.__decodedChipSound);
       await page.getByRole('button', { name: /^Call /, disabled: false }).click();
       await page.waitForFunction(() => window.__chipFlights.includes(0) && window.__chipSounds > 0);

@@ -180,3 +180,5 @@
 - [#53](https://github.com/Aiden-J112/Texas_poker/issues/53)：APK 按入口直接显示对应表单。搜房选择结果后连接指定房主并入座，有匹配凭据时恢复原座位。
 - [#54](https://github.com/Aiden-J112/Texas_poker/issues/54)：新桌、新增和联机请求缺省的电脑档位统一采用 Talibus+；对手记忆默认关闭。
 - [#55](https://github.com/Aiden-J112/Texas_poker/issues/55)：单机与联机从裁决后的公开行动识别实际筹码投入，从对应座位飞向底池并播放本地音效。联机首次同步只建立基线。
+
+真机待验：K Pad 与安卓手机横竖屏双指缩放、重置和控制区可达性，APK 搜房间号后的实际入座，单机与联机筹码动作的实际听感。Talibus+ 用 K Pad 多电脑桌分别记录单次电脑行动耗时和轮回到真人的总等待。

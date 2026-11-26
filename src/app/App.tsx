@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { IntegratedPokerGame } from "@/app/components/poker/IntegratedPokerGame";
 import { SoloPokerGame } from "@/app/components/poker/SoloPokerGame";
 import {
@@ -10,6 +10,7 @@ import {
 } from "@/app/mode/appModeEntry";
 import { ModePicker } from "@/app/mode/ModePicker";
 import { backToPicker, createModeSession, enterMode, type ModeSessionState } from "@/app/mode/modeSession";
+import { prepareChipSound } from "@/app/components/poker/chipSound";
 import { createModeEntryInput } from "@/app/mode/runtimeFacts";
 
 /**
@@ -24,6 +25,7 @@ import { createModeEntryInput } from "@/app/mode/runtimeFacts";
  * 从单机回入口再建房不会带入单机牌桌，反之亦然。
  */
 export default function App() {
+  useEffect(prepareChipSound, []);
   const [entryInput, setEntryInput] = useState(createModeEntryInput);
   const decision = useMemo(() => decideAppEntry(entryInput), [entryInput]);
   const [session, setSession] = useState<ModeSessionState>(() => createModeSession(decision));

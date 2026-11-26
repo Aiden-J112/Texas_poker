@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Coins } from 'lucide-react';
-import collisionSound from './chip-collision.wav';
+import { playChipSound } from './chipSound';
 
 type Contribution = { playerId: number; amount: number };
 type ChipFlight = { id: number; playerId: number };
@@ -9,41 +9,12 @@ export function useChipFlights() {
   const [flights, setFlights] = useState<ChipFlight[]>([]);
   const cursor = useRef<{ hand: number; index: number } | null>(null);
   const nextId = useRef(0);
-  const audio = useRef<{ context: AudioContext; buffer: AudioBuffer | null } | null>(null);
+  const generation = useRef(0);
 
-  useEffect(() => {
-    let disposed = false;
-    const unlock = () => {
-      try {
-        if (!audio.current) {
-          const sound = { context: new AudioContext(), buffer: null as AudioBuffer | null };
-          audio.current = sound;
-          void fetch(collisionSound)
-            .then(response => response.arrayBuffer())
-            .then(bytes => sound.context.decodeAudioData(bytes))
-            .then(buffer => { if (!disposed) sound.buffer = buffer; })
-            .catch(() => {});
-        }
-        if (audio.current.context.state !== 'running') {
-          void audio.current.context.resume().catch(() => {});
-        }
-      } catch {
-        // Audio can be unavailable or blocked in a browser or WebView.
-      }
-    };
-    window.addEventListener('pointerup', unlock);
-    window.addEventListener('keydown', unlock);
-    return () => {
-      disposed = true;
-      window.removeEventListener('pointerup', unlock);
-      window.removeEventListener('keydown', unlock);
-      const sound = audio.current;
-      audio.current = null;
-      void sound?.context.close().catch(() => {});
-    };
-  }, []);
+  useEffect(() => () => { generation.current++; }, []);
 
   const reset = useCallback(() => {
+    generation.current++;
     cursor.current = null;
     setFlights([]);
   }, []);
@@ -57,17 +28,8 @@ export function useChipFlights() {
     if (!previous || !action || action.amount <= 0) return;
     const flight = { id: nextId.current++, playerId: action.playerId };
     setFlights(current => [...current, flight]);
-    const sound = audio.current;
-    if (sound?.buffer && sound.context.state === 'running') {
-      try {
-        const source = sound.context.createBufferSource();
-        source.buffer = sound.buffer;
-        source.connect(sound.context.destination);
-        source.start(sound.context.currentTime + 0.28);
-      } catch {
-        // Audio feedback must never interrupt a hand.
-      }
-    }
+    const generationAtAction = generation.current;
+    playChipSound(() => generation.current === generationAtAction);
   }, []);
 
   const remove = useCallback((id: number) => {
@@ -91,23 +53,23 @@ export function ChipFlights({ flights, remove }: { flights: ChipFlight[]; remove
     const centerX = (rect: DOMRect) => (rect.left + rect.width / 2 - bounds.left) / bounds.width * 100;
     const centerY = (rect: DOMRect) => (rect.top + rect.height / 2 - bounds.top) / bounds.height * 100;
 
-    setPositions(current => {
-      const next: Record<number, CSSProperties> = {};
-      for (const flight of flights) {
-        const seat = table.querySelector(`[data-chip-seat="${flight.playerId}"]`)?.getBoundingClientRect();
-        if (!seat) continue;
-        next[flight.id] = current[flight.id] ?? {
-          '--chip-from-x': `${centerX(seat)}%`,
-          '--chip-from-y': `${centerY(seat)}%`,
-          '--chip-to-x': `${centerX(pot)}%`,
-          '--chip-to-y': `${centerY(pot)}%`
-        } as CSSProperties;
-      }
-      return next;
-    });
+    const measured = new Map<number, CSSProperties>();
     for (const flight of flights) {
-      if (!table.querySelector(`[data-chip-seat="${flight.playerId}"]`)) remove(flight.id);
+      const seat = table.querySelector(`[data-chip-seat="${flight.playerId}"]`)?.getBoundingClientRect();
+      if (!seat) {
+        remove(flight.id);
+        continue;
+      }
+      measured.set(flight.id, {
+        '--chip-from-x': `${centerX(seat)}%`,
+        '--chip-from-y': `${centerY(seat)}%`,
+        '--chip-to-x': `${centerX(pot)}%`,
+        '--chip-to-y': `${centerY(pot)}%`
+      } as CSSProperties);
     }
+    setPositions(current => Object.fromEntries(
+      [...measured].map(([id, position]) => [id, current[id] ?? position])
+    ));
   }, [flights, remove]);
 
   return (

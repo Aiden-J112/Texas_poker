@@ -275,15 +275,34 @@ try {
         await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: points(end) });
         await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       }
+      const surface = page.locator('.poker-game');
+      const originalSurface = await surface.boundingBox();
+      const assertSurfaceFits = async () => {
+        const scaled = await surface.boundingBox();
+        assert(Math.abs(scaled.width - originalSurface.width) < 2 && Math.abs(scaled.height - originalSurface.height) < 2,
+          `the game uses the full screen while the contents scale: ${JSON.stringify(scaled)}`);
+      };
       await pinch(60, 30);
       assert.equal(await viewport.getAttribute('data-zoom'), '0.8');
+      await assertSurfaceFits();
       await reachable(fold, 'zoomed out Fold', { minSize: 43 });
+      await reachable(page.getByRole('button', { name: '3BB', exact: true }), 'zoomed out preset', { minSize: 43 });
       assert((await card.boundingBox()).width < normalCard.width, 'hand and controls use the same zoom');
       await pinch(30, 61);
       assert.equal(await viewport.getAttribute('data-zoom'), '1.6');
+      await assertSurfaceFits();
       await page.setViewportSize({ width: 667, height: 375 });
       assert.equal(await viewport.getAttribute('data-zoom'), '1.6');
       assert.equal(await turn.innerText(), before, 'pinches and rotation preserve the ongoing turn');
+      const boardCards = page.locator('.poker-community-cards .poker-card-placeholder');
+      const boardStage = page.locator('.poker-stage');
+      await boardStage.evaluate(element => { element.scrollLeft = 0; });
+      const stageBox = await boardStage.boundingBox();
+      const leftCard = await boardCards.first().boundingBox();
+      assert(leftCard.x >= stageBox.x - 1, 'the first card stays reachable at the left scroll edge');
+      await boardCards.last().scrollIntoViewIfNeeded();
+      const rightCard = await boardCards.last().boundingBox();
+      assert(rightCard.x + rightCard.width <= stageBox.x + stageBox.width + 1, 'the last card also scrolls into view');
       await page.waitForTimeout(360);
       await page.getByRole('button', { name: '恢复默认缩放' }).click();
       assert.equal(await viewport.getAttribute('data-zoom'), '1');
