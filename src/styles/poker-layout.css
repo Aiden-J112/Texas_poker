@@ -158,24 +158,6 @@
   .poker-share-row { flex-direction: row; align-items: center; }
   .poker-share-row > img { width: 96px; height: 96px; flex-shrink: 0; }
 }
-/* Portrait phone in the middle of a hand: the short side crops the table, so ask for
-   landscape. Touch-only, so a desktop pointer never sees it. */
-.poker-rotate-hint { display: none; }
-@media (pointer: coarse) and (max-width: 819px) and (aspect-ratio < 4/5) {
-  .poker-rotate-hint {
-    display: block;
-    margin: 0;
-    padding: 6px 10px;
-    border: 1px solid #f59e0b66;
-    border-radius: 8px;
-    background: #451a03cc;
-    color: #fcd34d;
-    font-size: 12px;
-    line-height: 1.4;
-    text-align: center;
-    overflow-wrap: anywhere;
-  }
-}
 .poker-lobby-panel > div:first-child { flex-wrap: wrap; gap: 8px; }
 .poker-lobby-panel > div:first-child > div { flex-wrap: wrap; }
 .poker-settlement {
@@ -511,5 +493,79 @@
   white-space: nowrap;
 }
 .poker-mode-shell-body { min-width: 0; min-height: 0; }
-/* 玩法界面在 APK 外壳里跟随栏下剩余高度，而不是再占满整个视口。 */
-.poker-mode-shell-body > .poker-game { height: 100%; }
+/* The zoomed grid remains in normal layout, so both the table and controls
+   stay reachable and use the same visual scale. */
+.poker-viewport {
+  position: relative;
+  height: 100vh;
+  height: 100dvh;
+  overflow: auto;
+}
+.poker-mode-shell-body > .poker-viewport { height: 100%; }
+.poker-viewport[data-active='true'] { touch-action: pan-x pan-y; }
+.poker-viewport > .poker-game {
+  zoom: var(--poker-zoom);
+  width: max(100%, calc(100% / var(--poker-zoom)));
+  height: calc(100% / var(--poker-zoom));
+}
+.poker-viewport:not([data-zoom='1']) .poker-controls button {
+  min-height: max(44px, calc(44px / var(--poker-zoom)));
+}
+.poker-zoom-reset {
+  position: sticky;
+  z-index: 25;
+  bottom: 8px;
+  left: 8px;
+  display: block;
+  min-height: 44px;
+  margin-top: -52px;
+  padding: 0 10px;
+  border: 1px solid #64748b;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #f8fafc;
+  font-size: 12px;
+}
+
+@media (pointer: coarse) and (max-height: 780px) {
+  .poker-game:not([data-stage='idle']) .poker-table { gap: 4px; padding: 6px; }
+  .poker-game:not([data-stage='idle']) .poker-community { gap: 4px; }
+  .poker-game:not([data-stage='idle']) .poker-player-info { padding: 4px; }
+  .poker-game:not([data-stage='idle']) .poker-player { gap: 2px; }
+  .poker-game:not([data-stage='idle']) .poker-action-zone { gap: 4px; }
+  .poker-game:not([data-stage='idle']) .poker-hand-preview { padding: 4px 8px; }
+  .poker-game:not([data-stage='idle']) .poker-turn-status { margin-bottom: 2px; }
+}
+
+.poker-chip-flights {
+  position: absolute;
+  inset: 0;
+  z-index: 22;
+  pointer-events: none;
+}
+.poker-chip-flight {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border: 3px dashed #f8fafc;
+  border-radius: 50%;
+  color: #fef3c7;
+  background: #b45309;
+  box-shadow: 0 2px 6px #0008;
+  translate: -50% -50%;
+  animation: poker-chip-throw 380ms ease-out both;
+}
+@keyframes poker-chip-throw {
+  from { left: var(--chip-from-x); top: var(--chip-from-y); }
+  78% { left: var(--chip-to-x); top: var(--chip-to-y); opacity: 1; }
+  to { left: var(--chip-to-x); top: var(--chip-to-y); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .poker-chip-flight { animation: poker-chip-appear 280ms ease-out both; }
+}
+@keyframes poker-chip-appear {
+  from { left: var(--chip-to-x); top: var(--chip-to-y); opacity: 1; }
+  to { left: var(--chip-to-x); top: var(--chip-to-y); opacity: 0; }
+}

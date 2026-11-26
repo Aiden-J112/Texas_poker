@@ -241,7 +241,7 @@ try {
     'every landscape viewport must show the share panel and table without clipping'
   );
 
-  // 旋转提示只应在「触屏 + 窄竖屏 + 已进入牌桌」时出现。
+  // 手机触屏双指缩放、旋转与恢复默认，过程不提交行动。
   {
     const viewport = { width: 375, height: 667 };
     const touch = await newPage(viewport);
@@ -257,18 +257,40 @@ try {
         'the rotation hint must stay hidden in the lobby: nothing has been laid out for landscape yet'
       );
       await page.getByRole('button', { name: 'Start Game', exact: true }).click();
-      const hint = page.getByText('建议横屏游玩', { exact: false });
-      await hint.waitFor();
-      const hintBox = await hint.boundingBox();
-      const fold = await page.getByRole('button', { name: 'Fold', exact: true }).boundingBox();
-      assert(hintBox && fold, 'hint and controls need measurable boxes');
-      assert(
-        hintBox.y + hintBox.height <= fold.y + 1,
-        `the rotation hint must sit above the controls instead of covering them: hint=${JSON.stringify(hintBox)} fold=${JSON.stringify(fold)}`
-      );
-      await page.screenshot({ path: `${output}/solo-375x667-rotate-hint.png` });
-      results.push({ name: 'rotate-hint-375x667-touch', hint: 'visible', coversControls: false });
-      console.log('PASS rotate-hint-375x667-touch: portrait table asks for landscape without covering controls');
+      await page.getByRole('button', { name: 'Fold', exact: true }).waitFor();
+      assert.equal(await page.getByText('建议横屏游玩', { exact: false }).count(), 0);
+      const fold = page.getByRole('button', { name: 'Fold', exact: true });
+      const turn = page.getByRole('status', { name: '当前行动者' });
+      const before = await turn.innerText();
+      const viewport = page.locator('.poker-viewport');
+      const card = page.locator('.poker-hand-cards .poker-card').first();
+      const normalCard = await card.boundingBox();
+      const session = await touch.context.newCDPSession(page);
+      async function pinch(start, end) {
+        const points = gap => [
+          { x: 188 - gap, y: 100, id: 1 },
+          { x: 188 + gap, y: 100, id: 2 }
+        ];
+        await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(start) });
+        await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: points(end) });
+        await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      }
+      await pinch(60, 30);
+      assert.equal(await viewport.getAttribute('data-zoom'), '0.8');
+      await reachable(fold, 'zoomed out Fold', { minSize: 43 });
+      assert((await card.boundingBox()).width < normalCard.width, 'hand and controls use the same zoom');
+      await pinch(30, 61);
+      assert.equal(await viewport.getAttribute('data-zoom'), '1.6');
+      await page.setViewportSize({ width: 667, height: 375 });
+      assert.equal(await viewport.getAttribute('data-zoom'), '1.6');
+      assert.equal(await turn.innerText(), before, 'pinches and rotation preserve the ongoing turn');
+      await page.waitForTimeout(360);
+      await page.getByRole('button', { name: '恢复默认缩放' }).click();
+      assert.equal(await viewport.getAttribute('data-zoom'), '1');
+      await reachable(fold, 'rotated Fold');
+      await fold.click();
+      await page.getByRole('region', { name: '本手结算' }).waitFor();
+      results.push({ name: 'touch-pinch-rotate-and-reset' });
     } finally {
       await touch.context.close();
     }

@@ -237,7 +237,7 @@ const action = (client: GameClient, type: string, amount?: number) =>
 }
 
 // 规则型档位（简单／Jax）的房间从不调用模型。
-// 建房不传档位时走大厅缺省（普通 Talibus），属于模型档位，因此不在这一组里。
+// 建房不传档位时走大厅缺省（Talibus+），属于模型档位，因此不在这一组里。
 for (const profile of ['simple', 'jax'] as const) {
   let talibusCalls = 0;
   let talibusEvents = 0;
@@ -249,7 +249,7 @@ for (const profile of ['simple', 'jax'] as const) {
   try {
     const host = await GameClient.connect(poker.url);
     host.send({ type: 'create_room', seatCount: 2, botCount: 1, botProfiles: profile ? [profile] : undefined });
-    // 未指定档位时建房走大厅缺省（普通 Talibus），不是协议补齐的 simple。
+    // 未指定档位时建房走大厅缺省（Talibus+）。
     const expected = profile ?? 'talibus';
     const joined = await host.waitFor(message => message.type === 'room_joined');
     assert.deepEqual(joined.botProfiles, [expected]);

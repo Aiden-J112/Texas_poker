@@ -36,21 +36,15 @@ try {
     const bot1Memory = page.getByLabel('Bot 1 对手记忆');
     const bot2Memory = page.getByLabel('Bot 2 对手记忆');
 
-    // 默认档位是普通 Talibus，此时记忆开关存在但不可用，且默认关闭。
+    // 默认档位是 Talibus+，每个座位可以启用记忆，初始关闭。
     assert.equal(await bot1Memory.count(), 1);
     assert.equal(await bot2Memory.count(), 1);
     assert.equal(await bot1Memory.isChecked(), false);
     assert.equal(await bot2Memory.isChecked(), false);
-    assert.equal(await bot1Memory.isDisabled(), true);
-    assert.equal(await bot2Memory.isDisabled(), true);
-
-    // 只有 Talibus+ 座位可以勾选；默认仍然关闭。
-    await bot1Profile.selectOption('talibus-plus');
-    await bot2Profile.selectOption('talibus-plus');
+    assert.equal(await bot1Profile.inputValue(), 'talibus-plus');
+    assert.equal(await bot2Profile.inputValue(), 'talibus-plus');
     assert.equal(await bot1Memory.isDisabled(), false);
     assert.equal(await bot2Memory.isDisabled(), false);
-    assert.equal(await bot1Memory.isChecked(), false);
-    assert.equal(await bot2Memory.isChecked(), false);
 
     // 混搭：Bot 1 开记忆、Bot 2 保持关闭。
     await bot1Memory.check();

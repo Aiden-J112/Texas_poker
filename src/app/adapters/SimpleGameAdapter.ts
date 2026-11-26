@@ -100,6 +100,7 @@ type BotDecisionExplanation = Pick<
 >;
 
 interface AdapterState {
+  handNumber: number;
   canStartHand: boolean;
   startHandBlockedReason: string | null;
   stage: string;
@@ -392,6 +393,7 @@ export class SimpleGameAdapter {
       publicHandPlayerIds,
       godViewEnabled: this.godViewEnabled,
       botDecisions: [...this.botDecisions],
+      handNumber: this.handCounter,
       handActions: [...(snapshot.publicHand?.actions ?? [])]
     };
   }

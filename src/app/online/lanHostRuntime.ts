@@ -84,7 +84,7 @@ const createLanHostController = (): LanHostController => {
     hub.detachConnection(connection);
   };
 
-  const start = async (): Promise<LanHostHandle | null> => {
+  const startHost = async (): Promise<LanHostHandle | null> => {
     if (!plugin) {
       currentStatus = { ...currentStatus, error: '当前环境不是安卓 APK，无法作为局域网房主。' };
       return null;
@@ -123,13 +123,13 @@ const createLanHostController = (): LanHostController => {
       };
       return handle;
     } catch (error) {
-      await stop();
+      await stopHost();
       currentStatus = { ...currentStatus, error: describeLanHostError(error) };
       return null;
     }
   };
 
-  const stop = async () => {
+  const stopHost = async () => {
     for (const remove of cleanup.splice(0)) {
       await remove().catch(() => {});
     }
@@ -168,9 +168,18 @@ const createLanHostController = (): LanHostController => {
     hub.handleHostAppState(foreground ? 'foreground' : 'background');
   };
 
+  // A user can leave the creation screen while the plugin is starting, then
+  // immediately open it again. Finish releasing the old native host first.
+  let lifecycle: Promise<unknown> = Promise.resolve();
+  const serialize = <T,>(change: () => Promise<T>): Promise<T> => {
+    const result = lifecycle.then(change);
+    lifecycle = result.catch(() => {});
+    return result;
+  };
+
   return {
-    start,
-    stop,
+    start: () => serialize(startHost),
+    stop: () => serialize(stopHost),
     publishRoom,
     discoverRooms,
     notifyAppState,

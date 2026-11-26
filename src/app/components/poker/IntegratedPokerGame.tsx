@@ -1,13 +1,15 @@
+import type { OnlineIntent } from '@/app/mode/modeSession';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Player } from './Player';
 import { Controls } from './Controls';
 import { Card } from './Card';
 import { TablePot } from './TablePot';
-import { RotateHint } from './RotateHint';
+import { PokerViewport } from './PokerViewport';
+import { ChipFlights, useChipFlights } from './ChipFlights';
 import { Card as CardType, HandResult } from './utils';
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
-import { Trophy, Coins } from 'lucide-react';
+import { Trophy } from 'lucide-react';
 import {
   BOT_PROFILE_LABELS,
   type BotProfileId,
@@ -84,12 +86,6 @@ interface PlayerState {
   memoryEnabled?: boolean;
 }
 
-interface FlyingChip {
-  id: string;
-  fromX: number;
-  fromY: number;
-}
-
 interface NextHandTiming {
   deadline: number;
   serverTime: number;
@@ -127,6 +123,7 @@ interface GameStateData {
   currentPlayerIndex: number;
   currentPlayerId: number | null;
   actionIndex: number;
+  lastContribution?: { playerId: number; amount: number };
   amountToCall: number;
   blinds: { small: number; big: number };
   potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }>;
@@ -169,15 +166,6 @@ const getSeatPositions = (seatCount: number): SeatPosition[] => {
 const getPositionByIndex = (index: number, seatCount: number): SeatPosition => {
   const positions = getSeatPositions(seatCount);
   return positions[index] || 'bottom';
-};
-
-const POSITION_COORDS = {
-  bottom: { x: 0, y: 300 },
-  'top-left': { x: -350, y: -200 },
-  'top-right': { x: 350, y: -200 },
-  top: { x: 0, y: -250 },
-  left: { x: -400, y: 0 },
-  right: { x: 400, y: 0 }
 };
 
 const toSolverCard = (card: CardType) => {
@@ -257,7 +245,7 @@ const initialGameState: GameStateData = {
   awaitingHost: false,
   awaitingHostDeadline: null
 };
-/** 与服务端一致的大厅默认值：3 座 1 个电脑，档位为普通 Talibus，记忆全部关闭。 */
+/** 与服务端一致的大厅默认值：3 座 1 个电脑，档位为 Talibus+，记忆全部关闭。 */
 const DEFAULT_SEAT_COUNT = 3;
 const DEFAULT_BOT_COUNT = 1;
 
@@ -516,9 +504,16 @@ const getWebSocketUrl = (): string | null => {
 /** 由房主地址推出 WebSocket 地址；APK 客人用它连到搜到的房主。 */
 const toWebSocketUrl = (host: string, port: number) => `ws://${host}:${port}/ws`;
 
-export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | null }> = ({
+export const IntegratedPokerGame: React.FC<{
+  entryIntent?: OnlineIntent | null;
+  initialConnectionTarget?: string | null;
+}> = ({
+  entryIntent,
   initialConnectionTarget
 }) => {
+  const showCreate = !entryIntent || entryIntent === 'create-room';
+  const showJoin = entryIntent !== 'create-room';
+  const joinByDiscovery = entryIntent === 'join-room' || entryIntent === 'resume-session';
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
   const [playerId, setPlayerId] = useState<number | null>(null);
   const [roomCode, setRoomCode] = useState<string | null>(null);
@@ -538,7 +533,7 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
   const [winnerIds, setWinnerIds] = useState<number[]>([]);
   const [isSplitPot, setIsSplitPot] = useState(false);
   const [handResults, setHandResults] = useState<HandResult[]>([]);
-  const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
+  const { flights, observe: observeChips, reset: resetChips, remove: removeChip } = useChipFlights();
   /**
    * 房主宽限的客户端状态。
    *
@@ -557,6 +552,7 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
    * 否则退出上一桌后再建房会带入上一桌的设置（包括别人桌上的记忆开关）。
    */
   const resetRoom = useCallback((message: string | null = null) => {
+    resetChips();
     setRoomCode(null);
     setRoomPlayers([]);
     setGameState(initialGameState);
@@ -570,7 +566,15 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
     setBotProfiles(resizeBotProfiles(undefined, DEFAULT_BOT_COUNT));
     setMemorySeats([]);
     setHostWait({ awaiting: false, deadline: null });
-  }, []);
+    if (entryIntent) {
+      pendingJoinRef.current = null;
+      setConnectionTarget(null);
+      setJoinCode('');
+      setDiscoveredRooms([]);
+      setDiscoveryStatus(null);
+      discoveryRequestRef.current++;
+    }
+  }, [entryIntent, resetChips]);
 
   const sendMessage = useCallback((message: ClientMessage) => {
     transportRef.current?.send(message);
@@ -583,7 +587,7 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
    * 房主则先启动本机宿主，再连自己的地址。
    */
   const [connectionTarget, setConnectionTarget] = useState<string | null>(
-    () => initialConnectionTarget ?? getWebSocketUrl()
+    () => initialConnectionTarget ?? (entryIntent ? null : getWebSocketUrl())
   );
   const [lanHostStatus, setLanHostStatus] = useState<LanHostStatus>({
     port: null, urls: [], roomCode: null, error: null
@@ -599,6 +603,9 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
   const lastRequestRef = useRef<{ turn: string; id: string } | null>(null);
   const lanHostInfoRef = useRef<LanHostHandle | null>(null);
   const [startingHost, setStartingHost] = useState(false);
+  const hostStartupRef = useRef<object | null>(null);
+  const pendingJoinRef = useRef<{ code: string; name: string } | null>(null);
+  const discoveryRequestRef = useRef(0);
   const pendingCreateRef = useRef<{
     seatCount: number;
     botCount: number;
@@ -621,7 +628,7 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
     lanHostInfoRef.current = null;
     pendingCreateRef.current = null;
     transportRef.current?.dispose();
-    setConnectionTarget(getWebSocketUrl());
+    setConnectionTarget(entryIntent ? null : getWebSocketUrl());
     setShareUrl(null);
     setShareQr(null);
     forgetSession();
@@ -632,7 +639,7 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
       setLanHostStatus(controller.status());
       setStartingHost(false);
     });
-  }, [forgetSession, resetRoom]);
+  }, [entryIntent, forgetSession, resetRoom]);
 
   const publishRoomSharing = useCallback(async (code: string) => {
     const handle = lanHostInfoRef.current;
@@ -662,6 +669,7 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
     const transport = createWebSocketTransport({
       url: connectionTarget,
       onOpen: () => {
+        resetChips();
         const pending = pendingCreateRef.current;
         if (pending) {
           pendingCreateRef.current = null;
@@ -671,9 +679,14 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
           return;
         }
         // 只向下发凭据的房主恢复会话。
+        const joining = pendingJoinRef.current;
+        pendingJoinRef.current = null;
         const saved = sessionRef.current ?? loadSavedSession();
-        if (saved?.wsUrl === connectionTarget) {
+        if (joining?.name) transport.send({ type: 'set_name', name: joining.name });
+        if (saved?.wsUrl === connectionTarget && (!joining || saved.code === joining.code)) {
           transport.send({ type: 'resume_session', code: saved.code, sessionId: saved.sessionId });
+        } else if (joining) {
+          transport.send({ type: 'join_room', code: joining.code });
         }
       }
     });
@@ -695,6 +708,8 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
       switch (message.type) {
         case 'room_joined':
         case 'session_resumed': {
+          resetChips();
+          if (message.type === 'room_joined') observeChips(0, 0);
           setRoomCode(message.code);
           setPlayerId(message.playerId);
           setMembershipId(message.membershipId);
@@ -776,6 +791,7 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
           });
           return;
         case 'game_state':
+          observeChips(message.state.handNumber, message.state.actionIndex, message.state.lastContribution);
           setSeatCount(message.seatCount);
           setBotCount(message.botCount);
           setBotProfiles(message.botProfiles ?? []);
@@ -820,7 +836,7 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
       }
       transport.dispose();
     };
-  }, [connectionTarget, forgetSession, publishRoomSharing, resetRoom, stopLanHost]);
+  }, [connectionTarget, forgetSession, observeChips, publishRoomSharing, resetChips, resetRoom, stopLanHost]);
 
   useEffect(() => {
     if (gameState.stage === 'showdown') {
@@ -849,7 +865,8 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
    * 等于单机界面背后跑着联机服务。这里只停宿主，不动房间状态：房间已在传输断开时关闭。
    */
   useEffect(() => () => {
-    if (!lanHostInfoRef.current) return;
+    if (!lanHostInfoRef.current && !hostStartupRef.current) return;
+    hostStartupRef.current = null;
     lanHostInfoRef.current = null;
     pendingCreateRef.current = null;
     void getLanHostController().stop();
@@ -901,29 +918,6 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
       };
     });
   }, [displayPlayers, playerId, seatCount]);
-
-  const animateBet = useCallback((position: PlayerState['position']) => {
-    const id = Math.random().toString(36).slice(2, 11);
-    const coords = POSITION_COORDS[position];
-    setFlyingChips(prev => [...prev, { id, fromX: coords.x, fromY: coords.y }]);
-
-    setTimeout(() => {
-      setFlyingChips(prev => prev.filter(chip => chip.id !== id));
-    }, 1000);
-  }, []);
-
-  const addToPotAnimation = useCallback((sourcePosition?: PlayerState['position']) => {
-    if (sourcePosition) {
-      animateBet(sourcePosition);
-      return;
-    }
-
-    legacyPlayers.forEach(player => {
-      if (player.isActive && player.id !== playerId) {
-        setTimeout(() => animateBet(player.position), Math.random() * 500);
-      }
-    });
-  }, [animateBet, legacyPlayers, playerId]);
 
   const startGame = useCallback(() => {
     if (!isHost) return;
@@ -997,14 +991,12 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
   const handleCall = useCallback(() => {
     if (!canHumanAct) return;
     sendAction('call');
-    addToPotAnimation('bottom');
-  }, [addToPotAnimation, canHumanAct, sendAction]);
+  }, [canHumanAct, sendAction]);
 
   const handleRaise = useCallback((amount: number) => {
     if (!canHumanAct) return;
     sendAction('raise', amount);
-    addToPotAnimation('bottom');
-  }, [addToPotAnimation, canHumanAct, sendAction]);
+  }, [canHumanAct, sendAction]);
 
   const displayPot = gameState.stage === 'showdown'
     ? gameState.showdownSummary?.totalPot ?? gameState.pot ?? 0
@@ -1033,21 +1025,27 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
   const handleDiscoverRoom = async () => {
     const controller = getLanHostController();
     const code = joinCode.trim().toUpperCase();
+    if (joinByDiscovery && !code) {
+      setDiscoveryStatus('请输入房间号');
+      return;
+    }
+    const request = ++discoveryRequestRef.current;
     setDiscoveryStatus('正在搜索局域网牌桌…');
     setDiscoveredRooms([]);
     try {
       const services = (await controller.discoverRooms()).filter(service => !code || service.roomCode === code);
+      if (request !== discoveryRequestRef.current) return;
       setDiscoveredRooms(services);
       setDiscoveryStatus(services.length > 0
-        ? `找到 ${services.length} 桌，选择后输入房间号加入。`
+        ? `找到 ${services.length} 桌，选择要加入的牌桌。`
         : '没有找到牌桌。请确认两台设备在同一网络，且房主已创建房间。');
     } catch (error) {
-      setDiscoveryStatus(describeLanHostError(error));
+      if (request === discoveryRequestRef.current) setDiscoveryStatus(describeLanHostError(error));
     }
   };
 
   const handleCreateRoom = async () => {
-    if (startingHost || pendingCreateRef.current) return;
+    if (startingHost || pendingCreateRef.current || hostStartupRef.current) return;
     const payload = {
       seatCount,
       botCount,
@@ -1061,7 +1059,11 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
       setStartingHost(true);
       setErrorMessage('正在启动局域网服务…');
       const controller = getLanHostController();
+      const startup = {};
+      hostStartupRef.current = startup;
       const handle = await controller.start();
+      if (hostStartupRef.current !== startup) return;
+      hostStartupRef.current = null;
       setLanHostStatus(controller.status());
       setStartingHost(false);
       if (!handle) {
@@ -1092,8 +1094,7 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
     });
   };
 
-  const handleJoinRoom = () => {
-    const code = joinCode.trim().toUpperCase();
+  const handleJoinRoom = (code = joinCode.trim().toUpperCase()) => {
     if (!code) {
       setErrorMessage('请输入房间号');
       return;
@@ -1126,7 +1127,17 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
    */
   const handleSelectDiscoveredRoom = (service: LanHostService) => {
     setJoinCode(service.roomCode);
-    setConnectionTarget(toWebSocketUrl(service.host, service.port));
+    const target = toWebSocketUrl(service.host, service.port);
+    if (joinByDiscovery && target === connectionTarget && connectionStatus === 'connected') {
+      handleJoinRoom(service.roomCode);
+      return;
+    }
+    if (joinByDiscovery) {
+      const name = nickname.trim();
+      pendingJoinRef.current = { code: service.roomCode, name };
+      if (name) saveNickname(name);
+    }
+    setConnectionTarget(target);
   };
 
   const handleCopyRoomCode = useCallback(async () => {
@@ -1234,7 +1245,7 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
         : '已断开，正在自动重连';
 
   return (
-    <div className="poker-game" data-stage={gameState.stage}>
+    <PokerViewport stage={gameState.stage}>
       <div className="poker-stage" aria-label="牌桌区域">
       <div className="poker-table" data-seat-count={seatCount}>
         <div className="poker-felt">
@@ -1269,25 +1280,8 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
             </div>
           </div>
 
-          <div className="absolute inset-0 pointer-events-none overflow-hidden rounded-[60px] md:rounded-[150px]">
-            <AnimatePresence>
-              {flyingChips.map(chip => (
-                <motion.div
-                  key={chip.id}
-                  initial={{ x: chip.fromX, y: chip.fromY, opacity: 0, scale: 0.5 }}
-                  animate={{ x: 0, y: 0, opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.5 }}
-                  transition={{ duration: 0.6, ease: 'backOut' }}
-                  className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2"
-                >
-                  <div className="w-8 h-8 rounded-full border-4 border-dashed border-white/50 bg-blue-600 shadow-lg flex items-center justify-center text-[10px] font-bold text-white">
-                    <Coins className="w-4 h-4" />
-                  </div>
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          </div>
         </div>
+        <ChipFlights flights={flights} remove={removeChip} />
 
         {seatPositions.map((position, seatId) => {
           const player = playersBySeat.get(seatId);
@@ -1295,6 +1289,7 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
             <div
               key={`seat-${seatId}`}
               data-position={position}
+              data-chip-seat={player?.id}
               className="poker-seat"
             >
               {player ? (
@@ -1423,7 +1418,9 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
         {!roomCode && (
           <div className="poker-lobby">
             <div className="poker-lobby-panel bg-black/70 border border-white/10 rounded-2xl shadow-2xl">
-              <div className="text-center text-white text-xl md:text-2xl font-bold mb-6">联机对战</div>
+              <div className="text-center text-white text-xl md:text-2xl font-bold mb-6">
+                {entryIntent === 'create-room' ? '创建牌桌' : joinByDiscovery ? '加入牌桌' : '联机对战'}
+              </div>
 
               <div className="grid grid-cols-1 gap-4">
                 <div className="flex flex-col gap-2">
@@ -1436,17 +1433,27 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
                   />
                 </div>
 
-                <div className="flex flex-col gap-2">
-                  <label className="text-xs uppercase tracking-widest text-slate-300">加入房间号</label>
+                {showJoin && <div className="flex flex-col gap-2">
+                  <label htmlFor="join-room-code" className="text-xs uppercase tracking-widest text-slate-300">加入房间号</label>
                   <input
+                    id="join-room-code"
                     value={joinCode}
-                    onChange={event => setJoinCode(event.target.value)}
+                    onChange={event => {
+                      setJoinCode(event.target.value);
+                      discoveryRequestRef.current++;
+                      setDiscoveredRooms([]);
+                      setDiscoveryStatus(null);
+                      if (joinByDiscovery) {
+                        pendingJoinRef.current = null;
+                        setConnectionTarget(null);
+                      }
+                    }}
                     placeholder="例如 ABC12"
                     className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400"
                   />
-                </div>
+                </div>}
 
-                {isAndroid && <div className="flex flex-col gap-2">
+                {showJoin && isAndroid && <div className="flex flex-col gap-2">
                   <button
                     type="button"
                     onClick={handleDiscoverRoom}
@@ -1455,7 +1462,7 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
                     搜索局域网牌桌
                   </button>
                   {discoveryStatus && (
-                    <p className="text-xs text-slate-300">{discoveryStatus}</p>
+                    <p role="status" className="text-xs text-slate-300">{discoveryStatus}</p>
                   )}
                   {discoveredRooms.length > 0 && (
                     <ul className="flex flex-col gap-1">
@@ -1480,9 +1487,9 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
                 </div>}
               </div>
 
-              <div className="mt-6 border-t border-white/10 pt-4">
+              {showCreate && <div className="mt-6 border-t border-white/10 pt-4">
                 <div className="text-xs uppercase tracking-widest text-slate-300 mb-1">建房设置</div>
-                <p className="mb-3 text-xs text-slate-400">创建房间时按这里的设置开局，默认 3 座 1 个普通 Talibus、记忆全部关闭；真人与电脑合计最多 6 座。</p>
+                <p className="mb-3 text-xs text-slate-400">创建房间时按这里的设置开局，默认 3 座 1 个 Talibus+、记忆全部关闭；真人与电脑合计最多 6 座。</p>
                 <BotSetupFields
                   seatCount={seatCount}
                   botCount={botCount}
@@ -1496,23 +1503,23 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
                   onAllBotProfilesChange={handleAllBotProfilesChange}
                   onMemorySeatChange={handleMemorySeatChange}
                 />
-              </div>
+              </div>}
 
-              <div className="mt-6 flex items-center gap-3">
-                <button
+              {(showCreate || !joinByDiscovery) && <div className="mt-6 flex items-center gap-3">
+                {showCreate && <button
                   onClick={handleCreateRoom}
                   disabled={startingHost}
                   className="flex-1 px-6 py-3 bg-gradient-to-r from-yellow-600 to-yellow-400 text-black font-bold rounded-full"
                 >
                   创建房间
-                </button>
-                <button
-                  onClick={handleJoinRoom}
+                </button>}
+                {!joinByDiscovery && showJoin && <button
+                  onClick={() => handleJoinRoom()}
                   className="flex-1 px-6 py-3 bg-slate-800 border border-slate-600 text-white font-bold rounded-full"
                 >
                   加入房间
-                </button>
-              </div>
+                </button>}
+              </div>}
 
               <div className="mt-4 text-xs text-slate-400 text-center">
                 状态：{lobbyStatus}
@@ -1685,7 +1692,6 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
       )}
       {gameState.stage !== 'idle' && roomCode && (
         <div className="poker-action-zone" aria-label="玩家操作区">
-          <RotateHint />
           {gameState.stage !== 'showdown' && (
             <Controls
               onFold={handleFold}
@@ -1719,7 +1725,7 @@ export const IntegratedPokerGame: React.FC<{ initialConnectionTarget?: string | 
         </div>
       )}
       </div>
-    </div>
+    </PokerViewport>
   );
 };
 

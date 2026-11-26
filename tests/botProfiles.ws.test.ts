@@ -26,18 +26,18 @@ try {
     [['Bot 1', 'simple'], ['Bot 2', 'jax'], ['Bot 3', 'talibus']]
   );
 
-  // Protocol fallback only: short remote arrays are padded with simple.
+  // Missing slots in partial create and configure requests use Talibus+.
   const shortHand = await GameClient.connect(poker.url);
   shortHand.send({ type: 'create_room', seatCount: 4, botCount: 3, botProfiles: ['jax'] });
   const shortJoined = await shortHand.waitFor(message => message.type === 'room_joined');
-  assert.deepEqual(shortJoined.botProfiles, ['jax', 'simple', 'simple']);
+  assert.deepEqual(shortJoined.botProfiles, ['jax', 'talibus-plus', 'talibus-plus']);
   const shortStateAt = shortHand.messages.length;
   shortHand.send({ type: 'configure_room', seatCount: 4, botCount: 3, botProfiles: ['talibus', 'jax'] });
   const shortState = await shortHand.waitFor(message => message.type === 'room_state', shortStateAt);
-  assert.deepEqual(shortState.botProfiles, ['talibus', 'jax', 'simple']);
+  assert.deepEqual(shortState.botProfiles, ['talibus', 'jax', 'talibus-plus']);
   assert.deepEqual(
     shortState.players.filter((player: any) => player.isAI).map((player: any) => player.botProfile),
-    ['talibus', 'jax', 'simple']
+    ['talibus', 'jax', 'talibus-plus']
   );
   shortHand.ws.close();
 

@@ -1,7 +1,7 @@
 import { GameStateManager } from '../src/app/services/GameStateManager';
 import { AIDecisionService, type AIAction, type TalibusFallbackReason } from '../src/app/ai/engine/AIDecisionService';
 import { applyTalibusAction, safeBotAction, tryBotDecision } from '../src/app/ai/engine/botAction';
-import { BotProfileId, getRuleProfileId, normalizeBotProfiles, resizeBotProfiles } from '../src/app/ai/config/aiProfiles';
+import { BotProfileId, getRuleProfileId, normalizeBotProfiles } from '../src/app/ai/config/aiProfiles';
 import { OpponentMemory, usableMemoryPhases } from '../src/app/ai/learning/opponentMemory';
 import { recordPublicAction } from '../src/app/ai/learning/publicActionMemory';
 import { hasUsableOpponentMemoryEvidence } from '../src/app/ai/talibus/memoryAdjustment';
@@ -178,6 +178,7 @@ interface AdapterState {
   currentPlayerIndex: number;
   currentPlayerId: number | null;
   actionIndex: number;
+  lastContribution?: { playerId: number; amount: number };
   amountToCall: number;
   blinds: { small: number; big: number };
   potBreakdown: Array<{ amount: number; eligiblePlayerIds: number[]; isUncalled?: boolean }>;
@@ -676,6 +677,8 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
   }
 
   const snapshot = room.game.getSnapshot();
+  const actions = snapshot.publicHand?.actions;
+  const lastAction = actions?.[actions.length - 1];
   const canSeeHand = (id: number) => id === viewerId || room.publicHandPlayerIds.has(id);
   const viewer = snapshot.players.find(player => player.id === viewerId);
   const amountToCall = Math.max(0, (snapshot.currentBet || 0) - (viewer?.chipsInPot || 0));
@@ -757,7 +760,10 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
     lastRaiseSize: snapshot.lastRaiseSize,
     currentPlayerIndex: snapshot.currentPlayerIndex,
     currentPlayerId: currentPlayer?.id ?? null,
-    actionIndex: snapshot.publicHand?.actions.length ?? 0,
+    actionIndex: actions?.length ?? 0,
+    lastContribution: lastAction && lastAction.amount > 0
+      ? { playerId: lastAction.playerId, amount: lastAction.amount }
+      : undefined,
     amountToCall,
     blinds: snapshot.blinds,
     potBreakdown: room.game.getPotBreakdown(),
@@ -1722,9 +1728,7 @@ const handleMessage = (connection: ConnectionInfo, raw: string | object) => {
         const seatCount = normalizeSeatCount(payload.seatCount);
         const botCount = normalizeBotCount(seatCount, payload.botCount);
         // 建房缺省沿用大厅语义（普通 Talibus），不沿用「协议缺失按 simple 补齐」。
-        const botProfiles = payload.botProfiles === undefined
-          ? resizeBotProfiles(undefined, botCount)
-          : normalizeBotProfiles(payload.botProfiles, botCount);
+        const botProfiles = normalizeBotProfiles(payload.botProfiles, botCount);
         // 缺省、非法与非 Talibus+ 座位的记忆设置一律归一化为关闭。
         const memorySeats = normalizeMemorySeatsForProfiles(payload.memorySeats, botProfiles);
 

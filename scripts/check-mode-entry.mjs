@@ -36,8 +36,8 @@ async function newPage(viewport = { width: 667, height: 375 }) {
 }
 
 /** 模拟安卓 APK：原生平台 + LanHost 插件，但所有局域网调用都以权限拒绝失败。 */
-async function installApkRuntime(page) {
-  await page.addInitScript(() => {
+async function installApkRuntime(page, services = null) {
+  await page.addInitScript(services => {
     const calls = [];
     window.__lanHostCalls = calls;
     const deny = method => async () => {
@@ -59,6 +59,7 @@ async function installApkRuntime(page) {
           unpublishRoom: async () => {},
           discoverRooms: async () => {
             calls.push('discoverRooms');
+            if (services) return { services };
             const error = new Error('用户拒绝了局域网权限');
             error.code = 'LAN_PERMISSION_DENIED';
             throw error;
@@ -67,10 +68,22 @@ async function installApkRuntime(page) {
         }
       }
     };
-  });
+  }, services);
 }
 
 const settlement = page => page.getByRole('region', { name: '本手结算' });
+
+async function watchChips(page) {
+  await page.evaluate(() => {
+    window.__chipFlights = [];
+    const layer = document.querySelector('.poker-chip-flights');
+    new MutationObserver(records => {
+      for (const record of records) for (const chip of record.addedNodes) {
+        if (chip instanceof HTMLElement) window.__chipFlights.push(Number(chip.dataset.chipPlayer));
+      }
+    }).observe(layer, { childList: true });
+  });
+}
 
 /** 入口按钮必须能滚动到屏幕内、点到中心、且不小于 44px（手机与横屏都适用）。 */
 async function reachable(locator) {
@@ -150,13 +163,25 @@ try {
       await page.getByRole('button', { name: 'Fold', exact: true }).waitFor();
       await page.getByRole('button', { name: '返回入口', exact: true }).click();
       await page.getByTestId('mode-entry-create-room').click();
-      // 联机大厅沿用原有界面：不继承单机的 6 座 5 电脑设置，且没有牌桌。
+      assert.equal(await page.getByPlaceholder('例如 ABC12').count(), 0, '建房入口直接显示建房表单');
+      assert.equal(await page.getByRole('button', { name: '加入房间', exact: true }).count(), 0);
+      // 建房不继承单机的 6 座 5 电脑设置。
       await page.getByRole('button', { name: '创建房间', exact: true }).waitFor();
       assert.equal(await page.getByLabel('Seats', { exact: true }).inputValue(), '3', '联机大厅用默认 3 座');
       assert.equal(await page.getByLabel('Bots', { exact: true }).inputValue(), '1', '联机大厅用默认 1 电脑');
       assert.equal(await page.getByRole('region', { name: '本手结算' }).count(), 0);
       await page.getByRole('button', { name: '创建房间', exact: true }).click();
       await page.getByText(/系统拒绝了局域网权限/).waitFor({ timeout: 10_000 });
+      await page.getByRole('button', { name: '返回入口', exact: true }).click();
+      await page.getByTestId('mode-entry-join-room').click();
+      const codeInput = page.getByPlaceholder('例如 ABC12');
+      await codeInput.fill('ABC12');
+      assert.equal(await page.getByLabel('Seats', { exact: true }).count(), 0, '加入入口不显示建房设置');
+      await page.getByRole('button', { name: '搜索局域网牌桌', exact: true }).click();
+      await page.getByText(/系统拒绝了局域网权限/).waitFor();
+      await page.getByRole('button', { name: '返回入口', exact: true }).click();
+      await page.getByTestId('mode-entry-join-room').click();
+      assert.equal(await page.getByPlaceholder('例如 ABC12').inputValue(), '', '重进加入时房间号为空');
       await page.getByRole('button', { name: '返回入口', exact: true }).click();
       await page.getByTestId('mode-entry-solo').click();
       await page.getByLabel('Seats', { exact: true }).selectOption('2');
@@ -167,6 +192,56 @@ try {
       console.log('PASS apk-solo-to-lobby-isolated: 单机不污染联机大厅，权限拒绝提示可操作，回单人仍可开局');
     } finally {
       await page.close();
+    }
+  }
+
+  // APK 模拟发现，真实 WebSocket 入座；发现结果须匹配输入的房间号。
+  {
+    const host = await newPage();
+    const guest = await newPage();
+    try {
+      await host.goto(onlineUrl);
+      await host.getByText('状态：在线', { exact: true }).waitFor();
+      await host.getByLabel('Bots', { exact: true }).selectOption('0');
+      await host.getByRole('button', { name: '创建房间', exact: true }).click();
+      const heading = host.getByText(/^房间 [A-Z0-9]+$/);
+      await heading.waitFor();
+      const code = (await heading.innerText()).split(' ')[1];
+      const target = new URL(process.env.WS_URL);
+      await installApkRuntime(guest, [
+        { host: target.hostname, port: Number(target.port), roomCode: 'WRONG' },
+        { host: target.hostname, port: Number(target.port), roomCode: code }
+      ]);
+      await guest.goto(onlineUrl);
+      await guest.getByTestId('mode-entry-join-room').click();
+      await guest.getByRole('textbox', { name: '加入房间号' }).fill(code.toLowerCase());
+      await guest.getByRole('button', { name: '搜索局域网牌桌' }).click();
+      assert.equal(await guest.getByRole('button', { name: /WRONG/ }).count(), 0);
+      await guest.getByRole('button', { name: new RegExp(code) }).click();
+      await guest.getByText('等待房主开始游戏...').waitFor();
+      await Promise.all([watchChips(host), watchChips(guest)]);
+      await host.getByRole('button', { name: 'Start Game' }).click();
+      const callOrFinish = page => page.getByRole('button', { name: /^Call /, disabled: false });
+      const caller = await Promise.any([host, guest].map(async page => {
+        await callOrFinish(page).waitFor({ timeout: 8000 });
+        return page;
+      }));
+      assert.deepEqual(await host.evaluate(() => window.__chipFlights), [], 'blinds do not animate');
+      assert.deepEqual(await guest.evaluate(() => window.__chipFlights), [], 'blinds do not animate for remote viewers');
+      await callOrFinish(caller).click();
+      await Promise.all([host, guest].map(page => page.waitForFunction(() => window.__chipFlights.length > 0)));
+      const hostFlights = await host.evaluate(() => window.__chipFlights);
+      assert.equal(hostFlights.length, 1);
+      assert.deepEqual(await guest.evaluate(() => window.__chipFlights), hostFlights, 'both viewers animate the same accepted contribution once');
+      await guest.reload();
+      await guest.getByTestId('mode-entry-resume-session').click();
+      await watchChips(guest);
+      await guest.getByText(/已回到原座位/).waitFor();
+      assert.deepEqual(await guest.evaluate(() => window.__chipFlights), [], 'the first resumed snapshot does not replay the call');
+      results.push({ name: 'apk-discovery-to-seat', matched: true, wsJoined: true });
+      console.log('PASS apk-discovery-to-seat: 匹配房间号，选中后实际连接入座');
+    } finally {
+      await Promise.all([host.close(), guest.close()]);
     }
   }
 
@@ -189,7 +264,7 @@ try {
       assert.equal(await resume.getAttribute('data-recommended'), 'true', '有可恢复会话时优先推荐继续');
       await resume.click();
       // 连的是播种的房主地址；该会话在服务端不存在，因此按「会话过期」回到大厅并给出提示。
-      await page.getByRole('button', { name: '创建房间', exact: true }).waitFor({ timeout: 20_000 });
+      await page.getByPlaceholder('例如 ABC12').waitFor({ timeout: 20_000 });
       // 房间不存在走 `reason: 'room_ended'`，界面统一用 `describeRoomEnd` 的文案
       // （「原桌已结束。请用房主的新房间号或新链接加入新桌。」）。这里匹配语义而不是
       // 逐字文案：房间结束/凭据失效都必须把玩家带回大厅并说明原因。
@@ -225,6 +300,21 @@ try {
   {
     const page = await newPage();
     try {
+      await page.addInitScript(() => {
+        window.__decodedChipSound = false;
+        window.__chipSounds = 0;
+        const originalDecode = AudioContext.prototype.decodeAudioData;
+        AudioContext.prototype.decodeAudioData = async function (...args) {
+          const buffer = await originalDecode.apply(this, args);
+          window.__decodedChipSound = true;
+          return buffer;
+        };
+        const originalStart = AudioBufferSourceNode.prototype.start;
+        AudioBufferSourceNode.prototype.start = function (...args) {
+          window.__chipSounds++;
+          return originalStart.apply(this, args);
+        };
+      });
       await page.goto(soloUrl);
       await page.getByText('单机模式', { exact: true }).waitFor();
       assert.equal(await page.getByTestId('mode-entry').count(), 0, '浏览器单机也不出现入口页');
@@ -232,8 +322,13 @@ try {
       await page.getByLabel('Bots', { exact: true }).selectOption('1');
       await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
       await page.getByRole('button', { name: 'Start Game', exact: true }).click();
-      await page.getByRole('button', { name: 'Fold', exact: true }).waitFor();
-      await page.getByRole('button', { name: 'Fold', exact: true }).click();
+      await watchChips(page);
+      await page.waitForFunction(() => window.__decodedChipSound);
+      await page.getByRole('button', { name: /^Call /, disabled: false }).click();
+      await page.waitForFunction(() => window.__chipFlights.includes(0) && window.__chipSounds > 0);
+      assert.equal(await page.evaluate(() => window.__chipFlights.filter(id => id === 0).length), 1);
+      await page.getByRole('button', { name: 'Fold', exact: true, disabled: false }).or(settlement(page)).first().waitFor();
+      if (!(await settlement(page).isVisible())) await page.getByRole('button', { name: 'Fold', exact: true }).click();
       await settlement(page).waitFor({ timeout: 20_000 });
       await page.screenshot({ path: `${output}/browser-solo.png` });
       results.push({ name: 'browser-solo-unchanged', picker: false, settle: true });

@@ -3,7 +3,8 @@ import { Player } from './Player';
 import { Controls } from './Controls';
 import { Card } from './Card';
 import { TablePot } from './TablePot';
-import { RotateHint } from './RotateHint';
+import { PokerViewport } from './PokerViewport';
+import { ChipFlights, useChipFlights } from './ChipFlights';
 import { Card as CardType, HandResult } from './utils';
 import { SimpleGameAdapter, type BotDecisionRecord, type BotDecisionSource, type HumanSuggestion, type TalibusStats } from '@/app/adapters/SimpleGameAdapter';
 import { SOLO_BOT_PROFILE_LABELS, getBotProfileLabel, type BotProfileId, normalizeBotProfileId, resizeBotProfiles } from '@/app/ai/config/aiProfiles';
@@ -14,7 +15,7 @@ import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot
 import { ACTION_LABELS, formatActionAmount, getTalibusMemoryBadge, getTalibusMemoryFacts, getTalibusMemoryPairFact, getTalibusSearchBadge, getTalibusSearchFacts, type TalibusPlayerNameResolver } from './talibusSearchDisplay';
 import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
-import { Trophy, Coins } from 'lucide-react';
+import { Trophy } from 'lucide-react';
 
 const { Hand } = pokersolver;
 
@@ -57,12 +58,6 @@ interface PlayerState {
   chipsInPot?: number;
   isDealer?: boolean;
   seatIndex: number;
-}
-
-interface FlyingChip {
-  id: string;
-  fromX: number;
-  fromY: number;
 }
 
 interface GameStateData {
@@ -132,15 +127,6 @@ const getSeatPositions = (seatCount: number): SeatPosition[] => {
 const getPositionByIndex = (index: number, seatCount: number): SeatPosition => {
   const positions = getSeatPositions(seatCount);
   return positions[index] || 'bottom';
-};
-
-const POSITION_COORDS = {
-  bottom: { x: 0, y: 300 },
-  'top-left': { x: -350, y: -200 },
-  'top-right': { x: 350, y: -200 },
-  top: { x: 0, y: -250 },
-  left: { x: -400, y: 0 },
-  right: { x: 400, y: 0 }
 };
 
 const toSolverCard = (card: CardType) => {
@@ -447,7 +433,7 @@ export const SoloPokerGame: React.FC = () => {
   const [winnerIds, setWinnerIds] = useState<number[]>([]);
   const [isSplitPot, setIsSplitPot] = useState(false);
   const [handResults, setHandResults] = useState<HandResult[]>([]);
-  const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
+  const { flights, observe: observeChips, reset: resetChips, remove: removeChip } = useChipFlights();
   const [decisionPlayerId, setDecisionPlayerId] = useState<number | null>(null);
   const [handDecisionsOpen, setHandDecisionsOpen] = useState(false);
 
@@ -489,7 +475,14 @@ export const SoloPokerGame: React.FC = () => {
   useEffect(() => {
     const adapter = adapterRef.current;
     if (!adapter) return;
+    observeChips(0, 0);
     adapter.setOnUpdate(next => {
+      if (next.stage === 'idle') {
+        resetChips();
+        observeChips(0, 0);
+      } else {
+        observeChips(next.handNumber, next.handActions.length, next.handActions[next.handActions.length - 1]);
+      }
       setGameState(normalizeAdapterState(next));
       setBotProfiles(next.botProfiles ?? []);
       setMemorySeats(next.memorySeats ?? []);
@@ -646,29 +639,6 @@ export const SoloPokerGame: React.FC = () => {
     });
   }, [playersWithSeat, seatCount]);
 
-  const animateBet = (position: PlayerState['position']) => {
-    const id = Math.random().toString(36).slice(2, 11);
-    const coords = POSITION_COORDS[position];
-    setFlyingChips(prev => [...prev, { id, fromX: coords.x, fromY: coords.y }]);
-
-    setTimeout(() => {
-      setFlyingChips(prev => prev.filter(c => c.id !== id));
-    }, 1000);
-  };
-
-  const addToPotAnimation = (sourcePosition?: PlayerState['position']) => {
-    if (sourcePosition) {
-      animateBet(sourcePosition);
-      return;
-    }
-
-    legacyPlayers.forEach(p => {
-      if (p.isActive && p.id !== 0) {
-        setTimeout(() => animateBet(p.position), Math.random() * 500);
-      }
-    });
-  };
-
   const displayPot = gameState.stage === 'showdown'
     ? gameState.showdownSummary?.totalPot ?? gameState.pot ?? 0
     : gameState.pot ?? 0;
@@ -759,7 +729,7 @@ export const SoloPokerGame: React.FC = () => {
   const fallbackReason = lastTalibusDecision && lastTalibusDecision.source !== 'talibus' ? lastTalibusDecision.reason : undefined;
 
   return (
-    <div className="poker-game" data-stage={gameState.stage}>
+    <PokerViewport stage={gameState.stage}>
       <div className="poker-stage" aria-label="牌桌区域">
       {gameState.stage !== 'idle' && (
         <div className="poker-god-view">
@@ -822,25 +792,8 @@ export const SoloPokerGame: React.FC = () => {
             </div>
           </div>
 
-          <div className="absolute inset-0 pointer-events-none overflow-hidden rounded-[60px] md:rounded-[150px]">
-            <AnimatePresence>
-              {flyingChips.map(chip => (
-                <motion.div
-                  key={chip.id}
-                  initial={{ x: chip.fromX, y: chip.fromY, opacity: 0, scale: 0.5 }}
-                  animate={{ x: 0, y: 0, opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.5 }}
-                  transition={{ duration: 0.6, ease: 'backOut' }}
-                  className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2"
-                >
-                  <div className="w-8 h-8 rounded-full border-4 border-dashed border-white/50 bg-blue-600 shadow-lg flex items-center justify-center text-[10px] font-bold text-white">
-                    <Coins className="w-4 h-4" />
-                  </div>
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          </div>
         </div>
+        <ChipFlights flights={flights} remove={removeChip} />
 
         {seatPositions.map((position, seatId) => {
           const player = playersBySeat.get(seatId);
@@ -852,6 +805,7 @@ export const SoloPokerGame: React.FC = () => {
             <div
               key={`seat-${seatId}`}
               data-position={position}
+              data-chip-seat={player?.id}
               className={decision ? 'poker-seat poker-seat-clickable' : 'poker-seat'}
               onClick={decision ? () => setDecisionPlayerId(decision.playerId) : undefined}
             >
@@ -1151,7 +1105,6 @@ export const SoloPokerGame: React.FC = () => {
       )}
       {gameState.stage !== 'idle' && (
         <div className="poker-action-zone" aria-label="玩家操作区">
-          <RotateHint />
           {gameState.stage !== 'showdown' && (
             <Controls
               onFold={handleFold}
@@ -1518,7 +1471,7 @@ export const SoloPokerGame: React.FC = () => {
           </div>
         </div>
       )}
-    </div>
+    </PokerViewport>
   );
 };
 

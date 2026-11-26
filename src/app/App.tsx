@@ -53,7 +53,7 @@ export default function App() {
 
   const gameplay = screen === 'solo'
     ? <SoloPokerGame key={`solo-${session.session}`} />
-    : <IntegratedPokerGame key={`online-${session.session}`} initialConnectionTarget={session.resumeTarget} />;
+    : <IntegratedPokerGame key={`online-${session.session}`} entryIntent={session.onlineIntent} initialConnectionTarget={session.resumeTarget} />;
 
   // 浏览器路径保持改动前的 DOM 与布局：同一层容器，不额外插入栏位。
   if (!isApk) {

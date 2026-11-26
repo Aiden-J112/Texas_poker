@@ -173,3 +173,10 @@
 ### 9.5 Skill 建议
 - 暂不建议新建独立 Skill。先在现有流程中固化“联机故障排查清单”（端口占用、WS 握手、脚本差异、前端连接状态机）。
 - 当同类问题复发 >= 3 次，再沉淀为专用 Skill（收益更高）。
+
+## 2026-11-26：安卓首版交互改进
+
+- [#45](https://github.com/Aiden-J112/Texas_poker/issues/45) 和 [#52](https://github.com/Aiden-J112/Texas_poker/issues/52)：移除横屏提示，手机触屏使用紧凑布局。双指缩放同一块牌桌与操作区，缩放与旋转不重新挂载牌局。
+- [#53](https://github.com/Aiden-J112/Texas_poker/issues/53)：APK 按入口直接显示对应表单。搜房选择结果后连接指定房主并入座，有匹配凭据时恢复原座位。
+- [#54](https://github.com/Aiden-J112/Texas_poker/issues/54)：新桌、新增和联机请求缺省的电脑档位统一采用 Talibus+；对手记忆默认关闭。
+- [#55](https://github.com/Aiden-J112/Texas_poker/issues/55)：单机与联机从裁决后的公开行动识别实际筹码投入，从对应座位飞向底池并播放本地音效。联机首次同步只建立基线。

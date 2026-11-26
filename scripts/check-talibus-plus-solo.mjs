@@ -33,9 +33,9 @@ try {
 
     const strategyOptions = await page.getByLabel('Bot 1 策略').locator('option').allInnerTexts();
     assert.deepEqual(strategyOptions, ['简单', 'Jax', 'Talibus', 'Talibus+']);
-    // 默认档位必须还是普通 Talibus，Talibus+ 只能手动选择。
-    assert.equal(await page.getByLabel('Bot 1 策略').inputValue(), 'talibus');
-    assert.equal(await page.getByLabel('Bot 2 策略').inputValue(), 'talibus');
+    // 新桌默认 Talibus+，后续手动切到普通 Talibus 做对照。
+    assert.equal(await page.getByLabel('Bot 1 策略').inputValue(), 'talibus-plus');
+    assert.equal(await page.getByLabel('Bot 2 策略').inputValue(), 'talibus-plus');
 
     const showdown = page.getByRole('region', { name: '本手结算', exact: true });
     const humanAction = page.getByRole('button', {
@@ -87,7 +87,8 @@ try {
       await page.getByTestId('god-view-toggle').click();
     };
 
-    // 第一段：默认两档 Talibus 同桌，不应出现任何 Talibus+ 搜索痕迹。
+    // 第一段：明确选普通 Talibus，同桌不应出现 Talibus+ 搜索痕迹。
+    await page.getByLabel('全部设为', { exact: true }).selectOption('talibus');
     await playToShowdown(true);
     assert.equal(await plusSeats.count(), 0);
     assert.equal(await plainSeats.count(), 2);
@@ -104,7 +105,7 @@ try {
       assert(text.includes('Talibus'));
       assert(!text.includes('Talibus+'));
       await assertNoOverflow(drawer);
-      await page.screenshot({ path: `${output}/${screenshot}-default-talibus.png` });
+      await page.screenshot({ path: `${output}/${screenshot}-plain-talibus.png` });
       await closeDrawer(drawer);
     }
 

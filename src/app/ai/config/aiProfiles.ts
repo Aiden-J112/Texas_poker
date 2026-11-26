@@ -21,7 +21,7 @@ export const SOLO_BOT_PROFILE_LABELS: Record<BotProfileId, string> = BOT_PROFILE
 export const getBotProfileLabel = (profileId: BotProfileId): string =>
   SOLO_BOT_PROFILE_LABELS[profileId];
 
-const DEFAULT_FIRST_BOT_PROFILE: BotProfileId = 'talibus';
+const DEFAULT_BOT_PROFILE: BotProfileId = 'talibus-plus';
 
 /** Talibus seats keep Jax as the rule-based fallback. */
 export const getRuleProfileId = (profileId: BotProfileId): AIProfileId =>
@@ -114,14 +114,13 @@ const getStrongestBotProfile = (
 );
 
 /**
- * Solves the lobby default for each bot slot: the first bot is Talibus, later slots inherit
- * the strongest existing slot. Existing selections keep their order.
+ * Keep existing selections and fill each new seat with the shared lobby default.
  */
 export const resizeBotProfiles = (profiles: readonly BotProfileId[] | undefined, botCount: number): BotProfileId[] => {
   const count = Math.max(0, Math.floor(botCount));
   const next = (profiles ?? []).slice(0, count).map(profile => normalizeBotProfileId(profile));
   while (next.length < count) {
-    next.push(next.length === 0 ? DEFAULT_FIRST_BOT_PROFILE : getStrongestBotProfile(next));
+    next.push(DEFAULT_BOT_PROFILE);
   }
   return next;
 };
@@ -160,13 +159,13 @@ export const applySeatCountChange = (
 };
 
 /**
- * 协议归一化：缺失、非法与非 Talibus+ 的座位保持原档位（缺省 simple），
- * 只有 `talibus-plus` 会被保留——联机与单机共用同一套档位。
+ * 协议归一化：缺失的座位使用大厅默认值，非法的显式值回退到 simple。
  */
 export const normalizeBotProfiles = (value: unknown, botCount: number): BotProfileId[] =>
   Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) =>
-    normalizeBotProfileId(
-      Array.isArray(value) && typeof value[index] === 'string' ? value[index] : undefined));
+    Array.isArray(value) && index in value
+      ? normalizeBotProfileId(value[index])
+      : DEFAULT_BOT_PROFILE);
 
 /** Solo suggestions never drop below Jax, even when every bot is simple. */
 export const getSuggestionProfileId = (profiles: readonly BotProfileId[]): BotProfileId => {

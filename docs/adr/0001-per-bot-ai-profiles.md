@@ -2,6 +2,8 @@
 
 **Status**: accepted（2026-11-12）
 
+> [#54](https://github.com/Aiden-J112/Texas_poker/issues/54) 更新了默认档位：新建牌桌及新增未配置的 Bot 座位统一使用 Talibus+，请求中缺省的档位采用相同默认。以下保留原始决策。
+
 ## 背景
 
 单机与联机的牌桌原先只有一个整桌共用的 `botProfile`，所有电脑玩家使用同一档位。玩家需要给同一桌的不同电脑玩家分配不同档位（简单 / Jax / Talibus），且两种模式行为一致。

@@ -8,7 +8,7 @@
 
 ## 决策
 
-- 联机与单机共用同一套档位与开关语义：`botProfiles` 保留 `talibus-plus`，不再在协议层剥离；`memorySeats` 与 `botProfiles` 同序，只对 Talibus+ 座位可能为真。新建房间仍默认全桌普通 Talibus、记忆全部关闭。
+- 联机与单机共用同一套档位与开关语义：`botProfiles` 保留 `talibus-plus`，不再在协议层剥离；`memorySeats` 与 `botProfiles` 同序，只对 Talibus+ 座位可能为真。新建房间及新增未配置的 Bot 座位默认 Talibus+（[#54](https://github.com/Aiden-J112/Texas_poker/issues/54)），记忆全部关闭。
 - 服务端是唯一权威：`create_room` 与 `configure_room` 都接收并归一化 `memorySeats`，缺省、非法与非 Talibus+ 座位一律归一化为关闭，客户端送来的开关不被直接信任。配置消息省略整个 `memorySeats` 字段时视为全部关闭，不回退旧值——避免客户端漏传时静默保留上一次的开关。
 - 开局后档位与记忆开关一并锁定，服务端拒绝修改并按原样保留；大厅与牌桌只同步档位与开关状态，不同步搜索明细、决策记录或上帝视角。
 - 改变座位数时，电脑数量、档位与记忆开关一并收敛到新座位允许的范围（电脑最多 `seatCount - 1` 个）。界面显示与实际开局配置必须一致，不能留下「显示 0 个电脑却带着旧配置开局」的错位。

@@ -30,12 +30,13 @@ const expect = (actual: any) => ({
 });
 
 describe('SimpleGameAdapter per-slot bot profiles', () => {
-  test('defaults every bot slot to Talibus and exposes seat mappings', () => {
+  test('defaults every bot slot to Talibus+ and exposes seat mappings', () => {
     const adapter = new SimpleGameAdapter();
     const initial = adapter.getCurrentState();
-    expect(initial.botProfiles).toEqual(['talibus', 'talibus']);
-    expect(initial.players.find(player => player.id === 1)?.botProfile).toBe('talibus');
-    expect(initial.players.find(player => player.id === 2)?.botProfile).toBe('talibus');
+    expect(initial.botProfiles).toEqual(['talibus-plus', 'talibus-plus']);
+    expect(initial.memorySeats).toEqual([false, false]);
+    expect(initial.players.find(player => player.id === 1)?.botProfile).toBe('talibus-plus');
+    expect(initial.players.find(player => player.id === 2)?.botProfile).toBe('talibus-plus');
     expect(initial.players.find(player => player.id === 0)?.botProfile).toBe(undefined);
   });
 
@@ -54,19 +55,19 @@ describe('SimpleGameAdapter per-slot bot profiles', () => {
     expect(state.players.find(player => player.id === 3)?.botProfile).toBe('simple');
   });
 
-  test('first bot from an empty table defaults to Talibus and later slots inherit the strongest', () => {
+  test('empty and newly added seats default to Talibus+', () => {
     const adapter = new SimpleGameAdapter();
     adapter.configurePlayers({ seatCount: 4, botCount: 0 });
     expect(adapter.getCurrentState().botProfiles).toEqual([]);
 
     adapter.configurePlayers({ seatCount: 4, botCount: 1 });
-    expect(adapter.getCurrentState().botProfiles).toEqual(['talibus']);
+    expect(adapter.getCurrentState().botProfiles).toEqual(['talibus-plus']);
 
     adapter.configurePlayers({ seatCount: 4, botCount: 3 });
-    expect(adapter.getCurrentState().botProfiles).toEqual(['talibus', 'talibus', 'talibus']);
+    expect(adapter.getCurrentState().botProfiles).toEqual(['talibus-plus', 'talibus-plus', 'talibus-plus']);
   });
 
-  test('reconfiguring without profiles restores the default all-Talibus slots', () => {
+  test('reconfiguring without profiles restores the default all-Talibus+ slots', () => {
     const adapter = new SimpleGameAdapter();
     adapter.configurePlayers({
       seatCount: 4,
@@ -74,10 +75,10 @@ describe('SimpleGameAdapter per-slot bot profiles', () => {
       botProfiles: ['simple', 'jax', 'simple']
     });
     adapter.configurePlayers({ seatCount: 4, botCount: 3 });
-    expect(adapter.getCurrentState().botProfiles).toEqual(['talibus', 'talibus', 'talibus']);
+    expect(adapter.getCurrentState().botProfiles).toEqual(['talibus-plus', 'talibus-plus', 'talibus-plus']);
   });
 
-  test('new slots after shrinking inherit the strongest remaining profile', () => {
+  test('new slots after shrinking keep the other profiles and use Talibus+', () => {
     const adapter = new SimpleGameAdapter();
     adapter.configurePlayers({
       seatCount: 4,
@@ -97,6 +98,6 @@ describe('SimpleGameAdapter per-slot bot profiles', () => {
       botCount: 3,
       botProfiles: adapter.getCurrentState().botProfiles
     });
-    expect(adapter.getCurrentState().botProfiles).toEqual(['simple', 'jax', 'jax']);
+    expect(adapter.getCurrentState().botProfiles).toEqual(['simple', 'jax', 'talibus-plus']);
   });
 });

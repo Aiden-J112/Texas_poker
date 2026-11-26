@@ -32,7 +32,7 @@ export function TablePot({ total, layers = [], players }: TablePotProps) {
   const amounts = getFormedPotAmounts(layers, players);
 
   return (
-    <div className="bg-black/40 px-6 py-2 rounded-full border border-yellow-500/30 backdrop-blur-md z-20 max-w-full">
+    <div data-chip-pot className="bg-black/40 px-6 py-2 rounded-full border border-yellow-500/30 backdrop-blur-md z-20 max-w-full">
       <div className="text-yellow-400 font-bold text-lg md:text-xl flex justify-center items-center gap-2">
         <span>Pot:</span>
         <span>${total}</span>
