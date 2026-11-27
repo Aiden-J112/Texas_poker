@@ -100,6 +100,9 @@
 ## 6. 局域网入口
 
 - 房主 APK 在同一端口同时提供网页与 `/ws`，浏览器打开 `http://<房主IP>:<端口>/` 后与 `ws://<房主IP>:<端口>/ws` 同源连接。
+- 房主分享的二维码与「复制链接」指向邀请链接 `http://<房主IP>:<端口>/?room=<房间号>`（#56）。浏览器读到 `room` 参数后直接入座，不再要求玩家二次输入；邀请**不携带**重连凭据。
+- 入座成功或失败后都会清掉地址栏里的 `room` 参数：成功后刷新按本机保存的会话回原座位，失败后房间号保留在输入框里供手动重试。纯计算（生成、解析、失败文案）在 `src/app/online/invite.ts`，读写地址栏的副作用在 `src/app/online/inviteLocation.ts`。
+- 失败原因来自既有校验，前端只翻译不改判据：服务端 `join_room` 的 `Room not found.`／`Room is full.`／已开局拒绝、`resume_session` 的 `session_expired`，以及传输层断开（`{ kind: 'network' }`）。三种提示都保留「手动输入房间号加入」与「向房主索取新邀请」两条出路。
 - APK 客人通过 NSD 输入房间号搜索，得到 `{ host, port }` 后连 `ws://<host>:<port>/ws`。
 - 首版使用明文 HTTP/WS，**不提供传输加密**；保护范围、候选方案取舍与实测证据见
   [首版局域网传输保护与配对决策](transport-protection-decision.md)。

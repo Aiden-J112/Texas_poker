@@ -1,0 +1,223 @@
+﻿import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { chromium, type BrowserContext, type Page } from 'playwright';
+import { createPokerServer } from '../server/createPokerServer';
+
+/**
+ * #56 邀请直入的浏览器层证据。
+ *
+ * 房主分享的二维码与「复制链接」都指向 `/?room=<房间号>`。这里用同一个
+ * 联机服务同时扮演房主网页与邀请地址，验证玩家真正会走的路径：
+ * 打开邀请 → 直接入座（不点「加入房间」）→ 刷新或重复打开恢复原座位；
+ * 房间不存在／已满／已开局时给出可继续操作的提示，手动加入与普通地址仍可用。
+ *
+ * 每个玩家一个浏览器上下文（= 一台设备）：localStorage 不跨上下文共享，
+ * 因此「同一台手机再打开一次邀请」用同一上下文的新页面来模拟。
+ *
+ * 原生 NSD 与真机扫码不在本脚本范围，见 docs/android-apk。
+ */
+const output = process.env.INVITE_JOIN_OUTPUT || 'output/playwright/invite-join';
+await fs.mkdir(output, { recursive: true });
+const poker = createPokerServer({ stageTransitionDelayMs: 25 });
+
+const SESSION_KEY = 'texaspoker.online.session.v1';
+
+const readSession = (page: Page) => page.evaluate(key =>
+  JSON.parse(localStorage.getItem(key) ?? 'null') as {
+    code: string;
+    playerId: number;
+    sessionId: string;
+    wsUrl?: string;
+  } | null, SESSION_KEY);
+
+const inviteUrl = (base: string, code: string) => `${base}?room=${code}`;
+
+const roomHeading = (page: Page, code: string) => page.getByText(`房间 ${code}`, { exact: true });
+
+const resumedNotice = (page: Page) =>
+  page.getByText('已回到原座位，从下一手可参加的牌开始。').waitFor();
+
+const NEXT_STEPS = /可以手动输入房间号加入，或向房主索取新邀请链接/;
+
+/**
+ * 一台设备 = 一个浏览器上下文。
+ *
+ * localStorage 不跨上下文共享，所以「同一台手机再打开一次邀请」
+ * 必须用同一上下文的新页面来模拟。
+ */
+async function openDevice(browser: Browser, errors: string[]): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(15_000);
+  page.on('pageerror', error => errors.push(error.message));
+  return { context, page };
+}
+
+/** 房主：打开普通地址，建房并返回房间号。 */
+async function hostRoom(page: Page, url: string, options: { bots?: number; seats?: number } = {}) {
+  await page.goto(url);
+  await page.getByText('状态：在线', { exact: true }).waitFor();
+  if (options.seats) await page.getByLabel('Seats', { exact: true }).selectOption(String(options.seats));
+  if (options.bots !== undefined) await page.locator('#bot-count').selectOption(String(options.bots));
+  await page.getByRole('button', { name: '创建房间' }).click();
+  await page.getByRole('button', { name: '复制房间号' }).waitFor();
+  const hosted = await readSession(page);
+  assert.ok(hosted, '房主建房后应保存会话');
+  return hosted.code;
+}
+
+try {
+  await new Promise<void>(resolve => poker.server.listen(0, '127.0.0.1', resolve));
+  const address = poker.server.address();
+  assert.ok(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}/`;
+  const wsUrl = `ws://127.0.0.1:${address.port}/ws`;
+  const browser = await chromium.launch({ headless: true, channel: process.env.BROWSER_CHANNEL || 'chrome' });
+  const errors: string[] = [];
+
+  try {
+    // 1) 邀请直入：打开带房间号的链接即入座，不需要点「加入房间」。
+    {
+      const host = await openDevice(browser, errors);
+      const guest = await openDevice(browser, errors);
+      try {
+        const code = await hostRoom(host.page, base, { bots: 0 });
+        await guest.page.goto(inviteUrl(base, code));
+        await roomHeading(guest.page, code).waitFor();
+        await guest.page.getByText('等待房主开始游戏...').waitFor();
+        const seated = await readSession(guest.page);
+        assert.ok(seated, '邀请直入后应保存会话');
+        assert.equal(seated.code, code);
+        assert.equal(seated.wsUrl, wsUrl, '会话要记住房主地址，刷新才能回原座位');
+        assert.equal(
+          new URL(guest.page.url()).searchParams.get('room'),
+          null,
+          '入座后要清掉地址栏里的邀请参数，刷新不再重复入座'
+        );
+        await host.page.getByText(/当前玩家：/).waitFor();
+        await guest.page.screenshot({ path: path.join(output, 'invite-seated.png') });
+
+        // 2) 刷新同一页：有本机同房同址的会话，恢复原座位而不是新建座位。
+        await guest.page.reload();
+        await resumedNotice(guest.page);
+        await roomHeading(guest.page, code).waitFor();
+        const resumed = await readSession(guest.page);
+        assert.ok(resumed);
+        assert.equal(resumed.playerId, seated.playerId, '刷新后必须回到原座位');
+        assert.notEqual(resumed.sessionId, seated.sessionId, '重连凭据每次轮换');
+
+        // 3) 同一台设备重复打开同一邀请（新标签页）：仍回原座位，不产生第二个座位。
+        //    同一座位只能有一条活跃连接，新页面接管后关掉它等于掉线保座，
+        //    所以收尾要回到原页面重连，再开局。
+        const reopened = await guest.context.newPage();
+        try {
+          await reopened.goto(inviteUrl(base, code));
+          await resumedNotice(reopened);
+          assert.equal((await readSession(reopened))?.playerId, seated.playerId, '重复打开邀请不应产生第二个座位');
+        } finally {
+          await reopened.close();
+        }
+        await guest.page.reload();
+        await resumedNotice(guest.page);
+        await host.page.getByRole('button', { name: 'Start Game' }).and(host.page.locator(':enabled')).waitFor();
+        // 4) 同桌打完一手，确认邀请入座的是真实座位而不是只显示了大厅。
+        //    谁先行动由牌局决定，因此对两端都等「可点的 Fold」，再由能行动的一端弃牌。
+        await host.page.getByRole('button', { name: 'Start Game' }).and(host.page.locator(':enabled')).click();
+        const foldable = (page: Page) => page.getByRole('button', { name: 'Fold', exact: true })
+          .and(page.locator(':enabled'));
+        const actor = await Promise.any([host.page, guest.page].map(async page => {
+          await foldable(page).waitFor({ timeout: 20_000 });
+          return page;
+        }));
+        await foldable(actor).click();
+        await host.page.getByRole('region', { name: '本手结算' }).waitFor({ timeout: 20_000 });
+        await guest.page.getByRole('region', { name: '本手结算' }).waitFor({ timeout: 20_000 });
+        console.log('PASS invite-seat: 邀请直入、刷新与重复打开都回到同一座位，并同桌打完一手');
+      } finally {
+        await Promise.all([host.context.close(), guest.context.close()]);
+      }
+    }
+
+    // 5) 房间不存在：给出可继续操作的提示，手动加入入口仍在。
+    {
+      const guest = await openDevice(browser, errors);
+      try {
+        await guest.page.goto(inviteUrl(base, 'ZZZZZ'));
+        await guest.page.getByText(/这桌已不存在或已结束（房间 ZZZZZ）/).waitFor();
+        await guest.page.getByText(NEXT_STEPS).waitFor();
+        assert.equal(new URL(guest.page.url()).searchParams.get('room'), null, '失败后也要清掉失效邀请');
+        // 房间号留在输入框里，玩家可以直接重试或改成正确的号码。
+        assert.equal(await guest.page.getByPlaceholder('例如 ABC12').inputValue(), 'ZZZZZ');
+        await guest.page.getByRole('button', { name: '加入房间' }).waitFor();
+        await guest.page.screenshot({ path: path.join(output, 'invite-room-missing.png') });
+        console.log('PASS invite-room-missing: 提示可手动加入，房间号保留');
+      } finally {
+        await guest.context.close();
+      }
+    }
+
+    // 6) 房间已满与已开局：两种原因要分开说，且都能换新邀请。
+    {
+      const host = await openDevice(browser, errors);
+      const first = await openDevice(browser, errors);
+      try {
+        // 2 座 0 电脑：房主 + 1 名客人即满。
+        const code = await hostRoom(host.page, base, { seats: 2, bots: 0 });
+        await first.page.goto(inviteUrl(base, code));
+        await roomHeading(first.page, code).waitFor();
+
+        const late = await openDevice(browser, errors);
+        try {
+          await late.page.goto(inviteUrl(base, code));
+          await late.page.getByText(/这桌已满（房间/).waitFor();
+          await late.page.getByText(NEXT_STEPS).waitFor();
+        } finally {
+          await late.context.close();
+        }
+
+        // 已开局：参与名单锁定，邀请入座必须被拒绝并说明原因。
+        await host.page.getByRole('button', { name: 'Start Game' }).click();
+        await first.page.getByRole('button', { name: 'Fold', exact: true }).waitFor({ timeout: 20_000 });
+        const during = await openDevice(browser, errors);
+        try {
+          await during.page.goto(inviteUrl(base, code));
+          await during.page.getByText(/这桌已开局，参与名单保持不变（房间/).waitFor();
+          await during.page.getByText(NEXT_STEPS).waitFor();
+        } finally {
+          await during.context.close();
+        }
+        await host.page.screenshot({ path: path.join(output, 'invite-full-and-started.png') });
+        console.log('PASS invite-full-and-started: 已满与已开局分别提示，均可继续操作');
+      } finally {
+        await Promise.all([host.context.close(), first.context.close()]);
+      }
+    }
+
+    // 7) 普通房主网页地址不带邀请：仍手动输号加入，行为不变。
+    {
+      const host = await openDevice(browser, errors);
+      const guest = await openDevice(browser, errors);
+      try {
+        const code = await hostRoom(host.page, base, { bots: 0 });
+        await guest.page.goto(base);
+        await guest.page.getByText('状态：在线', { exact: true }).waitFor();
+        assert.equal(await guest.page.getByPlaceholder('例如 ABC12').inputValue(), '', '普通地址不预置房间号');
+        assert.equal(await guest.page.getByText(/这桌/).count(), 0, '普通地址不应出现邀请失败提示');
+        await guest.page.getByPlaceholder('例如 ABC12').fill(code);
+        await guest.page.getByRole('button', { name: '加入房间' }).click();
+        await roomHeading(guest.page, code).waitFor();
+        console.log('PASS plain-host-url: 普通地址仍手动输号加入');
+      } finally {
+        await Promise.all([host.context.close(), guest.context.close()]);
+      }
+    }
+
+    assert.deepEqual(errors, [], '邀请场景无浏览器运行时报错');
+    console.log('邀请直入浏览器回归通过。');
+  } finally {
+    await browser.close();
+  }
+} finally {
+  await poker.close();
+}

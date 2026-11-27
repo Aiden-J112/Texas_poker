@@ -24,6 +24,7 @@
 | 当前电脑服务联机 | [联机部署指南](联机对战部署指南.md) | 当前 Node 服务的启动与部署；不代表安卓可独立开房 |
 | 安卓 APK 原型：构建与真机验证 | [APK 构建与真机验证](android-apk/apk-build-and-device-verification.md)、[LanHost 契约](android-apk/lan-host-bridge-contract.md)、[联机协议与重连](android-apk/online-reconnect-protocol.md) | 调试包构建步骤、插件接口、重连协议及真机试玩记录 |
 | APK 内模式入口（单人／建房／加入） | [APK 内模式入口](android-apk/apk-mode-entry.md) | 入口判定、单机不依赖局域网能力、单机与联机隔离；浏览器层验证命令 `npm run check:mode-entry` |
+| 邀请链接与二维码直入 | [联机协议与重连](android-apk/online-reconnect-protocol.md) 第 6 节、[APK 构建与真机验证](android-apk/apk-build-and-device-verification.md) 第 5.2 节 | 邀请只带房间号；规则在 `src/app/online/invite.ts`，验证命令 `npm run check:invite-join` |
 | 安卓正式签名与发布升级 | [正式签名 APK 与覆盖升级](android-apk/release-signing-and-upgrade.md) | 正式签名生成与保管、版本号递增、`npm run apk:release`、校验值与同签名覆盖升级 checklist |
 | 问题与历史修复证据 | [BUG 列表](迁移后存在的BUG列表.md) | 保存现象、根因、修复和原始验证；新任务状态由 GitHub Issues 维护 |
 | 本次自查修复设计 | [修复规格](游戏自查修复规格_2026-11-05.md) 与 [任务拆分](游戏自查修复任务拆分_2026-11-05.md) | 2026-11-06 已确认并发布，见规格 [#1](https://github.com/Aiden-J112/Texas_poker/issues/1) 及其五张子任务 |

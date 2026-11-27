@@ -1,11 +1,14 @@
 # 项目结构与阶段梳理（AI 维护版）
 
-> 版本：v2.37
-> 更新日期：2026-11-24（房主 120 秒宽限与六座大厅）
+> 版本：v2.39
+> 更新日期：2026-11-27（邀请链接与二维码浏览器直入）
 > 目标：在一次对话内让新进入的协作者快速理解“现在做什么、哪里改、要注意什么”。
 > 约定：本文件是当前状态与开发注意事项的“单点来源”，提交重要改动后要同步更新。
 
 ## 1. 当前在做什么（摘要）
+- 2026-11-27 [#56](https://github.com/Aiden-J112/Texas_poker/issues/56) 房主分享的二维码与复制链接改为邀请链接 `http://<房主IP>:<端口>/?room=<房间号>`，浏览器打开即入座，不再需要二次输入房间号。纯计算（生成、解析、失败文案）在 `src/app/online/invite.ts`，读写地址栏的副作用在 `src/app/online/inviteLocation.ts`，`share.ts` 只留二维码渲染与剪贴板；入座仍走既有 `join_room`／`resume_session`，服务端未改协议，邀请也不携带重连凭据。失败分「服务端拒绝」与「传输断开」两类，由 `describeInviteJoinError` 翻译成原因并保留房间号，手动加入与普通房主地址行为不变。`npm run check:invite-join` 用真实 WebSocket 覆盖直入、刷新与重复打开回座、房间不存在／已满／已开局三类提示与普通地址手动加入；真机扫码与断外网仍待 #51 验收。[协议第 6 节](android-apk/online-reconnect-protocol.md#6-局域网入口) · [浏览器层证据](android-apk/apk-build-and-device-verification.md#52-邀请链接直入的浏览器层证据56) · [BUG 记录](迁移后存在的BUG列表.md#分享链接不带房间号扫码后还要再输一次56)
+- 2026-11-25 安卓 APK 真机复测：K Pad 可单人游玩，并在同一 Wi-Fi 上主持手机和电脑同桌；客人退出返回和主动离桌后牌局仍可正常进行。房主在 120 秒宽限内切回可续打，K Pad 横竖屏与滚动复验通过。热点、断网冷启动、旧桌超时退出和正式签名验收待补。[真机复测](android-apk/apk-build-and-device-verification.md#2026-11-25-真机复测)
+- 2026-11-25 [#42](https://github.com/Aiden-J112/Texas_poker/issues/42) 集成验证修复：边池浏览器回归的点击等待偶发跨到下一手，`main` 在同样预热条件下复现。脚本改为短尝试后重新判断结算，并核对同手的权威派彩。[BUG 记录](迁移后存在的BUG列表.md#边池浏览器回归偶发读取下一手派彩42)
 - 2026-11-24 [#46](https://github.com/Aiden-J112/Texas_poker/issues/46) 房主切后台 120 秒宽限与旧桌重连收尾。规则新增第 8 节第 15 条。宽限是 **Hub 状态机**（`server/pokerHub.ts` 的 `hostGrace`），只在适配层声明 `hostGraceMs` 时启用：APK 房主传 120 000，电脑版联机服务不传，保持「房主断线即关桌」。暂停时记下 `pendingStageTransition` / `pendingNextHand` 剩余时间并清定时器、中止未执行的 Bot 轮次；恢复时按剩余时间重排并从同一行动点续打，不重放动作、不重复扣款。原生 `LanHostPlugin` 退到后台**不再停止监听**（一停监听客人立刻断线、NSD 也不再广播房间号），改为上报 `appState` 事件（`{ foreground }`），是否暂停由 Hub 决定，原生仍不解析牌局消息。`room_closed` 带 `reason`（`host_left` / `host_timeout`），客人据此显示不同结束文案并退回加入页；进程被杀时按最后下发的 `awaitingHostDeadline` 自行收尾。新增 `tests/hostGrace.lanHost.test.ts` 12 组验收，含「电脑版联机保持旧行为」。[规则第 8 节](德州扑克流程与行为逻辑规范.md#8-连续开手零筹码与留座观看) · [协议 5.1](android-apk/online-reconnect-protocol.md) · [桥接契约](android-apk/lan-host-bridge-contract.md)
 - 2026-11-24 [#47](https://github.com/Aiden-J112/Texas_poker/issues/47) 六座大厅与混合牌桌连续对局：座位上限 6，纯真人桌与真人＋电脑混合桌共用同一套座位表（`joinOrder` 真人在前、电脑按 Bot 槽位在后），大厅 `room_state` 的 `seatIndex` 与开局 `game_state` 的座位逐座一致。补掉一处真实缺陷：`configure_room` 原先允许把座位数改到小于已在桌真人数，会留下「3 人坐 2 座」且永远无法开局的房间；现在服务端回 `error` 并保留原配置（`server/pokerHub.ts` 的 `humanCount > seatCount` 分支），大厅下拉与电脑上限也按真人数收敛（`clampBotCountForHumans`，`applySeatCountChange` 新增 `humanCount` 参数）。新增 `tests/sixSeatTable.ws.test.ts` 六组真实 WebSocket 验收：六座大厅/开局座位一致与配置收敛、3 真人＋3 电脑连打三手（公共状态一致、逐端底牌不泄漏、6000 筹码守恒、档位按槽位生效）、6 真人连打两手、六座客人掉线（当手弃牌→其余继续→离线跳过发牌与盲注→原凭据回座并从下一手参与）、已全下客人掉线保留结算资格、重复 `requestId` 只扣款一次。[规则第 8 节](德州扑克流程与行为逻辑规范.md#8-连续开手零筹码与留座观看) · [协议](android-apk/online-reconnect-protocol.md)
 - 2026-11-24 安卓 APK 真机首测：K Pad 与 1 名电脑玩家开房，iPhone 扫码入座、实际游玩并在掉线重连后参加下一手。K Pad 分享界面房间号裁切，房主切后台后重开时 iPhone 仍停留在旧桌的重连提示，均待排查。[真机试玩](android-apk/apk-build-and-device-verification.md#2026-11-24-真机试玩)
@@ -179,6 +182,7 @@
 - [#45](https://github.com/Aiden-J112/Texas_poker/issues/45) 和 [#52](https://github.com/Aiden-J112/Texas_poker/issues/52)：移除横屏提示，手机触屏使用紧凑布局。双指缩放同一块牌桌与操作区，缩放与旋转不重新挂载牌局。
 - [#53](https://github.com/Aiden-J112/Texas_poker/issues/53)：APK 按入口直接显示对应表单。搜房选择结果后连接指定房主并入座，有匹配凭据时恢复原座位。
 - [#54](https://github.com/Aiden-J112/Texas_poker/issues/54)：新桌、新增和联机请求缺省的电脑档位统一采用 Talibus+；对手记忆默认关闭。
-- [#55](https://github.com/Aiden-J112/Texas_poker/issues/55)：单机与联机从裁决后的公开行动识别实际筹码投入，从对应座位飞向底池并播放本地音效。联机首次同步只建立基线。
+- [#55](https://github.com/Aiden-J112/Texas_poker/issues/55)：单机与联机从裁决后的公开行动识别实际筹码投入，从对应座位飞向底池并播放本地音效。联机首次同步只建立基线。2026-11-27 按用户试听结论换成陶瓷材质音色，并按下注额分级：一次投入按大盲倍数选 1–5 击的音效，规则在 `src/app/components/poker/chipSoundTier.ts`（1 BB→1 击、等比切分、20 BB→5 击）；`npm run check:chip-sound` 验证真实页面里 1 大盲跟注落第 1 档、All-in 995 筹码落第 5 档，以及音频不可用时仍能打牌。
+- [#56](https://github.com/Aiden-J112/Texas_poker/issues/56)：房主二维码与「复制链接」改为邀请链接 `/?room=<房间号>`，浏览器打开即入座。生成、解析与失败文案在 `src/app/online/invite.ts`（纯函数，`tests/inviteLink.test.ts` 覆盖），读写地址栏在 `src/app/online/inviteLocation.ts`，`share.ts` 只做二维码渲染与剪贴板。入座仍走 `join_room`／`resume_session`，服务端协议与房间校验未改；邀请不携带重连凭据。入座后清掉地址栏参数，刷新按本机会话回原座位；失败时保留房间号并提示「可以手动输入房间号加入，或向房主索取新邀请链接」。`npm run check:invite-join` 覆盖直入、刷新与重复打开回座、房间不存在／已满／已开局三类提示，以及普通房主地址仍手动输号加入。
 
 真机待验：K Pad 与安卓手机横竖屏双指缩放、重置和控制区可达性，APK 搜房间号后的实际入座，单机与联机筹码动作的实际听感。Talibus+ 用 K Pad 多电脑桌分别记录单次电脑行动耗时和轮回到真人的总等待。

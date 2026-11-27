@@ -22,6 +22,8 @@ export const browserSteps = [
   ['横屏与顶部裁切', ['--import', 'tsx', 'scripts/run-landscape.ts']],
   // 浏览器经房主网页加入与刷新后重连（Issue #41 的可自动化部分）。
   ['浏览器加入与重连', ['--import', 'tsx', 'scripts/check-browser-join.ts']],
+  // 房主邀请链接/二维码的浏览器直入、刷新回座与失败提示（Issue #56）。
+  ['邀请链接直入', ['--import', 'tsx', 'scripts/check-invite-join.ts']],
   // APK 模式入口与浏览器行为不变（Issue #43）。
   ['APK 模式入口', ['--import', 'tsx', 'scripts/run-mode-entry.ts']],
 ];

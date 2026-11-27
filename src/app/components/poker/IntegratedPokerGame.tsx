@@ -22,7 +22,13 @@ import { normalizeMemorySeatsForProfiles } from '@/app/ai/talibus/memorySeatPoli
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
 import { createWebSocketTransport } from '@/app/online/transport';
 import { clearSavedSession, loadNickname, loadSavedSession, saveNickname, saveSession, type SavedSession } from '@/app/online/session';
-import { buildShareUrl, copyText, renderShareQrCode } from '@/app/online/share';
+import { copyText, renderShareQrCode } from '@/app/online/share';
+import {
+  buildInviteUrl,
+  describeInviteJoinError,
+  type InviteJoinFailure
+} from '@/app/online/invite';
+import { clearInviteParam, readInviteRoomCode } from '@/app/online/inviteLocation';
 import { describeLanHostError, isAndroidHostAvailable, type LanHostHandle, type LanHostService } from '@/app/online/lanHost';
 import { HOST_GRACE_MS, describeHostWait, describeRoomEnd, hostWaitRemainingMs, toLocalDeadline } from '@/app/online/hostWait';
 import {
@@ -527,7 +533,29 @@ export const IntegratedPokerGame: React.FC<{
   const [memorySeats, setMemorySeats] = useState<boolean[]>(() => []);
   // 昵称跟随本机保存，重连时不需要重新输入。
   const [nickname, setNickname] = useState(() => loadNickname());
-  const [joinCode, setJoinCode] = useState('');
+  /**
+   * 邀请直入（#56）：地址栏带 `?room=CODE` 时，页面加载即预置房间号并自动入座。
+   *
+   * 邀请只携带房间号，入座仍走现有 `join_room` / `resume_session` 校验；
+   * 失败时清掉邀请参数但保留房间号，玩家可以手动再试或改用新邀请。
+   * 用 ref 保存「还没消费的邀请」，让传输回调读到最新值而不用重挂载传输。
+   */
+  const pendingInviteRef = useRef<string | null>(readInviteRoomCode());
+  const [joinCode, setJoinCode] = useState(() => pendingInviteRef.current ?? '');
+
+  /**
+   * 消费掉尚未使用的邀请，返回它的房间号（没有则 null）。
+   *
+   * 入座成功与入座失败都要消费：成功后再刷新不该重复入座，
+   * 失败后也不能让地址栏一直挂着同一个失效邀请。房间号会留在输入框里供手动重试。
+   */
+  const consumeInvite = useCallback((): string | null => {
+    const code = pendingInviteRef.current;
+    if (!code) return null;
+    pendingInviteRef.current = null;
+    clearInviteParam();
+    return code;
+  }, []);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const [winnerIds, setWinnerIds] = useState<number[]>([]);
@@ -566,15 +594,18 @@ export const IntegratedPokerGame: React.FC<{
     setBotProfiles(resizeBotProfiles(undefined, DEFAULT_BOT_COUNT));
     setMemorySeats([]);
     setHostWait({ awaiting: false, deadline: null });
+    // 回大厅等于这次邀请用完了：清掉地址栏参数，避免重新连接时又自动入座旧桌。
+    // 房间号留在输入框里，玩家可以手动重试或换成房主给的新邀请。
+    const spentInvite = consumeInvite();
     if (entryIntent) {
       pendingJoinRef.current = null;
       setConnectionTarget(null);
-      setJoinCode('');
+      if (!spentInvite) setJoinCode('');
       setDiscoveredRooms([]);
       setDiscoveryStatus(null);
       discoveryRequestRef.current++;
     }
-  }, [entryIntent, resetChips]);
+  }, [consumeInvite, entryIntent, resetChips]);
 
   const sendMessage = useCallback((message: ClientMessage) => {
     transportRef.current?.send(message);
@@ -604,7 +635,10 @@ export const IntegratedPokerGame: React.FC<{
   const lanHostInfoRef = useRef<LanHostHandle | null>(null);
   const [startingHost, setStartingHost] = useState(false);
   const hostStartupRef = useRef<object | null>(null);
-  const pendingJoinRef = useRef<{ code: string; name: string; sent: boolean } | null>(null);
+  const pendingJoinRef = useRef<{ code: string; name: string; sent: boolean } | null>(
+    // 邀请直入：连上房主就立刻入座，玩家不用再点一次「加入房间」。
+    pendingInviteRef.current ? { code: pendingInviteRef.current, name: loadNickname(), sent: false } : null
+  );
   const discoveryRequestRef = useRef(0);
   const pendingCreateRef = useRef<{
     seatCount: number;
@@ -645,7 +679,8 @@ export const IntegratedPokerGame: React.FC<{
     const handle = lanHostInfoRef.current;
     if (!handle) return;
     const controller = getLanHostController();
-    const url = buildShareUrl(handle.urls[0] ?? '');
+    // 邀请链接带房间号：朋友扫码或粘贴链接打开后直接入座，不必再手输。
+    const url = buildInviteUrl(handle.urls[0] ?? '', code);
     setShareUrl(url || null);
     void controller.publishRoom(code, loadNickname() || '房间 ' + code).then(() => {
       if (lanHostInfoRef.current === handle) setLanHostStatus(controller.status());
@@ -653,7 +688,6 @@ export const IntegratedPokerGame: React.FC<{
     const qr = await renderShareQrCode(url);
     if (lanHostInfoRef.current === handle) setShareQr(qr);
   }, []);
-
   useEffect(() => {
     let isDisposed = false;
 
@@ -697,6 +731,12 @@ export const IntegratedPokerGame: React.FC<{
       setConnectionStatus(status);
       if (status === 'connected') setErrorMessage(null);
       if (status === 'disconnected' && pendingJoinRef.current) {
+        if (pendingInviteRef.current) {
+          // 邀请直入：传输层会按退避自动重连，重连后 onOpen 会再次入座。
+          // 这里只提示，不清 pending，也不清房间号——玩家仍可手动重试或换新邀请。
+          setErrorMessage(describeInviteJoinError({ kind: 'network' }, pendingInviteRef.current));
+          return;
+        }
         setDiscoveryStatus(pendingJoinRef.current.sent
           ? '连接在确认入座前断开，请重新选择牌桌。'
           : '无法连接房主，请重新选择牌桌。');
@@ -740,6 +780,8 @@ export const IntegratedPokerGame: React.FC<{
             return;
           }
           saveSession(session);
+          // 邀请已经用掉：清掉地址栏参数，否则玩家在牌桌上刷新会再走一次「按邀请加入」。
+          consumeInvite();
           if (message.type === 'session_resumed') {
             setConnectionNotice('已回到原座位，从下一手可参加的牌开始。');
           } else if (message.hostId === message.playerId) {
@@ -752,7 +794,11 @@ export const IntegratedPokerGame: React.FC<{
           // 凭据失效（房间结束或主动离桌）：回到大厅并清掉本机会话。
           // 房间已结束与凭据无效要分开说，避免客人对着「凭据已失效」猜怎么继续。
           forgetSession();
-          resetRoom(message.reason === 'room_ended' ? describeRoomEnd('room_ended') : message.message);
+          pendingJoinRef.current = null;
+          const invitedCode = consumeInvite();
+          resetRoom(invitedCode
+            ? describeInviteJoinError({ kind: 'server', message: message.message }, invitedCode)
+            : message.reason === 'room_ended' ? describeRoomEnd('room_ended') : message.message);
           return;
         }
         case 'pong':
@@ -810,11 +856,16 @@ export const IntegratedPokerGame: React.FC<{
           });
           setGameState({ ...message.state, serverTime: message.serverTime });
           return;
-        case 'error':
+        case 'error': {
           if (pendingJoinRef.current) setDiscoveryStatus(null);
           pendingJoinRef.current = null;
-          setErrorMessage(message.message);
+          // 邀请直入失败：说明原因并保留房间号，玩家可以手动重试或改用新邀请。
+          const invitedCode = consumeInvite();
+          setErrorMessage(invitedCode
+            ? describeInviteJoinError({ kind: 'server', message: message.message }, invitedCode)
+            : message.message);
           return;
+        }
         case 'room_left':
           if (lanHostInfoRef.current) {
             stopLanHost();
@@ -1162,7 +1213,7 @@ export const IntegratedPokerGame: React.FC<{
   const handleCopyShareUrl = useCallback(async () => {
     if (!shareUrl) return;
     const copied = await copyText(shareUrl);
-    setCopyStatus(copied ? '链接已复制，发给朋友在浏览器打开' : '复制失败，请手动记录地址');
+    setCopyStatus(copied ? '邀请链接已复制，朋友在浏览器打开即入座' : '复制失败，请手动记录地址');
     if (copied) setTimeout(() => setCopyStatus(null), 2500);
   }, [shareUrl]);
 
@@ -1583,7 +1634,7 @@ export const IntegratedPokerGame: React.FC<{
                       )}
                       <div className="flex-1 min-w-0">
                         <p className="text-xs text-slate-300">
-                          让朋友连同一个 Wi-Fi 或热点，用系统相机扫码，或复制下面的地址到浏览器打开，再输入房间号 {roomCode}。
+                          让朋友连同一个 Wi-Fi 或热点，用系统相机扫码，或复制下面的邀请链接到浏览器打开，直接入座房间 {roomCode}。
                         </p>
                         <div className="mt-2 flex items-center gap-2">
                           <code className="flex-1 truncate rounded-md bg-slate-900/80 border border-slate-700 px-2 py-1 text-xs text-slate-100">
@@ -1600,7 +1651,10 @@ export const IntegratedPokerGame: React.FC<{
                     </div>
                   ) : (
                     <p className="text-xs text-slate-400">
-                      当前不是安卓 APK 房主，朋友请直接连接同一个联机服务地址后输入房间号。
+                      {/* 两种情况要分开说：不是 APK 房主，或本机没有可用局域网地址。 */}
+                      {lanHostInfoRef.current
+                        ? '本机没有可用的局域网地址（请先连接 Wi-Fi 或开启热点），暂时无法生成邀请链接；朋友也可以连接同一联机服务后手动输入房间号。'
+                        : '当前不是安卓 APK 房主，朋友请直接连接同一个联机服务地址后输入房间号。'}
                     </p>
                   )}
                 </div>

@@ -11,6 +11,7 @@
         "check:responsive": "tsx scripts/run-responsive.ts",
         "check:landscape": "tsx scripts/run-landscape.ts",
         "check:mode-entry": "tsx scripts/run-mode-entry.ts",
+        "check:invite-join": "tsx scripts/check-invite-join.ts",
         "check:chip-sound": "tsx scripts/run-chip-sound.ts",
         "check:talibus": "vite build --mode solo && node scripts/check-talibus.mjs",
         "check:talibus-plus": "vite build --mode solo && node scripts/check-talibus-plus-solo.mjs",

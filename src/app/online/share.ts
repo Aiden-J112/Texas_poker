@@ -1,17 +1,13 @@
 import QRCode from 'qrcode';
 
 /**
- * 房主分享给浏览器玩家的地址。
+ * 分享链接的渲染与剪贴板。
  *
- * 浏览器只打开房主 APK 提供的网页，随后在网页里输入房间号加入；
- * 因此链接里只有主机与端口，房间号仍由玩家手动确认，避免「点链接即入座」。
+ * 链接本身由 `invite.ts` 生成（房主地址 + 房间号）；这里只负责把它变成二维码，
+ * 以及把文本复制到剪贴板。两者都是 IO，不含房间号语义。
  */
-export const buildShareUrl = (hostUrl: string): string => {
-  const trimmed = hostUrl.trim().replace(/\/+$/, '');
-  return trimmed ? `${trimmed}/` : '';
-};
 
-/** 把分享链接渲染成 data URL，供 `<img>` 直接显示；不联网、不依赖第三方服务。 */
+/** 把链接渲染成 data URL，供 `<img>` 直接显示；不联网、不依赖第三方服务。 */
 export const renderShareQrCode = async (url: string): Promise<string | null> => {
   if (!url) return null;
   try {
