@@ -481,7 +481,7 @@ export const SoloPokerGame: React.FC = () => {
         resetChips();
         observeChips(0, 0);
       } else {
-        observeChips(next.handNumber, next.handActions.length, next.handActions[next.handActions.length - 1]);
+        observeChips(next.handNumber, next.handActions.length, next.handActions[next.handActions.length - 1], next.blinds?.big ?? 0);
       }
       setGameState(normalizeAdapterState(next));
       setBotProfiles(next.botProfiles ?? []);

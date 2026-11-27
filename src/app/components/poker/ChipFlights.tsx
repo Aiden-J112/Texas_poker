@@ -19,7 +19,7 @@ export function useChipFlights() {
     setFlights([]);
   }, []);
 
-  const observe = useCallback((hand: number, index: number, action?: Contribution) => {
+  const observe = useCallback((hand: number, index: number, action?: Contribution, bigBlind = 0) => {
     const previous = cursor.current;
     if (previous && (hand < previous.hand || (hand === previous.hand && index <= previous.index))) return;
     cursor.current = { hand, index };
@@ -29,7 +29,8 @@ export function useChipFlights() {
     const flight = { id: nextId.current++, playerId: action.playerId };
     setFlights(current => [...current, flight]);
     const generationAtAction = generation.current;
-    playChipSound(() => generation.current === generationAtAction);
+    // 投入越多击数越多：档位按本次增量与大盲换算，见 chipSoundTier.ts。
+    playChipSound(action.amount, bigBlind, () => generation.current === generationAtAction);
   }, []);
 
   const remove = useCallback((id: number) => {

@@ -798,7 +798,7 @@ export const IntegratedPokerGame: React.FC<{
           });
           return;
         case 'game_state':
-          observeChips(message.state.handNumber, message.state.actionIndex, message.state.lastContribution);
+          observeChips(message.state.handNumber, message.state.actionIndex, message.state.lastContribution, message.state.blinds?.big ?? 0);
           setSeatCount(message.seatCount);
           setBotCount(message.botCount);
           setBotProfiles(message.botProfiles ?? []);
