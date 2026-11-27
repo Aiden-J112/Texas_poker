@@ -126,19 +126,18 @@ try {
     type: 'create_room',
     seatCount: 3,
     botCount: 2,
-    botProfiles: ['talibus-plus', 'talibus-plus'],
-    memorySeats: [true, false]
+    botProfiles: ['max', 'xhigh']
   });
   const joined = await host.waitFor(message => message.type === 'room_joined');
-  assert.deepEqual(joined.botProfiles, ['talibus-plus', 'talibus-plus']);
-  assert.deepEqual(joined.memorySeats, [true, false]);
+  assert.deepEqual(joined.botProfiles, ['max', 'xhigh']);
+  assert.equal('memorySeats' in joined, false, '记忆已并入 Max 档位');
 
   host.send({ type: 'start_game' });
   const opening = await host.waitFor(message => message.type === 'game_state');
   assert.deepEqual(
-    opening.state.players.filter((player: any) => player.isAI).map((player: any) => player.memoryEnabled),
-    [true, false],
-    '两个 Talibus+ 座位各自保留自己的记忆开关'
+    opening.state.players.filter((player: any) => player.isAI).map((player: any) => player.botProfile),
+    ['max', 'xhigh'],
+    '只有 Max 座位带记忆，Xhigh 座位不带'
   );
 
   const botIds = opening.state.players.filter((player: any) => player.isAI).map((player: any) => player.id);

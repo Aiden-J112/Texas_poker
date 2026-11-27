@@ -37,7 +37,7 @@ try {
       talibus: { infer, random: () => 0.5 }
     });
     const n = stacks.length;
-    adapter.configurePlayers({ seatCount: n, botCount: n - 1, botProfiles: Array.from({ length: n - 1 }, () => 'talibus') });
+    adapter.configurePlayers({ seatCount: n, botCount: n - 1, botProfiles: Array.from({ length: n - 1 }, () => 'high') });
     try {
       assert.equal(adapter.startGame(), true);
       const deadline = performance.now() + 7000;
@@ -50,7 +50,7 @@ try {
             await sleep(2);
             state = adapter.getCurrentState();
           }
-          assert.equal(state.humanSuggestion?.source, 'talibus');
+          assert.equal(state.humanSuggestion?.source, 'model');
           assert.equal(state.humanSuggestion?.status, 'ready');
           assert(adapter.playerAction(state.humanValidActions.includes('check') ? 'check' : 'call'));
         }

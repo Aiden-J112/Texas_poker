@@ -46,7 +46,7 @@ try {
         const configure = async () => {
           await page.getByLabel('Seats', { exact: true }).selectOption('2');
           await page.getByLabel('Bots', { exact: true }).selectOption('1');
-          await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
+          await page.getByLabel('全部设为', { exact: true }).selectOption('low');
         };
         await configure();
         // Local process randomness controls the existing server startup seam;

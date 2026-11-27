@@ -149,7 +149,7 @@ async function openApkHostShare(page, viewport) {
   // 六座 + 五个电脑玩家是分享面板最高的形态，也是 K Pad 上最容易顶出视口的情形。
   await page.getByLabel('Seats', { exact: true }).selectOption('6');
   await page.getByLabel('Bots', { exact: true }).selectOption('5');
-  await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
+  await page.getByLabel('全部设为', { exact: true }).selectOption('low');
   await page.getByRole('button', { name: '创建房间', exact: true }).click();
   const copyRoomCode = page.getByRole('button', { name: '复制房间号' });
   try {
@@ -250,7 +250,7 @@ try {
       await page.goto(soloUrl);
       await page.getByLabel('Seats', { exact: true }).selectOption('2');
       await page.getByLabel('Bots', { exact: true }).selectOption('1');
-      await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
+      await page.getByLabel('全部设为', { exact: true }).selectOption('low');
       assert.equal(
         await page.getByText('建议横屏游玩', { exact: false }).isVisible(),
         false,
@@ -321,7 +321,7 @@ try {
       await page.goto(soloUrl);
       await page.getByLabel('Seats', { exact: true }).selectOption('2');
       await page.getByLabel('Bots', { exact: true }).selectOption('1');
-      await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
+      await page.getByLabel('全部设为', { exact: true }).selectOption('low');
       await page.getByRole('button', { name: 'Start Game', exact: true }).click();
       await page.getByRole('button', { name: 'Fold', exact: true }).waitFor();
       assert.equal(
@@ -342,7 +342,7 @@ try {
       await page.goto(soloUrl);
       await page.getByLabel('Seats', { exact: true }).selectOption('2');
       await page.getByLabel('Bots', { exact: true }).selectOption('1');
-      await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
+      await page.getByLabel('全部设为', { exact: true }).selectOption('low');
       await page.getByRole('button', { name: 'Start Game', exact: true }).click();
       await page.getByRole('button', { name: 'Fold', exact: true }).waitFor();
       assert.equal(

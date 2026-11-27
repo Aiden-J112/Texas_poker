@@ -2,6 +2,8 @@
 
 **状态**：accepted（2026-11-17，[#38](https://github.com/Aiden-J112/Texas_poker/issues/38)）
 
+> 档位已改名并合并记忆：[ADR 0006](0006-bot-tier-rename.md)（2026-11-27）把档位改为 Low / Medium / High / Xhigh / Max，Talibus+ 现为 Xhigh、逐座位 `memorySeats` 开关并入 Max。本文件中的旧名与旧开关按该对照表理解，正文保留原始表述。
+
 ## 背景
 
 [ADR 0001](0001-per-bot-ai-profiles.md) 引入逐 Bot 档位时，联机只提供简单、Jax 和 Talibus；[#37](https://github.com/Aiden-J112/Texas_poker/pull/37) 在单机交付了 Talibus+ 搜索与逐座位对手记忆。联机大厅需要同一套能力，并按座位配置。

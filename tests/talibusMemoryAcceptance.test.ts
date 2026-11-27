@@ -146,7 +146,7 @@ test('端到端验收：实际出牌被记忆侧复现，配对确认改选并�
   const record: BotDecisionRecord = {
     playerId: 1,
     playerName: 'Bot 1',
-    botProfile: 'talibus-plus',
+    botProfile: 'xhigh',
     source: 'talibus',
     stage: 'river',
     actionIndex: 4,
@@ -202,7 +202,7 @@ test('端到端验收：原搜索超时或回退时只能保持归因未确认',
     const record: BotDecisionRecord = {
       playerId: 1,
       playerName: 'Bot 1',
-      botProfile: 'talibus-plus',
+      botProfile: 'xhigh',
       source: 'talibus',
       stage: 'river',
       actionIndex: 4,
@@ -241,7 +241,7 @@ test('端到端验收：引擎回退到别的动作时不能算作记忆改选',
   const record: BotDecisionRecord = {
     playerId: 1,
     playerName: 'Bot 1',
-    botProfile: 'talibus-plus',
+    botProfile: 'xhigh',
     source: 'jax-fallback',
     stage: 'river',
     actionIndex: 4,
@@ -320,7 +320,7 @@ test('适配器端到端验收：真实出牌落地后配对复核确认改选',
     memoryPairReview: { budgetMs: 3000 }
   });
   try {
-    adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'], memorySeats: [true] });
+    adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['max'] });
     const memory = (adapter as unknown as { opponentMemory: OpponentMemory }).opponentMemory;
     for (let hand = 1; hand <= 20; hand++) {
       memory.record({

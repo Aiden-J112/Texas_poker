@@ -1,37 +1,81 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BOT_PROFILE_LABELS,
-  SOLO_BOT_PROFILE_LABELS,
+  BOT_TIER_LABELS,
+  DEFAULT_BOT_TIER,
   applySeatCountChange,
   clampBotCount,
   clampBotCountForHumans,
-  getBotProfileLabel,
-  getSuggestionProfileId,
-  normalizeBotProfiles,
-  resizeBotProfiles
+  getBotTierLabel,
+  getRuleProfileId,
+  getSuggestionTier,
+  normalizeBotTier,
+  normalizeBotTiers,
+  resizeBotTiers,
+  tierHasSearch,
+  tierUsesModel
 } from '../src/app/ai/config/aiProfiles';
-import { normalizeMemorySeatsForProfiles } from '../src/app/ai/talibus/memorySeatPolicy';
+import { isMemoryTier } from '../src/app/ai/talibus/memorySeatPolicy';
 
-test('单机大厅提供 simple/jax/talibus/talibus-plus 四档，新座位默认 Talibus+', () => {
-  assert.deepEqual(Object.keys(SOLO_BOT_PROFILE_LABELS), ['simple', 'jax', 'talibus', 'talibus-plus']);
-  assert.equal(SOLO_BOT_PROFILE_LABELS['talibus-plus'], 'Talibus+');
-  assert.equal(SOLO_BOT_PROFILE_LABELS.talibus, 'Talibus');
-  assert.deepEqual(resizeBotProfiles(undefined, 2), ['talibus-plus', 'talibus-plus']);
-  assert.deepEqual(resizeBotProfiles(['jax'], 2), ['jax', 'talibus-plus']);
+test('单机与联机大厅共用 Low/Medium/High/Xhigh/Max 五档，新座位默认 Xhigh', () => {
+  assert.deepEqual(Object.keys(BOT_TIER_LABELS), ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(Object.values(BOT_TIER_LABELS), ['Low', 'Medium', 'High', 'Xhigh', 'Max']);
+  assert.equal(getBotTierLabel('xhigh'), 'Xhigh', '档位名写作 Xhigh，无连字符');
+  assert.equal(DEFAULT_BOT_TIER, 'xhigh');
+  assert.deepEqual(resizeBotTiers(undefined, 2), ['xhigh', 'xhigh']);
+  assert.deepEqual(resizeBotTiers(['medium'], 2), ['medium', 'xhigh']);
 });
 
-test('联机大厅与单机共用同一套档位，Talibus+ 不再被协议剥离', () => {
-  assert.deepEqual(Object.keys(BOT_PROFILE_LABELS), ['simple', 'jax', 'talibus', 'talibus-plus']);
-  // 协议归一化保留 Talibus+；缺失槽位采用默认档位，非法显式档位按 simple 处理。
-  assert.deepEqual(normalizeBotProfiles(['talibus-plus'], 1), ['talibus-plus']);
-  assert.deepEqual(normalizeBotProfiles(['talibus-plus', 'jax'], 3), ['talibus-plus', 'jax', 'talibus-plus']);
-  assert.deepEqual(normalizeBotProfiles(['bogus'], 1), ['simple']);
+test('协议归一化：缺省用默认档位，非法显式值回退到最低档', () => {
+  assert.deepEqual(normalizeBotTiers(['max'], 1), ['max']);
+  assert.deepEqual(normalizeBotTiers(['max', 'medium'], 3), ['max', 'medium', 'xhigh']);
+  assert.deepEqual(normalizeBotTiers(['bogus'], 1), ['low']);
+  assert.deepEqual(normalizeBotTiers(undefined, 2), ['xhigh', 'xhigh']);
 });
 
-test('桌上显示 Talibus+，建议档位仍为普通 Talibus', () => {
-  assert.equal(getBotProfileLabel('talibus-plus'), 'Talibus+');
-  assert.equal(getSuggestionProfileId(['talibus', 'talibus-plus']), 'talibus');
+test('旧档位 ID 与旧记忆开关只在输入侧做别名，输出只出新 ID', () => {
+  assert.equal(normalizeBotTier('simple'), 'low');
+  assert.equal(normalizeBotTier('jax'), 'medium');
+  assert.equal(normalizeBotTier('talibus'), 'high');
+  assert.equal(normalizeBotTier('talibus-plus'), 'xhigh');
+  // 旧客户端开的记忆不能静默丢失：talibus-plus + true 升级成 Max。
+  assert.deepEqual(normalizeBotTiers(['talibus-plus', 'talibus-plus'], 2, [true, false]), ['max', 'xhigh']);
+  // 记忆开关只对旧 Talibus+ 座位生效，其他旧档位即使带 true 也不升级。
+  assert.deepEqual(normalizeBotTiers(['talibus', 'jax'], 2, [true, true]), ['high', 'medium']);
+  // 新档位配旧开关字段时同样按「Xhigh + 开记忆 = Max」解析。
+  assert.deepEqual(normalizeBotTiers(['xhigh'], 1, [true]), ['max']);
+  // 已是 Max 的座位重复送开关不会再变。
+  assert.deepEqual(normalizeBotTiers(['max'], 1, [true]), ['max']);
+});
+
+test('档位强度与能力：High 起用模型，Xhigh/Max 带搜索，只有 Max 带记忆', () => {
+  assert.equal(getRuleProfileId('low'), 'simple');
+  assert.equal(getRuleProfileId('medium'), 'jax');
+  assert.equal(getRuleProfileId('high'), 'jax');
+  assert.equal(getRuleProfileId('max'), 'jax');
+  assert.deepEqual(
+    (['low', 'medium', 'high', 'xhigh', 'max'] as const).map(tierUsesModel),
+    [false, false, true, true, true]
+  );
+  assert.deepEqual(
+    (['low', 'medium', 'high', 'xhigh', 'max'] as const).map(tierHasSearch),
+    [false, false, false, true, true]
+  );
+  assert.deepEqual(
+    (['low', 'medium', 'high', 'xhigh', 'max'] as const).map(isMemoryTier),
+    [false, false, false, false, true]
+  );
+});
+
+test('AI 建议档位：下限 Medium、上限 Xhigh，Max 不参与', () => {
+  assert.equal(getSuggestionTier(['low']), 'medium', '全 Low 桌按 Medium 建议');
+  assert.equal(getSuggestionTier(['low', 'low']), 'medium');
+  assert.equal(getSuggestionTier(['medium']), 'medium');
+  assert.equal(getSuggestionTier(['high', 'medium']), 'high');
+  assert.equal(getSuggestionTier(['xhigh', 'high']), 'xhigh');
+  assert.equal(getSuggestionTier(['max']), 'xhigh', 'Max 桌按 Xhigh 建议');
+  assert.equal(getSuggestionTier(['max', 'xhigh']), 'xhigh');
+  assert.equal(getSuggestionTier([]), 'medium', '没有电脑时仍给出最低建议档');
 });
 
 test('电脑数量最多占 seatCount - 1 个座位', () => {
@@ -49,33 +93,21 @@ test('多名真人入座后电脑上限是 seatCount - 真人数（#47）', () =
   assert.equal(clampBotCountForHumans(2, 4, 3), 1, '4 座 3 真人最多 1 个电脑');
   assert.equal(clampBotCountForHumans(3, 3, 3), 0, '座位全被真人占满时没有电脑位');
   assert.equal(clampBotCountForHumans(3, 3, 5), 0, '真人数超过座位数时至少不再是负数');
-  assert.deepEqual(applySeatCountChange(4, 3, ['talibus', 'jax', 'simple'], 3),
-    { botCount: 1, botProfiles: ['talibus'] }, '缩座时电脑档位随真人数一起收敛');
+  assert.deepEqual(applySeatCountChange(4, 3, ['high', 'medium', 'low'], 3),
+    { botCount: 1, botTiers: ['high'] }, '缩座时电脑档位随真人数一起收敛');
 });
 
-test('缩座同步收缩电脑数量、档位与记忆开关（复审 P2）', () => {
-  // 6 座 5 个电脑，前两个是开启记忆的 Talibus+。
-  const profiles = ['talibus-plus', 'talibus-plus', 'talibus', 'jax', 'simple'] as const;
-  const memorySeats = normalizeMemorySeatsForProfiles([true, true, false, false, false], [...profiles]);
-  assert.deepEqual(memorySeats, [true, true, false, false, false]);
-
-  // 缩到 2 座：只能留 1 个电脑，档位与开关都要跟着裁掉。
-  const shrunk = applySeatCountChange(2, 5, [...profiles]);
+test('缩座同步收缩电脑数量与档位', () => {
+  const tiers = ['max', 'xhigh', 'high', 'medium', 'low'] as const;
+  const shrunk = applySeatCountChange(2, 5, [...tiers]);
   assert.equal(shrunk.botCount, 1, '2 座最多 1 个电脑');
-  assert.deepEqual(shrunk.botProfiles, ['talibus-plus'], '档位数组随缩座收缩');
-  assert.deepEqual(
-    normalizeMemorySeatsForProfiles(memorySeats, shrunk.botProfiles),
-    [true],
-    '记忆开关随缩座收缩，只剩保留座位的设置'
-  );
+  assert.deepEqual(shrunk.botTiers, ['max'], '档位数组随缩座收缩');
 
-  // 缩到 1 座：没有电脑。
-  const smallest = applySeatCountChange(1, 5, [...profiles]);
+  const smallest = applySeatCountChange(1, 5, [...tiers]);
   assert.equal(smallest.botCount, 0);
-  assert.deepEqual(smallest.botProfiles, []);
+  assert.deepEqual(smallest.botTiers, []);
 
-  // 放大座位不新增电脑，档位与开关保持原样。
-  const grown = applySeatCountChange(6, 2, ['talibus-plus', 'talibus']);
+  const grown = applySeatCountChange(6, 2, ['max', 'high']);
   assert.equal(grown.botCount, 2, '放大座位不自动增加电脑');
-  assert.deepEqual(grown.botProfiles, ['talibus-plus', 'talibus']);
+  assert.deepEqual(grown.botTiers, ['max', 'high']);
 });

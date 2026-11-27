@@ -2,6 +2,8 @@
 
 **Status**: accepted（2026-11-12）
 
+> 档位已改名并合并记忆：[ADR 0006](0006-bot-tier-rename.md)（2026-11-27）把档位改为 Low / Medium / High / Xhigh / Max，本文件中的旧档位名按该对照表理解，正文保留原始表述。
+
 > [#54](https://github.com/Aiden-J112/Texas_poker/issues/54) 更新了默认档位：新建牌桌及新增未配置的 Bot 座位统一使用 Talibus+，请求中缺省的档位采用相同默认。以下保留原始决策。
 
 ## 背景

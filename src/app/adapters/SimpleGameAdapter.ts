@@ -10,14 +10,23 @@ import {
 import { applyTalibusAction, safeBotAction, tryBotDecision } from '../ai/engine/botAction';
 import type { TalibusInference } from '../ai/talibus/policy';
 import { AIConfig } from '../ai/config/aiConfig';
-import { type BotProfileId, getRuleProfileId, getSuggestionProfileId, normalizeBotProfileId, resizeBotProfiles } from '../ai/config/aiProfiles';
+import {
+  type BotTier,
+  getRuleProfileId,
+  getSuggestionTier,
+  normalizeBotTier,
+  normalizeBotTiers,
+  resizeBotTiers,
+  tierHasSearch,
+  tierUsesModel
+} from '../ai/config/aiProfiles';
 import { OpponentMemory, opponentMemoryStreet, usableMemoryPhases, type OpponentMemorySnapshot } from '../ai/learning/opponentMemory';
 import { recordPublicAction } from '../ai/learning/publicActionMemory';
 import type { TalibusMemoryPairReview } from '../ai/talibus/memoryPairReview';
 import { runMemoryPairReview } from '../ai/talibus/memoryPairReview';
 import type { TalibusSearchStatus } from '../ai/talibus/search';
 import { hasUsableOpponentMemoryEvidence } from '../ai/talibus/memoryAdjustment';
-import { isMemoryEnabledForSeat, memorySearchContext, normalizeMemorySeatsForProfiles } from '../ai/talibus/memorySeatPolicy';
+import { isMemoryTier, memorySearchContext } from '../ai/talibus/memorySeatPolicy';
 import { createSeededRandom, drawSeed } from '../ai/talibus/seededRandom';
 import { GameStateManager } from '../services/GameStateManager';
 import { computeShowdownSettlement, type ShowdownSettlement } from '../services/showdownSettlement';
@@ -51,34 +60,53 @@ export interface TalibusStats {
   last: TalibusDecision | null;
 }
 
+/** 决策服务内部来源 → 对外的实现中立来源。 */
+const toDecisionSource = (source: TalibusDecision['source']): BotDecisionSource =>
+  source === 'talibus' ? 'model' : source === 'jax-fallback' ? 'model-fallback' : 'safe-fallback';
+
 export type SuggestionStatus = 'loading' | 'ready' | 'fallback' | 'unavailable';
 
-/** The panel reads the cache only; the Talibus model result arrives asynchronously. */
+/**
+ * 建议的实现来源，保持实现中立：`rules` 是规则策略，`model` 是策略模型。
+ * 用户看到的档位由 `tier` 表达，界面不再出现旧模型名。
+ */
+export type SuggestionSource = 'rules' | 'model';
+
+/** The panel reads the cache only; the suggestion arrives asynchronously when it needs search. */
 export interface HumanSuggestion {
   status: SuggestionStatus;
-  source: 'simple' | 'jax' | 'talibus';
+  /** 本条建议按哪个档位计算；全 Low 桌也会到 Medium，Max 桌按 Xhigh。 */
+  tier: BotTier;
+  source: SuggestionSource;
   action: AIAction | null;
   amount: number;
   confidence: number | null;
   distribution?: TalibusDistributionEntry[];
   reason?: TalibusFallbackReason;
   insights?: AIActionInsights;
+  /** Xhigh 档建议的搜索状态；规则档与 High 档没有这项。 */
+  search?: TalibusSearchMetadata;
 }
 
-export type BotDecisionSource = 'simple' | 'jax' | 'talibus' | 'jax-fallback' | 'safe-fallback';
+/**
+ * 一次电脑玩家出牌的实际来源，实现中立。
+ *
+ * `rules` 规则策略、`model` 策略模型、`model-fallback` 模型回退到规则、`safe-fallback` 安全动作。
+ */
+export type BotDecisionSource = 'rules' | 'model' | 'model-fallback' | 'safe-fallback';
 
 /** One bot action, captured from the decision that actually produced it. */
 export interface BotDecisionRecord {
   playerId: number;
   playerName: string;
-  botProfile: BotProfileId;
+  botProfile: BotTier;
   source: BotDecisionSource;
   stage: 'betting' | 'flop' | 'turn' | 'river';
   /** Index of the action this decision produced inside `publicHand.actions`. */
   actionIndex: number;
   action: AIAction;
   amount: number;
-  /** simple/Jax aggregate by action; Talibus keeps its bet-size entries. */
+  /** 规则档位按动作聚合；模型档位保留加注尺度明细。 */
   distribution?: Array<{ action: AIAction; amount?: number; probability: number }>;
   equity?: number;
   potOdds?: number;
@@ -115,7 +143,7 @@ interface AdapterState {
     isDealer: boolean;
     isAI: boolean;
     position: string;
-    botProfile?: BotProfileId;
+    botProfile?: BotTier;
   }>;
   communityCards: Array<{ suit: string; rank: string; id?: string }>;
   pot: number;
@@ -130,9 +158,7 @@ interface AdapterState {
   canHumanAct: boolean;
   humanValidActions: string[];
   humanSuggestion: HumanSuggestion | null;
-  botProfiles: BotProfileId[];
-  /** 逐座位「对手记忆」开关，与 `botProfiles` 同序；默认全关。 */
-  memorySeats: boolean[];
+  botProfiles: BotTier[];
   talibusStats: TalibusStats | null;
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
@@ -147,8 +173,11 @@ interface PlayerSetup {
   seatCount: number;
   botCount: number;
   aiConfig?: AIConfig;
-  botProfiles?: BotProfileId[];
-  /** 逐座位「对手记忆」开关，按 Bot 槽位排列；缺省视为全部关闭。 */
+  botProfiles?: BotTier[];
+  /**
+   * 旧版逐座位「对手记忆」开关，仅为兼容旧调用方保留：
+   * 该座位档位解析为 Xhigh 且开关为真时升级成 Max。新代码不需要传。
+   */
   memorySeats?: boolean[];
 }
 
@@ -195,8 +224,7 @@ export class SimpleGameAdapter {
   private currentSetup: PlayerSetup = {
     seatCount: 3,
     botCount: 2,
-    botProfiles: resizeBotProfiles(undefined, 2),
-    memorySeats: []
+    botProfiles: resizeBotTiers(undefined, 2)
   };
 
   constructor(private readonly options: LocalGameOptions = {}) {
@@ -384,10 +412,7 @@ export class SimpleGameAdapter {
       humanValidActions,
       humanSuggestion,
       botProfiles: [...(this.currentSetup.botProfiles ?? [])],
-      memorySeats: normalizeMemorySeatsForProfiles(this.currentSetup.memorySeats, this.currentSetup.botProfiles ?? []),
-      talibusStats: this.currentSetup.botProfiles?.some(
-        profile => profile === 'talibus' || profile === 'talibus-plus'
-      ) ? { ...this.talibusStats } : null,
+      talibusStats: this.currentSetup.botProfiles?.some(tierUsesModel) ? { ...this.talibusStats } : null,
       showdownWinnerId,
       showdownReason,
       publicHandPlayerIds,
@@ -448,12 +473,12 @@ export class SimpleGameAdapter {
       }
 
       const botProfile = this.getBotProfileForPlayer(currentPlayer.id);
-      if ((botProfile === 'talibus' || botProfile === 'talibus-plus') && !this.options.decideBotAction) {
+      if (tierUsesModel(botProfile) && !this.options.decideBotAction) {
         void this.runTalibusAction(currentPlayer.id);
         return;
       }
 
-      if (botProfile === 'jax' && !this.options.decideBotAction) {
+      if (botProfile === 'medium' && !this.options.decideBotAction) {
         this.scheduleJaxAction(currentPlayer.id);
         return;
       }
@@ -536,7 +561,8 @@ export class SimpleGameAdapter {
       this.botDecisions.push({
         ...context,
         botProfile: profileId,
-        source: profileId === 'talibus-plus' ? 'talibus' : profileId,
+        // 桩决策替代的是该档位本来会走的那一层：模型档位仍记为 model，规则档位记为 rules。
+        source: tierUsesModel(profileId) ? 'model' : 'rules',
         action: stubDecision.action,
         amount
       });
@@ -553,8 +579,8 @@ export class SimpleGameAdapter {
     this.botDecisions.push({
       ...context,
       botProfile: profileId,
-      // Talibus seats reach the rule-based service as Jax, never as the model.
-      source: profileId === 'simple' ? 'simple' : 'jax',
+      // High 及以上的座位在这里走的仍是规则回退，不是策略模型。
+      source: 'rules',
       action: decision.action,
       amount: decision.amount ?? 0,
       ...this.buildDecisionExplanation(decision.insights, validActions, decision.reasoning, decision.confidence)
@@ -564,7 +590,7 @@ export class SimpleGameAdapter {
 
   private applySafeFallback(
     context: BotDecisionContext,
-    botProfile: BotProfileId,
+    botProfile: BotTier,
     validActions: readonly string[],
     fallbackReason: TalibusFallbackReason
   ): boolean {
@@ -609,12 +635,8 @@ export class SimpleGameAdapter {
     const context = this.buildDecisionContext(playerId, snapshot);
     const botProfile = this.getBotProfileForPlayer(playerId);
 
-    const isTalibusPlus = botProfile === 'talibus-plus';
-    const memoryEnabled = isMemoryEnabledForSeat(
-      this.currentSetup.memorySeats ?? [],
-      botProfile,
-      playerId
-    );
+    const hasSearch = tierHasSearch(botProfile);
+    const memoryEnabled = isMemoryTier(botProfile);
     const memorySnapshot = memoryEnabled ? this.opponentMemory.getSnapshot() : null;
     // `getSnapshot()` 在一条观察都没有时也会返回对象，所以「能不能参考记忆」必须看是否真有证据。
     // 判据收紧到「本次搜索真的可能用到」：排除自身记录、已经弃牌/不在牌局的座位、
@@ -637,8 +659,8 @@ export class SimpleGameAdapter {
         this.botDecisionService.setProfile('jax');
       }
       const startedAt = performance.now();
-      // 抽样契约与记忆证据彻底解耦（第 11 轮复审）：Talibus+ 座位每个决策点都先从调用方注入的
-      // random 流里抽一个 32 位种子，搜索侧（模拟发牌与模拟动作抽样）全部由它派生。
+      // 抽样契约与记忆证据彻底解耦（第 11 轮复审）：带搜索的档位（Xhigh/Max）每个决策点都先从
+      // 调用方注入的 random 流里抽一个 32 位种子，搜索侧（模拟发牌与模拟动作抽样）全部由它派生。
       // 于是「同一公开局面 + 同一模型输出 + 同一注入流」下，记忆开关与证据都不再影响抽样：
       // 零调整时两侧必然落到同一个动作与金额；换一条注入流仍会给出另一个种子，外部随机注入照旧决定结果。
       // 注意实际口径（第 12 轮据实现校正）：原模型动作的 roll 仍是直接读注入流的下一个值，
@@ -648,18 +670,18 @@ export class SimpleGameAdapter {
       // proposed 保持 null，走 applyTalibusAction 既有的安全出牌路径提交 check/call/fold，回合照常推进。
       // 注意不能落到 decideBotAction 分支——它同样会拿到这条坏 random 并再次抛错。
       let turnSeed: number | undefined;
-      if (isTalibusPlus) {
+      if (hasSearch) {
         try {
           turnSeed = drawSeed(this.options.talibus?.random ?? Math.random);
         } catch (error) {
-          if (!turn.signal.aborted) console.error('Talibus turn seed failed:', error);
+          if (!turn.signal.aborted) console.error('Bot turn seed failed:', error);
           turnSeed = undefined;
         }
       }
-      const seedFailed = isTalibusPlus && turnSeed === undefined;
+      const seedFailed = hasSearch && turnSeed === undefined;
       const proposed = await (seedFailed
         ? Promise.resolve(null)
-        : isTalibusPlus && turnSeed !== undefined
+        : hasSearch && turnSeed !== undefined
           ? this.botDecisionService.decideTalibusPlusAction(snapshot, playerId, validActions, {
               ...this.options.talibus,
               search: this.options.talibusSearch,
@@ -768,14 +790,14 @@ export class SimpleGameAdapter {
 
   private recordTalibusDecision(
     context: BotDecisionContext,
-    botProfile: BotProfileId,
+    botProfile: BotTier,
     applied: TalibusDecision,
     validActions: readonly string[]
   ): BotDecisionRecord {
     const record: BotDecisionRecord = {
       ...context,
       botProfile,
-      source: applied.source,
+      source: toDecisionSource(applied.source),
       action: applied.action,
       amount: applied.amount,
       durationMs: applied.durationMs
@@ -896,9 +918,9 @@ export class SimpleGameAdapter {
     this.notifyUpdate();
   }
 
-  private recordTalibusSearchStats(applied: TalibusDecision, botProfile: BotProfileId): void {
-    // 搜索统计行的“原模型回退”只描述 Talibus+ 座位；普通 Talibus 的回退留在整桌 fallback。
-    if (botProfile === 'talibus-plus' && applied.source !== 'talibus') this.talibusStats.modelFallback++;
+  private recordTalibusSearchStats(applied: TalibusDecision, botProfile: BotTier): void {
+    // 搜索统计行的“原模型回退”只描述带搜索的档位；普通 High 的回退留在整桌 fallback。
+    if (tierHasSearch(botProfile) && applied.source !== 'talibus') this.talibusStats.modelFallback++;
     const search = applied.search;
     if (!search) return;
     this.talibusStats.searchAttempts++;
@@ -1001,20 +1023,22 @@ export class SimpleGameAdapter {
       return null;
     }
 
-    const profileId = getSuggestionProfileId(this.currentSetup.botProfiles ?? []);
+    const tier = getSuggestionTier(this.currentSetup.botProfiles ?? []);
     const signature = this.buildSuggestionSignature(snapshot, validActions);
     if (this.suggestion && this.suggestionSignature === signature) {
       return this.suggestion;
     }
 
-    if (profileId !== 'talibus') {
+    // Low/Medium 桌用规则策略同步出建议，不进入等待态。
+    if (!tierUsesModel(tier)) {
       if (!this.currentSetup.aiConfig) {
-        this.suggestionDecisionService.setProfile(getRuleProfileId(profileId));
+        this.suggestionDecisionService.setProfile(getRuleProfileId(tier));
       }
       const decision = this.suggestionDecisionService.decideAction(snapshot, this.humanPlayerId, validActions);
       this.suggestion = {
         status: 'ready',
-        source: 'jax',
+        tier,
+        source: 'rules',
         action: decision.action,
         amount: decision.amount,
         confidence: decision.confidence,
@@ -1025,16 +1049,18 @@ export class SimpleGameAdapter {
     }
 
     if (this.pendingSuggestion?.signature !== signature) {
-      this.startTalibusSuggestion(snapshot, validActions, signature);
+      this.startModelSuggestion(tier, snapshot, validActions, signature);
     }
     return this.suggestion;
   }
 
   /**
-   * Starts one Talibus suggestion per situation signature. The UI keeps rendering the cached
-   * loading state while inference runs, so slow model loads never block the player's controls.
+   * Starts one model suggestion per situation signature. The UI keeps rendering the cached
+   * loading state while inference (and, for Xhigh, search) runs, so slow model loads never
+   * block the player's controls.
    */
-  private startTalibusSuggestion(
+  private startModelSuggestion(
+    tier: BotTier,
     snapshot: ReturnType<GameStateManager['getSnapshot']>,
     validActions: string[],
     signature: string
@@ -1042,39 +1068,59 @@ export class SimpleGameAdapter {
     this.cancelPendingSuggestion();
     const controller = new AbortController();
     const epoch = this.suggestionEpoch;
-    this.suggestion = { status: 'loading', source: 'talibus', action: null, amount: 0, confidence: null };
+    this.suggestion = { status: 'loading', tier, source: 'model', action: null, amount: 0, confidence: null };
     this.suggestionSignature = signature;
     this.pendingSuggestion = { signature, controller };
-    void this.requestTalibusSuggestion(snapshot, validActions, signature, epoch, controller);
+    void this.requestModelSuggestion(tier, snapshot, validActions, signature, epoch, controller);
   }
 
-  private async requestTalibusSuggestion(
+  private async requestModelSuggestion(
+    tier: BotTier,
     snapshot: ReturnType<GameStateManager['getSnapshot']>,
     validActions: string[],
     signature: string,
     epoch: number,
     controller: AbortController
   ): Promise<void> {
+    const withSearch = tierHasSearch(tier);
+    // 建议必须用自己的一条随机流：`options.talibus.random` 同时供电脑玩家出牌抽样，
+    // 让建议去读它会改变后续 Bot 的动作，等于建议写入了牌桌状态。
+    const suggestionRandom = this.options.suggestionRandom ?? Math.random;
     let next: HumanSuggestion;
     try {
       const decision = await this.suggestionDecisionService.decideSuggestionAction(
         snapshot,
         this.humanPlayerId,
         validActions,
-        { ...this.options.talibus, signal: controller.signal }
+        {
+          ...this.options.talibus,
+          random: suggestionRandom,
+          signal: controller.signal,
+          // Xhigh 建议在模型 argmax 之上再做一轮只读搜索；High 只取模型动作。
+          withSearch,
+          ...(withSearch
+            ? {
+              search: this.options.talibusSearch,
+              searchRandom: createSeededRandom(drawSeed(suggestionRandom))
+            }
+            : {})
+        }
       );
       next = decision.source === 'talibus'
         ? {
           status: 'ready',
-          source: 'talibus',
+          tier,
+          source: 'model',
           action: decision.action,
           amount: decision.amount,
           confidence: decision.confidence,
-          distribution: decision.distribution
+          distribution: decision.distribution,
+          search: decision.search
         }
         : {
           status: 'fallback',
-          source: 'talibus',
+          tier,
+          source: 'model',
           action: decision.action,
           amount: decision.amount,
           confidence: decision.confidence,
@@ -1084,7 +1130,7 @@ export class SimpleGameAdapter {
       if (controller.signal.aborted || this.suggestionEpoch !== epoch) {
         return;
       }
-      next = { status: 'unavailable', source: 'talibus', action: null, amount: 0, confidence: null };
+      next = { status: 'unavailable', tier, source: 'model', action: null, amount: 0, confidence: null };
     }
 
     if (controller.signal.aborted || this.suggestionEpoch !== epoch || this.suggestionSignature !== signature) {
@@ -1185,9 +1231,9 @@ export class SimpleGameAdapter {
       this.botDecisionService = AIDecisionService.fromProfile('jax', this.humanPlayerId, {
         onJaxRangeDecision: this.options.onJaxRangeDecision
       });
-      const suggestionProfileId = getSuggestionProfileId(normalized.botProfiles ?? []);
+      const suggestionTier = getSuggestionTier(normalized.botProfiles ?? []);
       this.suggestionDecisionService = AIDecisionService.fromProfile(
-        getRuleProfileId(suggestionProfileId),
+        getRuleProfileId(suggestionTier),
         this.humanPlayerId
       );
     }
@@ -1232,20 +1278,18 @@ export class SimpleGameAdapter {
     const seatCount = Math.min(6, Math.max(2, Math.floor(rawSeatCount)));
     const maxBots = seatCount - 1;
     const botCount = Math.min(maxBots, Math.max(0, Math.floor(rawBotCount)));
-    const botProfiles = resizeBotProfiles(setup.botProfiles, botCount);
+    const botProfiles = normalizeBotTiers(setup.botProfiles, botCount, setup.memorySeats);
     return {
       seatCount,
       botCount,
       aiConfig: setup.aiConfig,
-      botProfiles,
-      // 只有 Talibus+ 座位能保留记忆开关；改回其他档位时归一化为关闭，与联机协议一致。
-      memorySeats: normalizeMemorySeatsForProfiles(setup.memorySeats, botProfiles)
+      botProfiles
     };
   }
 
-  private getBotProfileForPlayer(playerId: number): BotProfileId {
+  private getBotProfileForPlayer(playerId: number): BotTier {
     const profiles = this.currentSetup.botProfiles ?? [];
-    return normalizeBotProfileId(profiles[playerId - 1]);
+    return normalizeBotTier(profiles[playerId - 1]);
   }
 
   private seedPlayers(setup: PlayerSetup) {
@@ -1271,8 +1315,8 @@ export class SimpleGameAdapter {
   }
 
   resetGame() {
-    // 重新开桌：对手记忆连同开关一起回到默认关闭，保证下一桌从路线一起步。
-    this.applySetup({ ...this.currentSetup, memorySeats: [] }, true);
+    // 重新开桌：对手记忆回到空状态，档位保持当前选择（记忆只由 Max 档位决定）。
+    this.applySetup(this.currentSetup, true);
   }
 
   private resolveShowdownIfNeeded(snapshot: ReturnType<GameStateManager['getSnapshot']>) {

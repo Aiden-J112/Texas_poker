@@ -13,8 +13,8 @@
 | 模块入口与阶段进展 | [项目结构与阶段梳理](项目结构与阶段梳理_AI.md) | 代码位置、数据流、阶段记录；功能状态按原记录日期理解 |
 | 游戏规则、行动与结算 | [德州扑克流程与行为逻辑规范](德州扑克流程与行为逻辑规范.md) | 规则和动作合法性的唯一规范来源，行为变更先更新此处 |
 | 产品用语 | [项目术语表](../GLOSSARY.md) | 统一牌桌、房主、庄家位等概念；APK 条目保留其规划范围 |
-| AI 模块与档位 | [AI 架构概览](<bot模型优化/poker ai.md>) | 简单、Jax 和 Talibus 的实现入口及运行方式 |
-| AI 对照与单机试玩 | [电脑玩家自动对照与单机试玩](bot模型优化/电脑玩家自动对照与单机试玩_2026-11-10.md) | 三档固定牌序对照、延续桌和真人挑战步骤；单机大厅另可选 Talibus+，见 [#30](https://github.com/Aiden-J112/Texas_poker/issues/30) |
+| AI 模块与档位 | [AI 架构概览](<bot模型优化/poker ai.md>) | 用户可见五档（Low/Medium/High/Xhigh/Max）、规则层 simple/jax 的实现入口及运行方式 |
+| AI 对照与单机试玩 | [电脑玩家自动对照与单机试玩](bot模型优化/电脑玩家自动对照与单机试玩_2026-11-10.md) | 三档固定牌序对照、延续桌和真人挑战步骤；单机大厅另可选带搜索的档位（现为 Xhigh/Max），见 [#30](https://github.com/Aiden-J112/Texas_poker/issues/30) |
 | Talibus+ 首版参数与试玩 | [Talibus+ 首版对打报告](bot模型优化/Talibus+首版对打报告_2026-11-14.md)、[原始数据](bot模型优化/Talibus+首版对打原始数据_2026-11-14.json)、[复跑 A](bot模型优化/Talibus+可复现对打A_2026-11-14.json)、[复跑 B](bot模型优化/Talibus+可复现对打B_2026-11-14.json) | 12 组固定牌序／24 手的两档对打；A/B 两次底牌与动作哈希一致，含各街搜索、改选、超时、回退、引擎拒绝和同桌试玩步骤；不是长期牌力结论 |
 | Talibus+ 对手记忆校准 | [对手记忆校准报告](bot模型优化/Talibus+对手记忆校准报告_2026-11-15.md)、[原始数据](bot模型优化/Talibus+对手记忆校准原始数据_2026-11-15.json) | 6 组／120 手／240 桌次的记忆开关对照，含证据强度、适应轨迹、32 条同条件配对复核与试玩步骤；配对候选是按运行顺序先收满的 240 个（非分层，实测全部落在 models 组），报告按该批次实测构成描述样本比例；样本表现，不是长期牌力结论 |
 | AI 后续增强 | [Talibus 后续优化方案](bot模型优化/Talibus后续优化方案_2026-11-14.md)、[AI 优化路线](bot模型优化/AI优化套餐计划.md) | Talibus 的在线搜索与跨手对手分析，以及通用 AI 阶段目标 |
@@ -41,7 +41,7 @@
 | [triage-labels.md](agents/triage-labels.md) | 五个分诊角色与实际 GitHub 标签映射 |
 | [domain.md](agents/domain.md) | single-context 布局及术语表、ADR 的阅读规则 |
 | [开发与审查流程复盘](开发与审查流程复盘_2026-11-19.md) | 检查跑不动时先读：受限环境 `spawn EPERM` 的成因与边界、PowerShell 读 UTF-8 中文会偏差、为何检查要按改动面分层 |
-| [docs/adr/](adr/) | 已确定的重要架构决策，包括 [逐电脑玩家设置 AI 档位](adr/0001-per-bot-ai-profiles.md)、[单机上帝视角](adr/0002-solo-god-view.md)、[Talibus+ 搜索复用本地牌局规则](adr/0003-talibus-plus-local-game-rules.md)、[联机 Talibus+ 与房间级对手记忆](adr/0004-online-talibus-plus-memory.md) 和 [APK 房主在 WebView 内跑裁决](adr/0005-apk-host-in-webview-transport-in-native.md) |
+| [docs/adr/](adr/) | 已确定的重要架构决策，包括 [逐电脑玩家设置 AI 档位](adr/0001-per-bot-ai-profiles.md)、[单机上帝视角](adr/0002-solo-god-view.md)、[Talibus+ 搜索复用本地牌局规则](adr/0003-talibus-plus-local-game-rules.md)、[联机 Talibus+ 与房间级对手记忆](adr/0004-online-talibus-plus-memory.md)、[APK 房主在 WebView 内跑裁决](adr/0005-apk-host-in-webview-transport-in-native.md) 和 [档位改名为强度序列、记忆并入 Max](adr/0006-bot-tier-rename.md) |
 
 setup 初始化已完成；后续可直接编辑 `docs/agents/*.md`，切换 tracker 或重新初始化时再运行 setup。
 `to-tickets`、`triage`、`to-spec` 等工程技能读取这些配置；初始化不表示已经拆票或开始 APK 开发。

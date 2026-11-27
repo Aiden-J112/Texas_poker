@@ -47,7 +47,7 @@ try {
   if (await soloTab.isVisible()) await soloTab.click();
   await page.getByLabel('Seats', { exact: true }).selectOption('6');
   await page.getByLabel('Bots', { exact: true }).selectOption('5');
-  await page.getByLabel('全部设为', { exact: true }).selectOption('talibus');
+  await page.getByLabel('全部设为', { exact: true }).selectOption('high');
   const showdown = page.getByRole('region', { name: '本手结算', exact: true });
   const humanAction = page.getByRole('button', {
     name: /^(Check|Call \d+( \(All-in\))?)$/,
@@ -69,13 +69,13 @@ try {
         await page.getByText('AI 建议', { exact: true }).click();
         const panel = page.getByTestId('suggestion-panel');
         await panel.waitFor();
-        assert.equal(await panel.getAttribute('data-source'), 'talibus');
+        assert.equal(await panel.getAttribute('data-source'), 'model');
         await page.waitForFunction(
           () => document.querySelector('[data-testid="suggestion-status"]')?.getAttribute('data-status') === 'ready',
           undefined,
           { timeout: 10000 }
         );
-        assert.equal(await page.getByTestId('suggestion-source').innerText(), '来源：Talibus');
+        assert.equal(await page.getByTestId('suggestion-source').innerText(), '策略档位：High');
         await page.getByTestId('suggestion-distribution').waitFor();
         await page.getByText('AI 建议', { exact: true }).click();
         suggestionChecked = true;
@@ -121,12 +121,12 @@ try {
   });
   await loadingPage.goto(base);
   await loadingPage.getByLabel('Seats', { exact: true }).selectOption('2');
-  await loadingPage.getByLabel('全部设为', { exact: true }).selectOption('talibus');
+  await loadingPage.getByLabel('全部设为', { exact: true }).selectOption('high');
   await loadingPage.getByRole('button', { name: 'Start Game', exact: true }).click();
   await loadingPage.getByText('AI 建议', { exact: true }).click();
   const loadingPanel = loadingPage.getByTestId('suggestion-panel');
   await loadingPanel.waitFor();
-  assert.equal(await loadingPanel.getAttribute('data-source'), 'talibus');
+  assert.equal(await loadingPanel.getAttribute('data-source'), 'model');
   const loadingStatus = loadingPage.getByTestId('suggestion-status');
   await loadingStatus.waitFor();
   assert.equal(await loadingStatus.getAttribute('data-status'), 'loading');
@@ -137,38 +137,38 @@ try {
     { timeout: 15000 }
   );
   await loadingPage.getByTestId('suggestion-distribution').waitFor();
-  console.log('PASS: Talibus suggestion shows loading while the model request is held, then renders its distribution');
+  console.log('PASS: High suggestion shows loading while the model request is held, then renders its distribution');
   await loadingPage.close();
 
   const missingModel = await browser.newPage({ viewport: { width: 375, height: 667 } });
   await missingModel.route(modelRoute, route => route.fulfill({ status: 404, body: 'model unavailable' }));
   await missingModel.goto(base);
   await missingModel.getByLabel('Seats', { exact: true }).selectOption('2');
-  await missingModel.getByLabel('全部设为', { exact: true }).selectOption('talibus');
+  await missingModel.getByLabel('全部设为', { exact: true }).selectOption('high');
   await missingModel.getByRole('button', { name: 'Start Game', exact: true }).click();
   await missingModel.getByText('AI 建议', { exact: true }).click();
   const fallbackSuggestion = missingModel.getByTestId('suggestion-panel');
   await fallbackSuggestion.waitFor();
-  assert.equal(await fallbackSuggestion.getAttribute('data-source'), 'talibus');
+  assert.equal(await fallbackSuggestion.getAttribute('data-source'), 'model');
   await missingModel.waitForFunction(
     () => document.querySelector('[data-testid="suggestion-status"]')?.getAttribute('data-status') === 'fallback',
     undefined,
     { timeout: 10000 }
   );
   const fallbackText = await missingModel.getByTestId('suggestion-status').innerText();
-  assert(fallbackText.includes('Jax 回退'), 'fallback status names the Jax fallback');
+  assert(fallbackText.includes('模型回退'), 'fallback status names the model fallback');
   assert(fallbackText.includes('模型不可用'), 'fallback status keeps the reason');
   await missingModel.getByText('AI 建议', { exact: true }).click();
-  console.log('PASS: Talibus suggestion keeps the Jax fallback reason when the local model is missing');
+  console.log('PASS: High suggestion keeps the model fallback reason when the local model is missing');
   await missingModel.getByRole('button', { name: /^Call \d+$/, disabled: false }).click();
   const fallbackStatus = missingModel.getByTestId('talibus-stats');
   await fallbackStatus.getByText(/模型不可用/).waitFor();
   assert.equal(await fallbackStatus.getAttribute('data-model-count'), '0');
   assert.equal(await fallbackStatus.getAttribute('data-fallback-reason'), 'model-unavailable');
   assert(Number(await fallbackStatus.getAttribute('data-fallback-count')) > 0);
-  console.log('PASS: model HTTP 404 falls back to Jax through the solo UI');
+  console.log('PASS: model HTTP 404 falls back to the rule strategy through the solo UI');
   await missingModel.unroute(modelRoute);
-  const recovered = missingModel.getByTestId('talibus-stats').filter({ hasText: /Talibus 模型 [1-9]/ });
+  const recovered = missingModel.getByTestId('talibus-stats').filter({ hasText: /模型决策 [1-9]/ });
   const nextAction = missingModel.getByRole('button', {
     name: /^(Check|Call \d+( \(All-in\))?|下一手)$/,
     disabled: false

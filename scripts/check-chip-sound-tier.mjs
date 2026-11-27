@@ -83,7 +83,7 @@ try {
       await page.getByText('单机模式', { exact: true }).waitFor();
       await page.getByLabel('Seats', { exact: true }).selectOption('2');
       await page.getByLabel('Bots', { exact: true }).selectOption('1');
-      await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
+      await page.getByLabel('全部设为', { exact: true }).selectOption('low');
       await page.getByRole('button', { name: 'Start Game', exact: true }).click();
 
       // 等音频解码完成（五档应当都解码成功）
@@ -141,7 +141,7 @@ try {
       await page.getByText('单机模式', { exact: true }).waitFor();
       await page.getByLabel('Seats', { exact: true }).selectOption('2');
       await page.getByLabel('Bots', { exact: true }).selectOption('1');
-      await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
+      await page.getByLabel('全部设为', { exact: true }).selectOption('low');
       await page.getByRole('button', { name: 'Start Game', exact: true }).click();
       await page.waitForFunction(() => window.__chipDecoded.length >= 5, null, { timeout: 30_000 });
 
@@ -181,7 +181,7 @@ try {
       await page.getByText('单机模式', { exact: true }).waitFor();
       await page.getByLabel('Seats', { exact: true }).selectOption('2');
       await page.getByLabel('Bots', { exact: true }).selectOption('1');
-      await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
+      await page.getByLabel('全部设为', { exact: true }).selectOption('low');
       await page.getByRole('button', { name: 'Start Game', exact: true }).click();
       await page.getByRole('button', { name: /^Call /, disabled: false }).click();
       // 牌局仍在推进：弃牌按钮可用

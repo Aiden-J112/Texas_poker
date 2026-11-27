@@ -22,7 +22,14 @@ export interface LocalGameOptions {
   initialChips?: readonly number[];
   stageTransitionDelayMs?: number;
   talibus?: Omit<TalibusDecisionOptions, 'signal'>;
-  /** Optional Talibus+ search tuning used by local play and adapter tests. */
+  /**
+   * AI 建议专用的随机流。
+   *
+   * 建议必须与电脑玩家出牌抽样彻底分开：共用 `talibus.random` 会让「打开建议面板」
+   * 改变后续 Bot 的动作，等于建议写入了牌桌状态。缺省用 `Math.random`。
+   */
+  suggestionRandom?: () => number;
+  /** 带搜索档位（Xhigh/Max）的搜索调参；单机试玩与适配器测试用它。 */
   talibusSearch?: Partial<TalibusSearchConfig>;
   memoryPairReview?: MemoryPairReviewOptions;
   onJaxRangeDecision?: AIDecisionServiceOptions['onJaxRangeDecision'];

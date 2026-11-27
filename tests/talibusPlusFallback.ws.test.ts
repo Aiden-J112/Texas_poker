@@ -46,7 +46,7 @@ const TIGHT_SEARCH = {
 
 async function createTalibusPlusTable(
   url: string,
-  options: { memorySeats?: boolean[]; botCount?: number } = {}
+  options: { tiers?: string[]; botCount?: number } = {}
 ) {
   const botCount = options.botCount ?? 2;
   const host = await GameClient.connect(url);
@@ -55,8 +55,7 @@ async function createTalibusPlusTable(
     type: 'create_room',
     seatCount: botCount + 2,
     botCount,
-    botProfiles: Array.from({ length: botCount }, () => 'talibus-plus'),
-    memorySeats: options.memorySeats ?? Array.from({ length: botCount }, () => true)
+    botProfiles: options.tiers ?? Array.from({ length: botCount }, () => 'max')
   });
   const joined = await host.waitFor(message => message.type === 'room_joined');
   guest.send({ type: 'join_room', code: joined.code });

@@ -44,7 +44,7 @@ const pair = (overrides: Partial<TalibusMemoryPairReview> = {}): TalibusMemoryPa
 const record = (overrides: Partial<BotDecisionRecord> = {}): BotDecisionRecord => ({
   playerId: 1,
   playerName: 'Bot 1',
-  botProfile: 'talibus-plus',
+  botProfile: 'xhigh',
   source: 'talibus',
   stage: 'flop',
   actionIndex: 4,

@@ -11,15 +11,33 @@
 - 动作采样：`ActionSampler.makeDecision()`
 - 输出：合法动作 + 加注额 + 建议洞察（风格/局面/策略），最终动作仍由 `GameStateManager` 校验
 
-## 2. 档位体系（simple / jax）
-### 2.1 Profile 注册
+## 2. 档位体系（用户档位与规则层）
+
+### 2.0 用户可见档位（#57，2026-11-27）
+
+用户档位是五档强度序列，与规则层实现解耦；档位名对用户自解释，界面与协议不再出现旧模型名。
+
+| 档位 | ID | 能力 | 规则层实现 |
+| --- | --- | --- | --- |
+| Low | `low` | 规则启发式 | `simple` |
+| Medium | `medium` | 规则启发式 + 对手范围权益 | `jax` |
+| High | `high` | 策略模型 | `jax`（模型回退用） |
+| Xhigh | `xhigh` | 模型 + 在线搜索 | `jax`（模型回退用） |
+| Max | `max` | 模型 + 在线搜索 + 对手记忆 | `jax`（模型回退用） |
+
+- 默认档位 `xhigh`；非法显式值回退 `low`；强度比较即数组下标比较。
+- 对手记忆不再是独立开关，只由 `max` 档位决定（`isMemoryTier`）。
+- AI 建议档位 = `clamp(本桌最强档位, medium, xhigh)`，Max 桌按 Xhigh 计算。
+- 旧档位 ID 与旧 `memorySeats` 只在输入侧做别名解析，输出只出新 ID。见 [ADR 0006](../../docs/adr/0006-bot-tier-rename.md)。
+
+### 2.1 Profile 注册（规则层）
 - 配置入口：`src/app/ai/config/aiProfiles.ts`
-- 档位：`AIProfileId = 'simple' | 'jax'`
+- 规则层档位：`AIProfileId = 'simple' | 'jax'`，它命名的是两套具体规则实现，不是用户可见档位
 - 内容：`AIConfig + AIStyleProfile + AIStrategyRules`
 
-### 2.2 档位定位
-- `simple`：保留原基线行为，用作对照和低强度练习。
-- `jax`：个人风格档位（紧凶、翻前范围控制、3BB 专项响应、翻后混合与出路门槛）。权益估计结合本手公开下注线路，见 [Jax 对手范围与权益](#10-jax-对手范围与权益)。
+### 2.2 规则层定位
+- `simple`：保留原基线行为，用作对照和低强度练习，对应用户档位 Low。
+- `jax`：个人风格规则（紧凶、翻前范围控制、3BB 专项响应、翻后混合与出路门槛）。权益估计结合本手公开下注线路，见 [Jax 对手范围与权益](#10-jax-对手范围与权益)。用户档位 Medium 用它出决策，High 及以上用它做模型回退。
 
 ## 3. 决策引擎（Jax 规则）
 ### 3.1 决策顺序（StrategyEngine）
@@ -57,17 +75,18 @@
 ## 5. 单机/联机接线
 ### 5.1 单机（SimpleGameAdapter + SoloPokerGame）
 - `SimpleGameAdapter` 拆分两套服务：
-  - `botDecisionService`：每桌只保留一个实例，行动前切换到当前电脑玩家的槽位档位；Talibus 槽位使用 Jax 作为回退
-  - `suggestionDecisionService`：取本桌最强档位且不低于 Jax（全简单桌也返回 Jax 建议）
-- `configurePlayers` 扩展：`botProfiles: BotProfileId[]`，按槽位保存简单／Jax／Talibus（保留 `aiConfig` 兼容）
-- `SoloPokerGame` 大厅按 Bot 槽位逐个提供档位下拉和「全部设为」，默认全部 Talibus；新增槽位继承当前最强，第一个 Bot 默认 Talibus。AI 建议窗口支持三层解释信息：
+  - `botDecisionService`：每桌只保留一个实例，行动前切换到当前电脑玩家的槽位档位；High 及以上档位用 `jax` 规则作为模型回退
+  - `suggestionDecisionService`：取本桌最强档位并封顶到 Xhigh、下限 Medium（全 Low 桌返回 Medium 建议）
+- `configurePlayers` 扩展：`botProfiles: BotTier[]`，按槽位保存五档之一（保留 `aiConfig` 兼容）
+- `SoloPokerGame` 大厅按 Bot 槽位逐个提供档位下拉和「全部设为」，默认 Xhigh；AI 建议窗口支持三层解释信息：
   - 风格参数：攻击性/诈唬率/半诈唬率/松动度/下注尺度（显示自适应值与偏移量）
   - 局面信号：权益/底池赔率/SPR/牌面湿度/手牌分类
   - 策略输出：合法动作概率分布 + 策略规则开关
+- AI 建议的档位与等待态：Low/Medium 同步出规则建议；High 异步等模型 argmax；Xhigh 在模型之上再做只读搜索，面板先显示「最多约 6 秒」等待提示，超时回退并标注原因。
 
 ### 5.2 联机（server + IntegratedPokerGame）
-- `create_room` / `configure_room` 使用 `botProfiles` 数组逐槽位指定简单、Jax、Talibus；协议缺失或长度不足时按 simple 补齐，旧字段 `botProfile` 忽略。
-- `room_joined` / `room_state` / `game_state` 回传 `botProfiles`，电脑玩家的 `players[].botProfile` 供座位标签使用。
+- `create_room` / `configure_room` 使用 `botProfiles` 数组逐槽位指定五档之一；协议缺失或长度不足时按默认 Xhigh 补齐，非法显式值回退 Low，旧字段 `botProfile` 忽略。
+- `room_joined` / `room_state` / `game_state` 回传 `botProfiles`，电脑玩家的 `players[].botProfile` 供座位标签使用。协议不再有 `memorySeats`，记忆由 Max 档位表达；旧客户端送来的旧 ID 与旧开关在输入侧解析。
 - 有对局后档位与座位、参与名单一起锁定；修改请求返回明确错误，后续手牌沿用原档位。详见 [Talibus 联机策略](#9-talibus-联机策略)。
 
 ## 6. 测试入口（本次新增）

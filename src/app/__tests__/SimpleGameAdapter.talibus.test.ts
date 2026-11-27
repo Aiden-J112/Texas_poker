@@ -8,7 +8,7 @@ const adapter = new SimpleGameAdapter({
     infer: () => new Promise(resolve => pending.push(resolve))
   }
 });
-adapter.configurePlayers({ seatCount: 6, botCount: 5, botProfiles: ['talibus', 'talibus', 'talibus', 'talibus', 'talibus'] });
+adapter.configurePlayers({ seatCount: 6, botCount: 5, botProfiles: ['high', 'high', 'high', 'high', 'high'] });
 assert.equal(adapter.startGame(), true);
 assert.equal(adapter.getCurrentState().currentPlayerId, 3);
 adapter.resetGame();
@@ -48,7 +48,7 @@ for (const failure of ['throws', 'rejected-action', 'policy-throws']) {
     }
   });
   try {
-    game.configurePlayers({ seatCount: 6, botCount: 5, botProfiles: ['talibus', 'talibus', 'talibus', 'talibus', 'talibus'] });
+    game.configurePlayers({ seatCount: 6, botCount: 5, botProfiles: ['high', 'high', 'high', 'high', 'high'] });
     assert.equal(game.startGame(), true);
     const applied = await new Promise<ReturnType<typeof game.getCurrentState>>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('expected a committed Talibus fallback')), 1000);

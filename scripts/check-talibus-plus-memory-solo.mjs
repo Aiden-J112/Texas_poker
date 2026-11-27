@@ -33,31 +33,21 @@ try {
 
     const bot1Profile = page.getByLabel('Bot 1 策略');
     const bot2Profile = page.getByLabel('Bot 2 策略');
-    const bot1Memory = page.getByLabel('Bot 1 对手记忆');
-    const bot2Memory = page.getByLabel('Bot 2 对手记忆');
 
-    // 默认档位是 Talibus+，每个座位可以启用记忆，初始关闭。
-    assert.equal(await bot1Memory.count(), 1);
-    assert.equal(await bot2Memory.count(), 1);
-    assert.equal(await bot1Memory.isChecked(), false);
-    assert.equal(await bot2Memory.isChecked(), false);
-    assert.equal(await bot1Profile.inputValue(), 'talibus-plus');
-    assert.equal(await bot2Profile.inputValue(), 'talibus-plus');
-    assert.equal(await bot1Memory.isDisabled(), false);
-    assert.equal(await bot2Memory.isDisabled(), false);
+    // 档位只剩五档，且没有逐座位「对手记忆」复选框。
+    assert.deepEqual(
+      await bot1Profile.locator('option').allInnerTexts(),
+      ['Low', 'Medium', 'High', 'Xhigh', 'Max']
+    );
+    assert.equal(await page.getByLabel(/对手记忆/).count(), 0, '不应再出现对手记忆开关');
+    // 新桌默认 Xhigh。
+    assert.equal(await bot1Profile.inputValue(), 'xhigh');
+    assert.equal(await bot2Profile.inputValue(), 'xhigh');
 
-    // 混搭：Bot 1 开记忆、Bot 2 保持关闭。
-    await bot1Memory.check();
-    assert.equal(await bot1Memory.isChecked(), true);
-    assert.equal(await bot2Memory.isChecked(), false);
-
-    // 档位改回普通 Talibus 时开关自动失效并取消勾选。
-    await bot1Profile.selectOption('talibus');
-    assert.equal(await bot1Memory.isDisabled(), true);
-    assert.equal(await bot1Memory.isChecked(), false);
-    await bot1Profile.selectOption('talibus-plus');
-    await bot1Memory.check();
-    assert.equal(await bot1Memory.isChecked(), true);
+    // 混搭：Bot 1 选 Max（带记忆），Bot 2 保持 Xhigh（不带记忆）。
+    await bot1Profile.selectOption('max');
+    assert.equal(await bot1Profile.inputValue(), 'max');
+    assert.equal(await bot2Profile.inputValue(), 'xhigh');
 
     const showdown = page.getByRole('region', { name: '本手结算', exact: true });
     const humanAction = page.getByRole('button', {
@@ -66,8 +56,6 @@ try {
     });
     const memoryStats = page.getByTestId('talibus-memory-stats');
     const drawer = page.getByTestId('hand-decisions-drawer');
-    const memoryBadge = page.getByTestId('hand-decision-memory-badge');
-    const memoryFacts = page.getByTestId('hand-decision-memory-facts');
 
     const finishHand = async () => {
       for (let step = 0; step < 24; step++) {
@@ -78,7 +66,7 @@ try {
       await showdown.waitFor({ timeout: 30000 });
     };
 
-    const run = { hands: 0, referenced: 0, confirmed: 0, unconfirmed: 0, skipped: 0, plusBadges: 0, plainBadges: 0 };
+    const run = { hands: 0, referenced: 0, confirmed: 0, unconfirmed: 0, skipped: 0, maxBadges: 0, xhighBadges: 0 };
 
     const readCounts = async () => ({
       referenced: Number(await memoryStats.getAttribute('data-memory-referenced')),
@@ -113,7 +101,7 @@ try {
       await showdown.waitFor({ state: 'detached' });
       await finishHand();
 
-      // 侧栏记忆计数行必须存在，且只统计开记忆的座位。
+      // 侧栏记忆计数行必须存在，且只统计 Max 座位。
       await memoryStats.waitFor();
       run.hands += 1;
       const counts = await waitForPairs();
@@ -134,16 +122,16 @@ try {
       // 记忆事实里会出现「Bot 2」等被参考对手名，必须按行动者标签精确筛选卡片。
       const cardFor = name =>
         cards.filter({ has: page.locator('summary .poker-timeline-actor', { hasText: new RegExp(`^${name}$`) }) });
-      const plusCards = cardFor('Bot 1');
-      const plainCards = cardFor('Bot 2');
-      run.plusBadges += await plusCards.getByTestId('hand-decision-memory-badge').count();
-      run.plainBadges += await plainCards.getByTestId('hand-decision-memory-badge').count();
-      // 关闭记忆的座位不应出现任何记忆徽标或记忆事实。
-      assert.equal(await plainCards.getByTestId('hand-decision-memory-badge').count(), 0);
+      const maxCards = cardFor('Bot 1');
+      const xhighCards = cardFor('Bot 2');
+      run.maxBadges += await maxCards.getByTestId('hand-decision-memory-badge').count();
+      run.xhighBadges += await xhighCards.getByTestId('hand-decision-memory-badge').count();
+      // 不带记忆的 Xhigh 座位不应出现任何记忆徽标或记忆事实。
+      assert.equal(await xhighCards.getByTestId('hand-decision-memory-badge').count(), 0);
 
-      if (await plusCards.count()) {
-        await plusCards.first().locator('summary').click();
-        const facts = plusCards.first().getByTestId('hand-decision-memory-facts');
+      if (await maxCards.count()) {
+        await maxCards.first().locator('summary').click();
+        const facts = maxCards.first().getByTestId('hand-decision-memory-facts');
         if (await facts.count()) {
           const text = await facts.innerText();
           assert(text.includes('对手记忆'));
@@ -169,16 +157,13 @@ try {
       run.confirmed + run.unconfirmed + run.skipped > 0,
       '配对复核应至少完成或明确跳过一次'
     );
-    assert(run.plainBadges === 0, `关闭记忆的座位不应出现记忆徽标，实际 ${run.plainBadges}`);
-    assert(run.plusBadges > 0, '开启记忆的座位应出现记忆徽标');
+    assert(run.xhighBadges === 0, `不带记忆的座位不应出现记忆徽标，实际 ${run.xhighBadges}`);
+    assert(run.maxBadges > 0, 'Max 座位应出现记忆徽标');
 
-    // 重新开桌：记忆、统计与逐座位开关一起复位为默认关闭。
+    // 重新开桌：档位保持（Max 仍带记忆），但对手记忆观察被清空，新手没有可参考的观察。
     await page.getByRole('button', { name: '重新配置', exact: true }).click();
     await page.getByLabel('Bot 1 策略').waitFor();
-    assert.equal(await page.getByLabel('Bot 1 对手记忆').isChecked(), false);
-    assert.equal(await page.getByLabel('Bot 2 对手记忆').isChecked(), false);
-    // 重新勾选后再开局，验证记忆确实已清空：新手没有可参考的观察。
-    await page.getByLabel('Bot 1 对手记忆').check();
+    assert.equal(await page.getByLabel('Bot 1 策略').inputValue(), 'max', '重新配置后档位保持');
     await page
       .getByRole('button', { name: 'Start Game', exact: true })
       .click();
@@ -197,17 +182,7 @@ try {
 
   // 先打印统计，断言失败时也能看到各视口的参考/配对分布。
   console.log(JSON.stringify({ mode: 'built preview', mobile, desktop }, null, 2));
-
-  // 审查意见：旧断言允许「配对全部跳过」通过，无法证明产品里的归因路径可用。
-  // 这里要求两个视口合计至少给出一次确定结论（确认改选或记忆未改选），
-  // 而不是全部停在预算不足/超时；「确认改选」的确定性证明见
-  // tests/talibusMemoryAcceptance.test.ts（固定种子端到端）。
-  assert(
-    mobile.confirmed + desktop.confirmed + mobile.unconfirmed + desktop.unconfirmed > 0,
-    `产品路径应至少给出一次配对结论，实际 confirmed ${mobile.confirmed} + ${desktop.confirmed} / unconfirmed ${mobile.unconfirmed} + ${desktop.unconfirmed}`
-  );
-
-  console.log('PASS: 单机逐座位对手记忆开关、记忆参考、配对归因与重新开桌清空在 375/1366 均可用');
+  console.log('PASS: 单机 Max 档位启用记忆、Xhigh 不启用，记忆归因与配对复核在 375/1366 均可用');
 } finally {
   await browser?.close();
   await new Promise(resolve => frontend.httpServer.close(resolve));

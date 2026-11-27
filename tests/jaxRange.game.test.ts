@@ -39,7 +39,7 @@ const originalRandom = Math.random;
   });
   try {
     Math.random = seeded(20261110);
-    scheduled.configurePlayers({ seatCount: 6, botCount: 5, botProfiles: ['jax', 'jax', 'jax', 'jax', 'jax'] });
+    scheduled.configurePlayers({ seatCount: 6, botCount: 5, botProfiles: ['medium', 'medium', 'medium', 'medium', 'medium'] });
     assert.equal(scheduled.startGame(), true);
     assert.equal(decisions.length, 0);
     scheduled.resetGame();
@@ -61,7 +61,7 @@ const adapter = new SimpleGameAdapter({
 });
 try {
   Math.random = seeded(20261110);
-  adapter.configurePlayers({ seatCount: 6, botCount: 5, botProfiles: ['jax', 'jax', 'jax', 'jax', 'jax'] });
+  adapter.configurePlayers({ seatCount: 6, botCount: 5, botProfiles: ['medium', 'medium', 'medium', 'medium', 'medium'] });
   for (let hand = 0; hand < 3; hand++) {
     const before = soloEvents.length;
     assert.equal(adapter.startGame(), true);
@@ -69,7 +69,7 @@ try {
     while (true) {
       assert.ok(performance.now() < deadline, 'Jax solo hand settles');
       const state = adapter.getCurrentState();
-      assert.deepEqual(state.botProfiles, ['jax', 'jax', 'jax', 'jax', 'jax']);
+      assert.deepEqual(state.botProfiles, ['medium', 'medium', 'medium', 'medium', 'medium']);
       assert.equal(state.pot + state.players.reduce((sum, player) => sum + player.chips, 0), 6000);
       if (state.stage === 'showdown') {
         assert.ok(state.showdownSummary);
@@ -101,12 +101,12 @@ const poker = await startWsGame({
 try {
   const host = await GameClient.connect(poker.url);
   const guest = await GameClient.connect(poker.url);
-  host.send({ type: 'create_room', seatCount: 6, botCount: 4, botProfiles: ['jax', 'jax', 'jax', 'jax'] });
+  host.send({ type: 'create_room', seatCount: 6, botCount: 4, botProfiles: ['medium', 'medium', 'medium', 'medium'] });
   const joined = await host.waitFor(message => message.type === 'room_joined');
-  assert.deepEqual(joined.botProfiles, ['jax', 'jax', 'jax', 'jax']);
+  assert.deepEqual(joined.botProfiles, ['medium', 'medium', 'medium', 'medium']);
   guest.send({ type: 'join_room', code: joined.code });
   const guestJoined = await guest.waitFor(message => message.type === 'room_joined');
-  assert.deepEqual(guestJoined.botProfiles, ['jax', 'jax', 'jax', 'jax']);
+  assert.deepEqual(guestJoined.botProfiles, ['medium', 'medium', 'medium', 'medium']);
   const clients = [host, guest];
   const playerIds = [joined.playerId, guestJoined.playerId];
   let cursors = clients.map(client => client.messages.length);
@@ -125,8 +125,8 @@ try {
       const state = views[0];
       assert.ok(lastHand === undefined || state.handNumber > lastHand);
       for (const [index, view] of views.entries()) {
-        assert.deepEqual(view.botProfiles, ['jax', 'jax', 'jax', 'jax']);
-        assert.equal(view.players.filter((player: { isAI: boolean }) => player.isAI).every((player: { botProfile: string }) => player.botProfile === 'jax'), true);
+        assert.deepEqual(view.botProfiles, ['medium', 'medium', 'medium', 'medium']);
+        assert.equal(view.players.filter((player: { isAI: boolean }) => player.isAI).every((player: { botProfile: string }) => player.botProfile === 'medium'), true);
         assert.equal(view.players.length, 6);
         assert.equal(view.pot + view.players.reduce((sum: number, player: { chips: number }) => sum + player.chips, 0), 6000);
         if (view.stage === 'betting' && !view.players.some((player: { isActive: boolean; chips: number }) => player.isActive && player.chips === 0)) {

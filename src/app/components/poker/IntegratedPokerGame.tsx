@@ -11,14 +11,13 @@ import pokersolver from 'pokersolver';
 import { motion, AnimatePresence } from 'motion/react';
 import { Trophy } from 'lucide-react';
 import {
-  BOT_PROFILE_LABELS,
-  type BotProfileId,
+  BOT_TIER_LABELS,
+  type BotTier,
   applySeatCountChange,
   clampBotCountForHumans,
-  normalizeBotProfileId,
-  resizeBotProfiles
+  normalizeBotTier,
+  resizeBotTiers
 } from '@/app/ai/config/aiProfiles';
-import { normalizeMemorySeatsForProfiles } from '@/app/ai/talibus/memorySeatPolicy';
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
 import { createWebSocketTransport } from '@/app/online/transport';
 import { clearSavedSession, loadNickname, loadSavedSession, saveNickname, saveSession, type SavedSession } from '@/app/online/session';
@@ -43,12 +42,12 @@ type GameStage = 'idle' | 'pre-flop' | 'flop' | 'turn' | 'river' | 'showdown';
 type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 
 type ServerMessage =
-  | { type: 'room_joined'; code: string; playerId: number; membershipId: number; sessionId: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotProfileId[]; memorySeats: boolean[] }
-  | { type: 'session_resumed'; code: string; playerId: number; membershipId: number; sessionId: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotProfileId[]; memorySeats: boolean[] }
+  | { type: 'room_joined'; code: string; playerId: number; membershipId: number; sessionId: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotTier[] }
+  | { type: 'session_resumed'; code: string; playerId: number; membershipId: number; sessionId: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotTier[] }
   | { type: 'session_expired'; code: string; message: string; reason?: 'room_ended' | 'invalid_session' }
   | { type: 'pong' }
-  | { type: 'room_state'; code: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotProfileId[]; memorySeats: boolean[]; players: RoomPlayer[]; awaitingHost?: boolean; awaitingHostDeadline?: number | null }
-  | { type: 'game_state'; code: string; seatCount: number; botCount: number; botProfiles: BotProfileId[]; memorySeats: boolean[]; serverTime: number; state: Omit<GameStateData, 'serverTime'> }
+  | { type: 'room_state'; code: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotTier[]; players: RoomPlayer[]; awaitingHost?: boolean; awaitingHostDeadline?: number | null }
+  | { type: 'game_state'; code: string; seatCount: number; botCount: number; botProfiles: BotTier[]; serverTime: number; state: Omit<GameStateData, 'serverTime'> }
   | { type: 'error'; message: string }
   | { type: 'room_closed'; message: string; reason?: 'host_left' | 'host_timeout' }
   | { type: 'room_left' }
@@ -56,10 +55,10 @@ type ServerMessage =
 
 type ClientMessage =
   | { type: 'set_name'; name: string }
-  | { type: 'create_room'; seatCount?: number; botCount?: number; botProfiles?: BotProfileId[]; memorySeats?: boolean[] }
+  | { type: 'create_room'; seatCount?: number; botCount?: number; botProfiles?: BotTier[] }
   | { type: 'join_room'; code: string }
   | { type: 'leave_room'; membershipId: number }
-  | { type: 'configure_room'; seatCount: number; botCount: number; botProfiles?: BotProfileId[]; memorySeats?: boolean[] }
+  | { type: 'configure_room'; seatCount: number; botCount: number; botProfiles?: BotTier[] }
   | { type: 'start_game'; handNumber?: number }
   | { type: 'show_hand'; code: string; handNumber: number }
   | { type: 'player_action'; action: 'fold' | 'check' | 'call' | 'raise'; amount?: number; requestId?: string }
@@ -71,8 +70,7 @@ interface RoomPlayer {
   name: string;
   isAI: boolean;
   seatIndex: number;
-  botProfile?: BotProfileId;
-  memoryEnabled?: boolean;
+  botProfile?: BotTier;
   /** 保座未重连：座位与筹码仍在，但本手不参与。 */
   isDisconnected?: boolean;
 }
@@ -88,8 +86,7 @@ interface PlayerState {
   chipsInPot?: number;
   isDealer?: boolean;
   seatIndex: number;
-  botProfile?: BotProfileId;
-  memoryEnabled?: boolean;
+  botProfile?: BotTier;
 }
 
 interface NextHandTiming {
@@ -119,8 +116,7 @@ interface GameStateData {
     isAI: boolean;
     position: string;
     seatIndex: number;
-    botProfile?: BotProfileId;
-    memoryEnabled?: boolean;
+    botProfile?: BotTier;
   }>;
   communityCards: CardType[];
   pot: number;
@@ -143,9 +139,7 @@ interface GameStateData {
   } | null;
   canHumanAct: boolean;
   humanValidActions: string[];
-  botProfiles: BotProfileId[];
-  /** 逐座位记忆开关，与 `botProfiles` 同序；只有 Talibus+ 座位可能为 true。 */
-  memorySeats: boolean[];
+  botProfiles: BotTier[];
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
   /** 房主在宽限内不在前台：牌桌暂停，客人等待房主恢复。 */
@@ -244,22 +238,20 @@ const initialGameState: GameStateData = {
   showdownSummary: null,
   canHumanAct: false,
   humanValidActions: [],
-  botProfiles: resizeBotProfiles(undefined, 1),
-  memorySeats: [],
+  botProfiles: resizeBotTiers(undefined, 1),
   showdownWinnerId: null,
   showdownReason: null,
   awaitingHost: false,
   awaitingHostDeadline: null
 };
-/** 与服务端一致的大厅默认值：3 座 1 个电脑，档位为 Talibus+，记忆全部关闭。 */
+/** 与服务端一致的大厅默认值：3 座 1 个电脑，档位为 Xhigh。 */
 const DEFAULT_SEAT_COUNT = 3;
 const DEFAULT_BOT_COUNT = 1;
 
 interface BotSetupFieldsProps {
   seatCount: number;
   botCount: number;
-  botProfiles: BotProfileId[];
-  memorySeats: boolean[];
+  botProfiles: BotTier[];
   /** 房间已建立后只有房主可改；建房前表单所有人都可改。 */
   editable: boolean;
   /** 已在桌的真人数量：座位数不能低于它，电脑数量也要给它留位。 */
@@ -268,27 +260,24 @@ interface BotSetupFieldsProps {
   onBotCountChange: (value: number) => void;
   onBotProfileChange: (index: number, value: string) => void;
   onAllBotProfilesChange: (value: string) => void;
-  onMemorySeatChange: (index: number, enabled: boolean) => void;
 }
 
 /**
- * 座位数、电脑数量、逐座位档位与「对手记忆」开关。
+ * 座位数、电脑数量与逐座位档位。
  *
- * 建房前表单与房间大厅共用同一份控件，避免「必须先建房才能调整档位与记忆」，
- * 也保证两处的语义（哪些座位能开记忆、默认关闭）只有一处实现。
+ * 建房前表单与房间大厅共用同一份控件，避免「必须先建房才能调整档位」，
+ * 也保证两处的语义（默认档位、缩座收敛）只有一处实现。
  */
 const BotSetupFields: React.FC<BotSetupFieldsProps> = ({
   seatCount,
   botCount,
   botProfiles,
-  memorySeats,
   editable,
   humanCount,
   onSeatCountChange,
   onBotCountChange,
   onBotProfileChange,
-  onAllBotProfilesChange,
-  onMemorySeatChange
+  onAllBotProfilesChange
 }) => {
   // 座位数必须容得下已在桌的真人；电脑最多占 seatCount - 真人 个座位，
   // 与服务端 `normalizeBotCount` / `maxHumans` 的收敛方向一致。
@@ -350,7 +339,7 @@ const BotSetupFields: React.FC<BotSetupFieldsProps> = ({
             className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
           >
             <option value="">选择档位</option>
-            {Object.entries(BOT_PROFILE_LABELS).map(([value, label]) => (
+            {Object.entries(BOT_TIER_LABELS).map(([value, label]) => (
               <option key={value} value={value}>{label}</option>
             ))}
           </select>
@@ -358,42 +347,26 @@ const BotSetupFields: React.FC<BotSetupFieldsProps> = ({
       </div>
 
       {effectiveBotCount === 0 ? (
-        <div className="text-xs text-slate-400">当前没有电脑玩家，增加后第一个默认为 Talibus。</div>
+        <div className="text-xs text-slate-400">当前没有电脑玩家，增加后第一个默认为 Xhigh。</div>
       ) : (
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
           {Array.from({ length: effectiveBotCount }, (_, index) => {
-            const profileId = botProfiles[index] ?? 'simple';
-            const memorySupported = profileId === 'talibus-plus';
+            const tier = botProfiles[index] ?? 'xhigh';
             return (
               <div key={`bot-profile-${index}`} className="flex flex-col gap-1">
                 <label htmlFor={`bot-profile-${index}`} className="text-xs text-slate-300">Bot {index + 1}</label>
                 <select
                   id={`bot-profile-${index}`}
                   aria-label={`Bot ${index + 1} 策略`}
-                  value={profileId}
+                  value={tier}
                   onChange={event => onBotProfileChange(index, event.target.value)}
                   disabled={!editable}
                   className="bg-slate-900/80 border border-slate-700 text-white rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-400 disabled:opacity-50"
                 >
-                  {Object.entries(BOT_PROFILE_LABELS).map(([value, label]) => (
+                  {Object.entries(BOT_TIER_LABELS).map(([value, label]) => (
                     <option key={value} value={value}>{label}</option>
                   ))}
                 </select>
-                <label
-                  className={`flex items-center gap-2 text-xs ${memorySupported ? 'text-slate-300' : 'text-slate-500'}`}
-                  title={memorySupported ? '按座位启用对手记忆，默认关闭' : '只有 Talibus+ 座位支持对手记忆'}
-                >
-                  <input
-                    type="checkbox"
-                    id={`bot-memory-${index}`}
-                    aria-label={`Bot ${index + 1} 对手记忆`}
-                    checked={memorySeats[index] === true && memorySupported}
-                    disabled={!editable || !memorySupported}
-                    onChange={event => onMemorySeatChange(index, event.target.checked)}
-                    className="h-3.5 w-3.5 accent-yellow-400 disabled:opacity-40"
-                  />
-                  对手记忆
-                </label>
               </div>
             );
           })}
@@ -529,8 +502,7 @@ export const IntegratedPokerGame: React.FC<{
   const [gameState, setGameState] = useState<GameStateData>(initialGameState);
   const [seatCount, setSeatCount] = useState(DEFAULT_SEAT_COUNT);
   const [botCount, setBotCount] = useState(DEFAULT_BOT_COUNT);
-  const [botProfiles, setBotProfiles] = useState<BotProfileId[]>(() => resizeBotProfiles(undefined, DEFAULT_BOT_COUNT));
-  const [memorySeats, setMemorySeats] = useState<boolean[]>(() => []);
+  const [botProfiles, setBotProfiles] = useState<BotTier[]>(() => resizeBotTiers(undefined, DEFAULT_BOT_COUNT));
   // 昵称跟随本机保存，重连时不需要重新输入。
   const [nickname, setNickname] = useState(() => loadNickname());
   /**
@@ -591,8 +563,7 @@ export const IntegratedPokerGame: React.FC<{
     setCopyStatus(null);
     setSeatCount(DEFAULT_SEAT_COUNT);
     setBotCount(DEFAULT_BOT_COUNT);
-    setBotProfiles(resizeBotProfiles(undefined, DEFAULT_BOT_COUNT));
-    setMemorySeats([]);
+    setBotProfiles(resizeBotTiers(undefined, DEFAULT_BOT_COUNT));
     setHostWait({ awaiting: false, deadline: null });
     // 回大厅等于这次邀请用完了：清掉地址栏参数，避免重新连接时又自动入座旧桌。
     // 房间号留在输入框里，玩家可以手动重试或换成房主给的新邀请。
@@ -643,8 +614,7 @@ export const IntegratedPokerGame: React.FC<{
   const pendingCreateRef = useRef<{
     seatCount: number;
     botCount: number;
-    botProfiles: BotProfileId[];
-    memorySeats: boolean[];
+    botProfiles: BotTier[];
     name: string;
   } | null>(null);
   const closingRoomRef = useRef(false);
@@ -764,7 +734,6 @@ export const IntegratedPokerGame: React.FC<{
           setSeatCount(message.seatCount);
           setBotCount(message.botCount);
           setBotProfiles(message.botProfiles ?? []);
-          setMemorySeats(message.memorySeats ?? []);
           setErrorMessage(null);
           setCopyStatus(null);
           // 会话与座位同寿命：主动离桌才清除，断线重连继续沿用。
@@ -809,7 +778,6 @@ export const IntegratedPokerGame: React.FC<{
           setSeatCount(message.seatCount);
           setBotCount(message.botCount);
           setBotProfiles(message.botProfiles ?? []);
-          setMemorySeats(message.memorySeats ?? []);
           // 大厅与牌桌共用同一份「等待房主恢复」状态；截止时刻以随后的 game_state 为准。
           setHostWait(prev => ({
             awaiting: message.awaitingHost === true,
@@ -822,7 +790,6 @@ export const IntegratedPokerGame: React.FC<{
             return {
               ...prev,
               botProfiles: message.botProfiles ?? [],
-              memorySeats: message.memorySeats ?? [],
               players: (message.players || []).map(player => ({
                 id: player.id,
                 name: player.name,
@@ -838,7 +805,6 @@ export const IntegratedPokerGame: React.FC<{
                 position: `Seat ${player.seatIndex + 1}`,
                 seatIndex: player.seatIndex,
                 botProfile: player.botProfile,
-                memoryEnabled: player.memoryEnabled
               }))
             };
           });
@@ -848,7 +814,6 @@ export const IntegratedPokerGame: React.FC<{
           setSeatCount(message.seatCount);
           setBotCount(message.botCount);
           setBotProfiles(message.botProfiles ?? []);
-          setMemorySeats(message.memorySeats ?? []);
           setHostWait({
             awaiting: message.state.awaitingHost === true,
             // 截止时刻是服务端时钟，换算成本机时钟，避免两台设备的时钟偏差。
@@ -951,7 +916,6 @@ export const IntegratedPokerGame: React.FC<{
       position: `Seat ${player.seatIndex + 1}`,
       seatIndex: player.seatIndex,
       botProfile: player.botProfile,
-      memoryEnabled: player.memoryEnabled
     }));
   }, [gameState.players, roomPlayers]);
 
@@ -974,8 +938,7 @@ export const IntegratedPokerGame: React.FC<{
         seatIndex: relativeSeat,
         position: getPositionByIndex(relativeSeat, seatCount),
         botProfile: player.botProfile,
-        memoryEnabled: player.memoryEnabled
-      };
+        };
     });
   }, [displayPlayers, playerId, seatCount]);
 
@@ -1110,7 +1073,6 @@ export const IntegratedPokerGame: React.FC<{
       seatCount,
       botCount,
       botProfiles,
-      memorySeats,
       name: nickname.trim()
     };
 
@@ -1149,8 +1111,7 @@ export const IntegratedPokerGame: React.FC<{
       type: 'create_room',
       seatCount: payload.seatCount,
       botCount: payload.botCount,
-      botProfiles: payload.botProfiles,
-      memorySeats: payload.memorySeats
+      botProfiles: payload.botProfiles
     });
   };
 
@@ -1224,78 +1185,57 @@ export const IntegratedPokerGame: React.FC<{
   const sendConfigure = useCallback((overrides: {
     seatCount?: number;
     botCount?: number;
-    botProfiles?: BotProfileId[];
-    memorySeats?: boolean[];
+    botProfiles?: BotTier[];
   } = {}) => {
     if (!isHost) return;
     sendMessage({
       type: 'configure_room',
       seatCount: overrides.seatCount ?? seatCount,
       botCount: overrides.botCount ?? botCount,
-      botProfiles: overrides.botProfiles ?? botProfiles,
-      memorySeats: overrides.memorySeats ?? memorySeats
+      botProfiles: overrides.botProfiles ?? botProfiles
     });
-  }, [botCount, botProfiles, isHost, memorySeats, seatCount, sendMessage]);
+  }, [botCount, botProfiles, isHost, seatCount, sendMessage]);
 
   /**
-   * 缩座或减电脑时同步收敛电脑数量、档位与记忆开关。
+   * 缩座或减电脑时同步收敛电脑数量与档位。
    * 只改 seatCount 会留下「界面显示 0 个电脑、实际带着旧配置开局」的错位。
    */
   const handleSeatCountChange = (value: number) => {
     const nextSeatCount = Math.min(6, Math.max(2, Math.floor(value)));
     const next = applySeatCountChange(nextSeatCount, botCount, botProfiles, lobbyHumanCount);
-    const nextMemorySeats = normalizeMemorySeatsForProfiles(memorySeats, next.botProfiles);
     setSeatCount(nextSeatCount);
     setBotCount(next.botCount);
-    setBotProfiles(next.botProfiles);
-    setMemorySeats(nextMemorySeats);
+    setBotProfiles(next.botTiers);
     sendConfigure({
       seatCount: nextSeatCount,
       botCount: next.botCount,
-      botProfiles: next.botProfiles,
-      memorySeats: nextMemorySeats
+      botProfiles: next.botTiers
     });
   };
 
   const handleBotCountChange = (value: number) => {
     const nextBotCount = clampBotCountForHumans(value, seatCount, lobbyHumanCount);
-    const nextProfiles = resizeBotProfiles(botProfiles, nextBotCount);
-    const nextMemorySeats = normalizeMemorySeatsForProfiles(memorySeats, nextProfiles);
+    const nextProfiles = resizeBotTiers(botProfiles, nextBotCount);
     setBotCount(nextBotCount);
     setBotProfiles(nextProfiles);
-    setMemorySeats(nextMemorySeats);
     sendConfigure({
       botCount: nextBotCount,
-      botProfiles: nextProfiles,
-      memorySeats: nextMemorySeats
+      botProfiles: nextProfiles
     });
   };
 
   const handleBotProfileChange = (index: number, value: string) => {
-    const nextProfiles = resizeBotProfiles(botProfiles, botCount).map((profile, slot) =>
-      slot === index ? normalizeBotProfileId(value) : profile);
-    const nextMemorySeats = normalizeMemorySeatsForProfiles(memorySeats, nextProfiles);
+    const nextProfiles = resizeBotTiers(botProfiles, botCount).map((tier, slot) =>
+      slot === index ? normalizeBotTier(value) : tier);
     setBotProfiles(nextProfiles);
-    setMemorySeats(nextMemorySeats);
-    sendConfigure({ botProfiles: nextProfiles, memorySeats: nextMemorySeats });
+    sendConfigure({ botProfiles: nextProfiles });
   };
 
   const handleAllBotProfilesChange = (value: string) => {
-    const nextProfileId = normalizeBotProfileId(value);
-    const nextProfiles = botProfiles.slice(0, botCount).map(() => nextProfileId);
-    const nextMemorySeats = normalizeMemorySeatsForProfiles(memorySeats, nextProfiles);
+    const nextTier = normalizeBotTier(value);
+    const nextProfiles = botProfiles.slice(0, botCount).map(() => nextTier);
     setBotProfiles(nextProfiles);
-    setMemorySeats(nextMemorySeats);
-    sendConfigure({ botProfiles: nextProfiles, memorySeats: nextMemorySeats });
-  };
-
-  const handleMemorySeatChange = (index: number, enabled: boolean) => {
-    const nextMemorySeats = normalizeMemorySeatsForProfiles(
-      botProfiles.map((profile, slot) => slot === index ? enabled : memorySeats[slot] === true),
-      botProfiles
-    );
-    setMemorySeats(nextMemorySeats);
-    sendConfigure({ memorySeats: nextMemorySeats });
+    sendConfigure({ botProfiles: nextProfiles });
   };
 
   const lobbyStatus = connectionStatus === 'connected'
@@ -1373,7 +1313,6 @@ export const IntegratedPokerGame: React.FC<{
                   isDealer={player.isDealer || false}
                   gameStage={gameState.stage}
                   botProfile={player.botProfile}
-                  memoryEnabled={player.memoryEnabled}
                 />
               ) : (
                 <div className="flex flex-col items-center gap-2 opacity-60">
@@ -1552,19 +1491,17 @@ export const IntegratedPokerGame: React.FC<{
 
               {showCreate && <div className="mt-6 border-t border-white/10 pt-4">
                 <div className="text-xs uppercase tracking-widest text-slate-300 mb-1">建房设置</div>
-                <p className="mb-3 text-xs text-slate-400">创建房间时按这里的设置开局，默认 3 座 1 个 Talibus+、记忆全部关闭；真人与电脑合计最多 6 座。</p>
+                <p className="mb-3 text-xs text-slate-400">创建房间时按这里的设置开局，默认 3 座 1 个 Xhigh；真人与电脑合计最多 6 座。</p>
                 <BotSetupFields
                   seatCount={seatCount}
                   botCount={botCount}
                   botProfiles={botProfiles}
-                  memorySeats={memorySeats}
                   editable
                   humanCount={1}
                   onSeatCountChange={handleSeatCountChange}
                   onBotCountChange={handleBotCountChange}
                   onBotProfileChange={handleBotProfileChange}
                   onAllBotProfilesChange={handleAllBotProfilesChange}
-                  onMemorySeatChange={handleMemorySeatChange}
                 />
               </div>}
 
@@ -1664,14 +1601,12 @@ export const IntegratedPokerGame: React.FC<{
                 seatCount={seatCount}
                 botCount={botCount}
                 botProfiles={botProfiles}
-                memorySeats={memorySeats}
                 editable={isHost}
                 humanCount={lobbyHumanCount}
                 onSeatCountChange={handleSeatCountChange}
                 onBotCountChange={handleBotCountChange}
                 onBotProfileChange={handleBotProfileChange}
                 onAllBotProfilesChange={handleAllBotProfilesChange}
-                onMemorySeatChange={handleMemorySeatChange}
               />
 
               <div className="mt-4 text-sm text-slate-200">

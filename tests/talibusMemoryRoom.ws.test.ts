@@ -170,11 +170,10 @@ async function createMemoryRoom(client: GameClient, hostName: string) {
     type: 'create_room',
     seatCount: 3,
     botCount: 2,
-    botProfiles: ['talibus-plus', 'talibus-plus'],
-    memorySeats: [true, false]
+    botProfiles: ['max', 'xhigh']
   });
   const joined = await client.waitFor(message => message.type === 'room_joined', after);
-  assert.deepEqual(joined.memorySeats, [true, false]);
+  assert.deepEqual(joined.botProfiles, ['max', 'xhigh'], '记忆由 Max 档位表达');
   return joined;
 }
 
@@ -184,9 +183,9 @@ async function startRoom(client: GameClient, code: string) {
   const opening = await client.waitFor(message => message.type === 'game_state' && message.code === code, after);
   assert.deepEqual(
     opening.state.players.filter((player: { isAI: boolean }) => player.isAI)
-      .map((player: { id: number; memoryEnabled: boolean }) => [player.id, player.memoryEnabled]),
-    [[-1, true], [-2, false]],
-    '各房间复用相同的电脑玩家 ID，只有第一个电脑座位开启记忆'
+      .map((player: { id: number; botProfile: string }) => [player.id, player.botProfile]),
+    [[-1, 'max'], [-2, 'xhigh']],
+    '各房间复用相同的电脑玩家 ID，只有第一个电脑座位是带记忆的 Max'
   );
 }
 
@@ -217,13 +216,12 @@ try {
     type: 'configure_room',
     seatCount: 3,
     botCount: 2,
-    botProfiles: ['talibus-plus', 'talibus-plus'],
-    memorySeats: [false, true]
+    botProfiles: ['xhigh', 'max']
   });
   const reconfig = await hostB.waitFor(message => message.type === 'error', reconfigAt);
-  assert.match(reconfig.message, /对手记忆保持不变/, '开局后不能修改记忆开关');
-  assert.deepEqual(hostB.latestState().memorySeats, [true, false]);
-  assert.deepEqual(hostA.latestState().memorySeats, [true, false]);
+  assert.match(reconfig.message, /档位保持不变/, '开局后不能把记忆档位换成别的档位');
+  assert.deepEqual(hostB.latestState().botProfiles, ['max', 'xhigh']);
+  assert.deepEqual(hostA.latestState().botProfiles, ['max', 'xhigh']);
 
   hostA.send({ type: 'leave_room', membershipId: roomA.membershipId });
   await hostA.waitFor(message => message.type === 'room_left');

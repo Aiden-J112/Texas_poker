@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SimpleGameAdapter } from '../src/app/adapters/SimpleGameAdapter';
+import type { BotTier } from '../src/app/ai/config/aiProfiles';
 import type { GameStateManager } from '../src/app/services/GameStateManager';
 import {
   BOARD,
@@ -69,16 +70,11 @@ function stubDecision(adapter: SimpleGameAdapter, search = keptSearch(1)) {
  * 配置牌桌并开局。
  * `applySetup` 会重建 `botDecisionService`，所以替身必须在 configurePlayers 之后、startGame 之前注入。
  */
-function startHeadsUp(
-  adapter: SimpleGameAdapter,
-  memorySeats: boolean[],
-  profiles: Array<'talibus' | 'talibus-plus'> = ['talibus-plus']
-) {
+function startHeadsUp(adapter: SimpleGameAdapter, tier: BotTier = 'max') {
   adapter.configurePlayers({
     seatCount: 2,
     botCount: 1,
-    botProfiles: profiles,
-    memorySeats
+    botProfiles: [tier]
   });
   const seen = stubDecision(adapter);
   assert.equal(adapter.startGame(), true);
@@ -87,18 +83,18 @@ function startHeadsUp(
   return seen;
 }
 
-test('逐座位开关：关闭时搜索不拿记忆，开启时才传观察与当前手数', async t => {
+test('档位决定记忆：Xhigh 不带记忆，Max 带记忆', async t => {
   const offAdapter = new SimpleGameAdapter({
     stageTransitionDelayMs: 0,
     talibus: { infer: passiveInfer(), random: seededRandom(41) },
     memoryPairReview: { enabled: false }
   });
   t.after(() => offAdapter.dispose());
-  const offSeen = startHeadsUp(offAdapter, [false]);
+  const offSeen = startHeadsUp(offAdapter, 'xhigh');
   await waitFor(() => offSeen.length > 0);
   assert.equal(offSeen[0].opponentMemory, undefined);
   assert.equal(offSeen[0].currentHand, undefined);
-  // 抽样契约与记忆开关无关：Talibus+ 座位每个决策点都先从调用方的 random 流里抽一个种子（第 11 轮复审）。
+  // 抽样契约与记忆无关：带搜索的档位每个决策点都先从调用方的 random 流里抽一个种子（第 11 轮复审）。
   assert.equal(typeof offSeen[0].worldSeed, 'number');
   assert.ok(offSeen[0].searchRandom);
 
@@ -108,15 +104,15 @@ test('逐座位开关：关闭时搜索不拿记忆，开启时才传观察与�
     memoryPairReview: { enabled: false }
   });
   t.after(() => onAdapter.dispose());
-  const onSeen = startHeadsUp(onAdapter, [true]);
+  const onSeen = startHeadsUp(onAdapter, 'max');
   await waitFor(() => onSeen.length > 0);
   assert.ok(onSeen[0].opponentMemory);
   assert.equal(typeof onSeen[0].currentHand, 'number');
-  // 同一条注入流 + 同一个决策点 → 同一个种子：开关不再改变抽样。
+  // 同一条注入流 + 同一个决策点 → 同一个种子：档位不再改变抽样。
   assert.equal(onSeen[0].worldSeed, offSeen[0].worldSeed);
 });
 
-test('开启记忆但没有观察时不把记忆交给搜索，有观察后才交', async t => {
+test('Max 但没有观察时不把记忆交给搜索，有观察后才交', async t => {
   // 四座时首个行动者是 Bot（座位 3），此时记忆里一条观察都没有：
   // 空证据不得让搜索去参考记忆，但抽样种子照常从调用方随机流里抽（第 11 轮复审）。
   const adapter = new SimpleGameAdapter({
@@ -128,8 +124,7 @@ test('开启记忆但没有观察时不把记忆交给搜索，有观察后才�
   adapter.configurePlayers({
     seatCount: 4,
     botCount: 3,
-    botProfiles: ['talibus-plus', 'talibus-plus', 'talibus-plus'],
-    memorySeats: [true, true, true]
+    botProfiles: ['max', 'max', 'max']
   });
   const emptySeen = stubDecision(adapter);
   assert.equal(adapter.startGame(), true);
@@ -152,8 +147,7 @@ test('开启记忆但没有观察时不把记忆交给搜索，有观察后才�
   withEvidence.configurePlayers({
     seatCount: 4,
     botCount: 3,
-    botProfiles: ['talibus-plus', 'talibus-plus', 'talibus-plus'],
-    memorySeats: [true, true, true]
+    botProfiles: ['max', 'max', 'max']
   });
   withEvidence['opponentMemory'].record({
     playerId: 2,
@@ -185,8 +179,7 @@ test('只有行动者自身的记录时不把记忆交给搜索', async t => {
   adapter.configurePlayers({
     seatCount: 4,
     botCount: 3,
-    botProfiles: ['talibus-plus', 'talibus-plus', 'talibus-plus'],
-    memorySeats: [true, true, true]
+    botProfiles: ['max', 'max', 'max']
   });
   adapter['opponentMemory'].record({
     playerId: 3,
@@ -218,8 +211,7 @@ test('已经 all-in 的对手不能再算作可用证据', async t => {
   adapter.configurePlayers({
     seatCount: 4,
     botCount: 3,
-    botProfiles: ['talibus-plus', 'talibus-plus', 'talibus-plus'],
-    memorySeats: [true, true, true]
+    botProfiles: ['max', 'max', 'max']
   });
   adapter['opponentMemory'].record({
     playerId: 2,
@@ -241,11 +233,11 @@ test('已经 all-in 的对手不能再算作可用证据', async t => {
   assert.equal(seen[0].opponentMemory, undefined, 'all-in 对手的记录不能被当成可用证据');
 });
 
-test('河牌短码：没有任何记忆调整时，开关不改变实际出牌与金额', async t => {
+test('河牌短码：没有任何记忆调整时，档位不改变实际出牌与金额', async t => {
   // 第十轮复审反例：同一公开局面（河牌、真人下注 60、Bot 恰剩 60，只能弃牌或跟注全下）、
   // 同一模型输出、同一随机输入下，旧实现只要门槛判定「有可用证据」就整体切走抽样契约，
   // 于是 memory.adjustments = 0 也会改牌。现在种子只由调用方随机流决定，两侧必须完全一致。
-  const runOnce = async (memorySeats: boolean[]) => {
+  const runOnce = async (tier: BotTier) => {
     const adapter = new SimpleGameAdapter({
       stageTransitionDelayMs: 0,
       talibus: { infer: passiveInfer(), random: seededRandom(101) },
@@ -256,8 +248,7 @@ test('河牌短码：没有任何记忆调整时，开关不改变实际出牌�
     adapter.configurePlayers({
       seatCount: 2,
       botCount: 1,
-      botProfiles: ['talibus-plus'],
-      memorySeats
+      botProfiles: [tier]
     });
 
     // 直接换成「真人河牌下注 60、Bot 只剩 60」的局面：Bot 只能弃牌或跟注全下。
@@ -295,7 +286,7 @@ test('河牌短码：没有任何记忆调整时，开关不改变实际出牌�
       return original(...args);
     };
 
-    if (memorySeats[0]) {
+    if (tier === 'max') {
       // 一条「不面对压力时加注」的进攻观察：足以让可用证据门槛成立，
       // 但这一手 Bot 不能加注（canRaise = false），所以调整数仍然是 0。
       assert.equal(
@@ -319,28 +310,28 @@ test('河牌短码：没有任何记忆调整时，开关不改变实际出牌�
       return current.botDecisions.length > 0 ? current : null;
     });
     const record = state.botDecisions[0];
-    assert.equal(calls.length, 1, '这条轨迹必须真的走到 Talibus+ 搜索入口');
+    assert.equal(calls.length, 1, '这条轨迹必须真的走到搜索入口');
     return { action: record.action, amount: record.amount, search: record.search, options: calls[0] };
   };
 
-  const off = await runOnce([false]);
-  const on = await runOnce([true]);
+  const off = await runOnce('xhigh');
+  const on = await runOnce('max');
 
   // 先证明这条轨迹真的踩到了「有可用证据」：记忆上下文只在门槛为真时交给搜索，
   // 而搜索只要拿到记忆上下文就会回传 memory 元数据。
-  assert.equal(off.search?.memory, undefined, '关闭侧不该拿到记忆上下文');
-  assert.ok(on.search?.memory, '开启侧必须踩到门槛，否则这条用例证明不了抽样已解耦');
+  assert.equal(off.search?.memory, undefined, 'Xhigh 侧不该拿到记忆上下文');
+  assert.ok(on.search?.memory, 'Max 侧必须踩到门槛，否则这条用例证明不了抽样已解耦');
   assert.equal(on.search?.memory?.adjustments ?? 0, 0, '这一手不该产生任何记忆调整');
 
-  // 核心断言：抽样契约与开关无关。旧实现在这里给关闭侧 worldSeed = undefined、
-  // 给开启侧一个由 hand/playerId/actionIndex 派生的种子，正是缺陷本身。
-  assert.equal(typeof off.options.worldSeed, 'number', '关闭记忆也必须从调用方随机流抽种子');
+  // 核心断言：抽样契约与档位无关。旧实现在这里给 Xhigh 侧 worldSeed = undefined、
+  // 给 Max 侧一个由 hand/playerId/actionIndex 派生的种子，正是缺陷本身。
+  assert.equal(typeof off.options.worldSeed, 'number', 'Xhigh 也必须从调用方随机流抽种子');
   assert.equal(on.options.worldSeed, off.options.worldSeed, '同一条注入流必须给出同一个种子');
-  assert.ok(off.options.searchRandom, '关闭记忆也必须派生独立的搜索随机流');
+  assert.ok(off.options.searchRandom, 'Xhigh 也必须派生独立的搜索随机流');
 
-  assert.equal(on.search?.status, off.search?.status, '零调整时开关不能改变搜索结论');
-  assert.equal(on.action, off.action, '零调整时开关不能改变实际动作');
-  assert.equal(on.amount, off.amount, '零调整时开关不能改变下注金额');
+  assert.equal(on.search?.status, off.search?.status, '零调整时档位不能改变搜索结论');
+  assert.equal(on.action, off.action, '零调整时档位不能改变实际动作');
+  assert.equal(on.amount, off.amount, '零调整时档位不能改变下注金额');
 });
 
 test('抽种抛错时 Bot 走安全出牌并推进回合，不卡在行动位', async t => {
@@ -362,8 +353,7 @@ test('抽种抛错时 Bot 走安全出牌并推进回合，不卡在行动位', 
   adapter.configurePlayers({
     seatCount: 2,
     botCount: 1,
-    botProfiles: ['talibus-plus'],
-    memorySeats: [false]
+    botProfiles: ['xhigh']
   });
   assert.equal(adapter.startGame(), true);
   assert.equal(adapter.getCurrentState().currentPlayerId, 0);
@@ -417,8 +407,7 @@ test('抽样口径：决策点先抽搜索种子，原模型 roll 再读注入�
   adapter.configurePlayers({
     seatCount: 2,
     botCount: 1,
-    botProfiles: ['talibus-plus'],
-    memorySeats: [false]
+    botProfiles: ['xhigh']
   });
   const service = adapter['botDecisionService'] as unknown as {
     decideTalibusPlusAction: (...args: unknown[]) => Promise<unknown>;
@@ -443,16 +432,16 @@ test('抽样口径：决策点先抽搜索种子，原模型 roll 再读注入�
   assert.ok(drawLog.length >= 2, '同一决策点应连取两个值：先种子、后模型 roll');
 });
 
-test('逐座位开关：非 Talibus+ 座位即使勾了开关也不参考记忆', async t => {
+test('非 Max 档位不经过带记忆的搜索入口', async t => {
   const adapter = new SimpleGameAdapter({
     stageTransitionDelayMs: 0,
     talibus: { infer: passiveInfer(), random: seededRandom(47) },
     memoryPairReview: { enabled: false }
   });
   t.after(() => adapter.dispose());
-  const seen = startHeadsUp(adapter, [true], ['talibus']);
+  const seen = startHeadsUp(adapter, 'high');
   await waitFor(() => adapter.getCurrentState().botDecisions.length > 0);
-  // Talibus（非 Talibus+）走 decideBotAction，不经过带记忆的搜索入口。
+  // High 档走 decideBotAction，不经过带记忆的搜索入口。
   assert.equal(seen.length, 0);
   assert.equal(adapter.getCurrentState().botDecisions[0].search?.memory, undefined);
 });
@@ -464,7 +453,7 @@ test('参考记忆与配对归因计入统计，决策记录带 memoryPair', asy
     memoryPairReview: { budgetMs: 100 }
   });
   t.after(() => adapter.dispose());
-  startHeadsUp(adapter, [true]);
+  startHeadsUp(adapter, 'max');
 
   const state = await waitFor(() => {
     const current = adapter.getCurrentState();
@@ -488,7 +477,7 @@ test('关闭配对复核时不产生归因记录，记忆参考仍照常显示',
     memoryPairReview: { enabled: false }
   });
   t.after(() => adapter.dispose());
-  startHeadsUp(adapter, [true]);
+  startHeadsUp(adapter, 'max');
 
   const state = await waitFor(() => {
     const current = adapter.getCurrentState();
@@ -500,20 +489,20 @@ test('关闭配对复核时不产生归因记录，记忆参考仍照常显示',
   assert.equal(state.botDecisions[0].memoryPair, undefined);
 });
 
-test('重开牌桌把逐座位开关复位为默认关闭并清空记忆统计', async t => {
+test('重开牌桌保留档位、清空对手记忆与统计', async t => {
   const adapter = new SimpleGameAdapter({
     stageTransitionDelayMs: 0,
     talibus: { infer: passiveInfer(), random: seededRandom(61) },
     memoryPairReview: { enabled: false }
   });
   t.after(() => adapter.dispose());
-  startHeadsUp(adapter, [true]);
+  startHeadsUp(adapter, 'max');
   await waitFor(() => adapter.getCurrentState().botDecisions.length > 0);
 
   adapter.resetGame();
   const state: AdapterState = adapter.getCurrentState();
   assert.equal(state.stage, 'idle');
-  assert.deepEqual(state.memorySeats, [false]);
+  assert.deepEqual(state.botProfiles, ['max'], '档位保持当前选择');
   assert.equal(state.talibusStats?.memoryReferenced ?? 0, 0);
   assert.equal(state.talibusStats?.memoryPairConfirmed ?? 0, 0);
   assert.equal(state.botDecisions.length, 0);

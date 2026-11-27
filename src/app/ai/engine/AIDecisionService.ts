@@ -121,11 +121,28 @@ export type TalibusDecision = {
   | { source: 'safe-fallback'; reason: TalibusFallbackReason }
 );
 
+export interface TalibusSuggestionOptions extends TalibusDecisionOptions {
+  /**
+   * 设为 true 时在模型 argmax 动作之上再做一次只读搜索（Xhigh 档建议）：
+   * 搜索给出更优合法动作则采用，否则沿用模型动作。
+   *
+   * 建议链路**不传**对手记忆，因此 Max 桌也按 Xhigh 计算。
+   */
+  withSearch?: boolean;
+  search?: Partial<TalibusSearchConfig>;
+  sampleWorld?: TalibusWorldSampler;
+  /** 搜索内部的抽样流；与 `random` 分开，便于固定输入复现。 */
+  searchRandom?: () => number;
+  worldSeed?: number;
+}
+
 export type TalibusSuggestionDecision = {
   action: AIAction;
   amount: number;
   confidence: number;
   durationMs: number;
+  /** 只有 Xhigh 档建议带搜索元数据，用于面板展示「改选／沿用／未完成」。 */
+  search?: TalibusSearchMetadata;
 } & (
   | { source: 'talibus'; distribution: TalibusDistributionEntry[] }
   | { source: 'jax-fallback' | 'safe-fallback'; reason: TalibusFallbackReason }
@@ -317,7 +334,7 @@ export class AIDecisionService {
     snapshot: GameStateSnapshot,
     playerId: number,
     validActions: string[],
-    options: TalibusDecisionOptions
+    options: TalibusSuggestionOptions
   ): Promise<TalibusSuggestionDecision> {
     options.signal?.throwIfAborted();
     const startedAt = performance.now();
@@ -334,13 +351,80 @@ export class AIDecisionService {
     const { distribution } = inferred;
     const best = distribution.reduce((chosen, candidate) =>
       candidate.probability > chosen.probability ? candidate : chosen);
-    return {
+    const suggestion: TalibusSuggestionDecision = {
       action: best.action,
       amount: best.amount,
       confidence: best.probability,
       source: 'talibus',
       distribution,
       durationMs: elapsed()
+    };
+    // 建议的搜索是可选的增强：没开搜索、没有推理入口或已取消时直接返回模型 argmax。
+    if (!options.withSearch || !options.infer) return suggestion;
+    options.signal?.throwIfAborted();
+    return this.searchSuggestionAction(snapshot, playerId, validActions, suggestion, options, startedAt);
+  }
+
+  /**
+   * Xhigh 档建议的只读搜索。
+   *
+   * 与出牌搜索共用同一套搜索实现，但**不传对手记忆**（建议不读取记忆），
+   * 且不改写牌桌状态：结果只用来在模型 argmax 之上比较一次。
+   */
+  private async searchSuggestionAction(
+    snapshot: GameStateSnapshot,
+    playerId: number,
+    validActions: string[],
+    suggestion: TalibusSuggestionDecision,
+    options: TalibusSuggestionOptions,
+    startedAt: number
+  ): Promise<TalibusSuggestionDecision> {
+    const originalChoice = { action: suggestion.action, amount: suggestion.amount };
+    let result: TalibusSearchResult;
+    try {
+      result = await searchTalibusAction({
+        snapshot,
+        playerId,
+        validActions,
+        original: originalChoice,
+        infer: options.infer!,
+        random: options.searchRandom ?? options.random ?? Math.random,
+        signal: options.signal,
+        config: options.search,
+        sampleWorld: options.sampleWorld,
+        worldSeed: options.worldSeed
+      });
+    } catch {
+      result = {
+        status: 'failed',
+        reason: 'decision-error',
+        action: originalChoice,
+        original: originalChoice,
+        changed: false,
+        samples: 0,
+        durationMs: performance.now() - startedAt
+      };
+    }
+
+    const search = this.buildTalibusSearchMetadata(result);
+    const durationMs = performance.now() - startedAt;
+    if (result.changed && !this.isLegalSearchChoice(result.action, snapshot, playerId, validActions)) {
+      return {
+        ...suggestion,
+        durationMs,
+        search: { ...search, status: 'failed', reason: 'engine-rejected', changed: false }
+      };
+    }
+    if (!result.changed) return { ...suggestion, durationMs, search };
+    // 搜索改选后，面板显示的动作来自搜索，模型 argmax 的分布与置信度不再描述它。
+    // 分布仍然原样保留（它确实是模型的输出），由界面在「改选」时隐藏该块并改显示搜索结论，
+    // 避免出现「建议过牌 + 分布里过牌 20%」这种自相矛盾的呈现。
+    return {
+      ...suggestion,
+      action: result.action.action,
+      amount: result.action.amount,
+      durationMs,
+      search
     };
   }
 

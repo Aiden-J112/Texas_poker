@@ -16,7 +16,7 @@ const waitFor = async <T>(read: () => T, accept: (value: T) => boolean, label: s
 
 const startSimpleTable = () => {
   const adapter = new SimpleGameAdapter({ decideBotAction: () => ({ action: 'call' }) });
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['simple'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['low'] });
   assert.equal(adapter.startGame(), true);
   return adapter;
 };
@@ -39,7 +39,7 @@ const startSimpleTable = () => {
 // A new hand always hides the bot hole cards again.
 {
   const adapter = new SimpleGameAdapter({ decideBotAction: () => ({ action: 'call' }) });
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['simple'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['low'] });
   adapter.setGodView(true);
   assert.equal(adapter.startGame(), true);
   assert.equal(adapter.getCurrentState().godViewEnabled, false, 'dealing a new hand resets god view');
@@ -50,7 +50,7 @@ const startSimpleTable = () => {
 {
   const adapter = startSimpleTable();
   adapter.setGodView(true);
-  adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfiles: ['simple', 'simple'] });
+  adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfiles: ['low', 'low'] });
   assert.equal(adapter.getCurrentState().godViewEnabled, false, 'configurePlayers resets god view');
 
   adapter.startGame();
@@ -112,7 +112,7 @@ const startSimpleTable = () => {
       }
     }
   });
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['high'] });
   assert.equal(adapter.startGame(), true);
 
   const published: Array<boolean> = [];

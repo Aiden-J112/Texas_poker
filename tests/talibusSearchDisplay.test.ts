@@ -19,7 +19,7 @@ const search = (overrides: Partial<TalibusSearchMetadata> = {}): TalibusSearchMe
 const record = (overrides: Partial<BotDecisionRecord> = {}): BotDecisionRecord => ({
   playerId: 1,
   playerName: 'Bot 1',
-  botProfile: 'talibus-plus',
+  botProfile: 'xhigh',
   source: 'talibus',
   stage: 'flop',
   actionIndex: 4,
@@ -29,7 +29,7 @@ const record = (overrides: Partial<BotDecisionRecord> = {}): BotDecisionRecord =
 });
 
 test('普通 Talibus 记录不显示搜索徽标，搜索明细保留固定格式', () => {
-  assert.equal(getTalibusSearchBadge(record({ botProfile: 'talibus' })), null);
+  assert.equal(getTalibusSearchBadge(record({ botProfile: 'high' })), null);
   assert.deepEqual(getTalibusSearchFacts(search()), [
     { label: '原动作', value: '跟注' },
     { label: '完成轮次', value: '32 轮' },
@@ -60,7 +60,7 @@ test('Talibus+ 搜索状态显示中文徽标', () => {
 test('Talibus+ 原模型回退显示对应徽标，普通 Talibus 回退不显示', () => {
   const fallback = record({ source: 'jax-fallback', search: undefined });
   assert.equal(getTalibusSearchBadge(fallback)?.label, '原模型回退');
-  assert.equal(getTalibusSearchBadge({ ...fallback, botProfile: 'talibus' }), null);
+  assert.equal(getTalibusSearchBadge({ ...fallback, botProfile: 'high' }), null);
 });
 
 test('搜索明细包含原动作、完成轮次、耗时与候选摘要', () => {

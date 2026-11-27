@@ -6,7 +6,7 @@ import {
 } from '../ai/engine/AIDecisionService';
 import { applyTalibusAction } from '../ai/engine/botAction';
 import { SimpleGameAdapter, type BotDecisionRecord } from '../adapters/SimpleGameAdapter';
-import type { BotProfileId } from '../ai/config/aiProfiles';
+import type { BotTier } from '../ai/config/aiProfiles';
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -66,7 +66,7 @@ const patchBotDecision = (decision: AIActionDecision) => {
 };
 
 const startTable = (
-  botProfiles: BotProfileId[],
+  botProfiles: BotTier[],
   options: ConstructorParameters<typeof SimpleGameAdapter>[0] = {}
 ) => {
   const adapter = new SimpleGameAdapter(options);
@@ -82,24 +82,27 @@ const startTable = (
   adapter.dispose();
 }
 
-// simple and Jax records copy the real decision output, including the aggregated distribution.
-for (const profileId of ['simple', 'jax'] as const) {
-  const restore = patchBotDecision(buildFixedDecision(profileId));
-  const adapter = startTable([profileId]);
+// Rule tiers copy the real decision output, including the aggregated distribution.
+for (const { tier, rule } of [
+  { tier: 'low', rule: 'simple' },
+  { tier: 'medium', rule: 'jax' }
+] as const) {
+  const restore = patchBotDecision(buildFixedDecision(rule));
+  const adapter = startTable([tier]);
   try {
-    assert.deepEqual(adapter.getCurrentState().botDecisions, [], `${profileId}: no record before the bot acts`);
-    assert.equal(adapter.playerAction('call'), true, `${profileId}: the human can call`);
+    assert.deepEqual(adapter.getCurrentState().botDecisions, [], `${tier}: no record before the bot acts`);
+    assert.equal(adapter.playerAction('call'), true, `${tier}: the human can call`);
     const state = await waitFor(
       () => adapter.getCurrentState(),
       current => current.botDecisions.length > 0,
-      `${profileId} bot decision`
+      `${tier} bot decision`
     );
     assert.equal(state.botDecisions.length, 1);
     const record = state.botDecisions[0];
     assert.equal(record.playerId, 1);
     assert.equal(record.playerName, 'Bot 1');
-    assert.equal(record.botProfile, profileId);
-    assert.equal(record.source, profileId);
+    assert.equal(record.botProfile, tier);
+    assert.equal(record.source, 'rules', `${tier}: 规则档位的实际来源是实现中立的 rules`);
     assert.equal(record.stage, 'betting');
     assert.equal(record.actionIndex, 1, 'the record lands on the action it produced');
     assert.equal(record.action, 'raise');
@@ -113,7 +116,7 @@ for (const profileId of ['simple', 'jax'] as const) {
     assert.equal(record.potOdds, 0.2);
     assert.equal(record.boardTexture, 'wet');
     assert.equal(record.handCategory, 'draw');
-    assert.equal(record.reasoning, `${profileId} 测试理由`);
+    assert.equal(record.reasoning, `${rule} 测试理由`);
     assert.equal(record.confidence, 0.42);
     assert.equal(record.fallbackReason, undefined);
   } finally {
@@ -122,16 +125,19 @@ for (const profileId of ['simple', 'jax'] as const) {
   }
 }
 
-// The decideBotAction stub keeps the configured profile as the source and never fabricates insights.
-for (const profileId of ['simple', 'talibus'] as const) {
-  const adapter = startTable([profileId], { decideBotAction: () => ({ action: 'call' }) });
+// The decideBotAction stub keeps the tier as the profile and never fabricates insights.
+for (const { tier, source } of [
+  { tier: 'low', source: 'rules' },
+  { tier: 'high', source: 'model' }
+] as const) {
+  const adapter = startTable([tier], { decideBotAction: () => ({ action: 'call' }) });
   try {
     assert.equal(adapter.playerAction('call'), true);
     const state = adapter.getCurrentState();
     assert.equal(state.botDecisions.length, 1);
     const record = state.botDecisions[0];
-    assert.equal(record.botProfile, profileId);
-    assert.equal(record.source, profileId);
+    assert.equal(record.botProfile, tier);
+    assert.equal(record.source, source);
     assert.equal(record.action, 'call');
     assert.equal(record.distribution, undefined);
     assert.equal(record.equity, undefined);
@@ -147,7 +153,7 @@ for (const profileId of ['simple', 'talibus'] as const) {
 
 // An action the engine rejects falls back to the safe action and records the engine rejection.
 {
-  const adapter = startTable(['simple'], { decideBotAction: () => ({ action: 'raise', amount: 0 }) });
+  const adapter = startTable(['low'], { decideBotAction: () => ({ action: 'raise', amount: 0 }) });
   try {
     assert.equal(adapter.playerAction('call'), true);
     const state = adapter.getCurrentState();
@@ -170,7 +176,7 @@ for (const profileId of ['simple', 'talibus'] as const) {
     if (args[1] === 0) return original.apply(this, args);
     throw new Error('rule strategy failed');
   };
-  const adapter = startTable(['simple']);
+  const adapter = startTable(['low']);
   try {
     assert.equal(adapter.playerAction('call'), true);
     const state = adapter.getCurrentState();
@@ -192,9 +198,9 @@ for (const profileId of ['simple', 'talibus'] as const) {
   }
 }
 
-// A successful Talibus decision records the model distribution and duration.
+// A successful High-tier decision records the model distribution and duration.
 {
-  const adapter = startTable(['talibus'], {
+  const adapter = startTable(['high'], {
     talibus: { infer: async () => new Float32Array(13).fill(1), random: () => 0 }
   });
   try {
@@ -202,15 +208,15 @@ for (const profileId of ['simple', 'talibus'] as const) {
     const state = await waitFor(
       () => adapter.getCurrentState(),
       current => current.botDecisions.length > 0,
-      'talibus bot decision'
+      'model bot decision'
     );
     const record = state.botDecisions[0];
-    assert.equal(record.botProfile, 'talibus');
-    assert.equal(record.source, 'talibus');
+    assert.equal(record.botProfile, 'high');
+    assert.equal(record.source, 'model');
     assert(record.distribution && record.distribution.length >= 1);
     const total = record.distribution!.reduce((sum, entry) => sum + entry.probability, 0);
     assert(Math.abs(total - 1) < 1e-6);
-    assert(record.distribution!.every(entry => typeof entry.amount === 'number'), 'Talibus keeps the bet sizes');
+    assert(record.distribution!.every(entry => typeof entry.amount === 'number'), '模型档位保留加注尺度');
     assert(record.fallbackReason === undefined);
     assert.equal(typeof record.durationMs, 'number');
   } finally {
@@ -218,14 +224,14 @@ for (const profileId of ['simple', 'talibus'] as const) {
   }
 }
 
-// Jax fallback keeps the Jax explanation while the source stays jax-fallback.
+// Model fallback keeps the rule explanation while the source stays model-fallback.
 for (const scenario of [
   { label: 'model unavailable', options: { talibus: { infer: async () => { throw new Error('model failed'); } } }, reason: 'model-unavailable' },
   { label: 'invalid output', options: { talibus: { infer: async () => new Float32Array(2) } }, reason: 'invalid-output' },
   { label: 'timeout', options: { talibus: { timeoutMs: 1, infer: () => new Promise<Float32Array>(() => {}) } }, reason: 'timeout' }
 ] as const) {
   const restore = patchBotDecision(buildFixedDecision('jax'));
-  const adapter = startTable(['talibus'], scenario.options as ConstructorParameters<typeof SimpleGameAdapter>[0]);
+  const adapter = startTable(['high'], scenario.options as ConstructorParameters<typeof SimpleGameAdapter>[0]);
   try {
     assert.equal(adapter.playerAction('call'), true);
     const state = await waitFor(
@@ -234,8 +240,8 @@ for (const scenario of [
       scenario.label
     );
     const record = state.botDecisions[0];
-    assert.equal(record.botProfile, 'talibus', scenario.label);
-    assert.equal(record.source, 'jax-fallback', scenario.label);
+    assert.equal(record.botProfile, 'high', scenario.label);
+    assert.equal(record.source, 'model-fallback', scenario.label);
     assert.equal(record.fallbackReason, scenario.reason, scenario.label);
     assert.equal(record.action, 'raise', scenario.label);
     assert.equal(record.amount, 20, scenario.label);
@@ -261,9 +267,9 @@ for (const scenario of [
   const original = AIDecisionService.prototype.decideAction;
   AIDecisionService.prototype.decideAction = function (...args) {
     if (args[1] === 0) return original.apply(this, args);
-    throw new Error('Jax calculation failed');
+    throw new Error('rule fallback calculation failed');
   };
-  const adapter = startTable(['talibus'], {
+  const adapter = startTable(['high'], {
     talibus: { infer: async () => { throw new Error('model failed'); } }
   });
   try {
@@ -274,7 +280,7 @@ for (const scenario of [
       'safe fallback decision'
     );
     const record = state.botDecisions[0];
-    assert.equal(record.botProfile, 'talibus');
+    assert.equal(record.botProfile, 'high');
     assert.equal(record.source, 'safe-fallback');
     assert.equal(record.fallbackReason, 'model-unavailable');
     assert.equal(record.action, 'check');
@@ -289,28 +295,28 @@ for (const scenario of [
   }
 }
 
-// The engine-rejected Jax fallback passes the Jax explanation through.
+// The engine-rejected rule fallback passes the rule explanation through.
 {
-  const jax = { ...buildFixedDecision('jax'), action: 'call' as const, amount: 0 };
+  const ruleDecision = { ...buildFixedDecision('jax'), action: 'call' as const, amount: 0 };
   const applied = applyTalibusAction(
     { action: 'raise', amount: 500, source: 'talibus', durationMs: 1, distribution: [{ action: 'raise', amount: 500, probability: 1 }] },
     ['fold', 'call'],
     action => action === 'call',
-    () => jax,
+    () => ruleDecision,
     0
   );
   assert(applied);
   assert.equal(applied.source, 'jax-fallback');
   assert.equal(applied.reason, 'engine-rejected');
   assert.equal(applied.action, 'call');
-  assert.deepEqual('insights' in applied ? applied.insights : undefined, jax.insights);
-  assert.equal('reasoning' in applied ? applied.reasoning : undefined, jax.reasoning);
-  assert.equal('confidence' in applied ? applied.confidence : undefined, jax.confidence);
+  assert.deepEqual('insights' in applied ? applied.insights : undefined, ruleDecision.insights);
+  assert.equal('reasoning' in applied ? applied.reasoning : undefined, ruleDecision.reasoning);
+  assert.equal('confidence' in applied ? applied.confidence : undefined, ruleDecision.confidence);
 }
 
-// Mixed profiles never cross seats: each seat keeps its own real strategy and source.
+// Mixed tiers never cross seats: each seat keeps its own real strategy and source.
 {
-  const adapter = startTable(['simple', 'jax', 'talibus'], {
+  const adapter = startTable(['low', 'medium', 'high'], {
     talibus: { infer: async () => new Float32Array(13).fill(1), random: () => 0 }
   });
   try {
@@ -328,16 +334,16 @@ for (const scenario of [
       if (!latest || record.actionIndex >= latest.actionIndex) latestByPlayer.set(record.playerId, record);
     }
     const latest = [1, 2, 3].map(playerId => latestByPlayer.get(playerId));
-    assert.equal(latestByPlayer.get(1)?.botProfile, 'simple');
-    assert.equal(latestByPlayer.get(1)?.source, 'simple');
-    assert.equal(latestByPlayer.get(2)?.botProfile, 'jax');
-    assert.equal(latestByPlayer.get(2)?.source, 'jax');
-    assert.equal(latestByPlayer.get(3)?.botProfile, 'talibus');
-    assert.equal(latestByPlayer.get(3)?.source, 'talibus');
-    const talibusRecord = latestByPlayer.get(3);
-    assert(talibusRecord?.distribution && talibusRecord.distribution.length >= 1);
-    const talibusTotal = talibusRecord.distribution!.reduce((sum, entry) => sum + entry.probability, 0);
-    assert(Math.abs(talibusTotal - 1) < 1e-5, 'the Talibus seat keeps the model distribution');
+    assert.equal(latestByPlayer.get(1)?.botProfile, 'low');
+    assert.equal(latestByPlayer.get(1)?.source, 'rules');
+    assert.equal(latestByPlayer.get(2)?.botProfile, 'medium');
+    assert.equal(latestByPlayer.get(2)?.source, 'rules');
+    assert.equal(latestByPlayer.get(3)?.botProfile, 'high');
+    assert.equal(latestByPlayer.get(3)?.source, 'model');
+    const modelRecord = latestByPlayer.get(3);
+    assert(modelRecord?.distribution && modelRecord.distribution.length >= 1);
+    const modelTotal = modelRecord.distribution!.reduce((sum, entry) => sum + entry.probability, 0);
+    assert(Math.abs(modelTotal - 1) < 1e-5, '模型档位保留动作分布');
     for (const record of records) {
       assert.equal(record.playerId === 0, false, 'the human never gets a bot record');
     }
@@ -347,14 +353,14 @@ for (const scenario of [
   }
 }
 
-// A Talibus result that arrives after a reset is dropped instead of landing in the new table.
+// A model result that arrives after a reset is dropped instead of landing in the new table.
 {
   let resolveInfer: (value: Float32Array) => void = () => {};
   let inferCalled = false;
   const pendingInfer = new Promise<Float32Array>(resolve => {
     resolveInfer = resolve;
   });
-  const adapter = startTable(['talibus'], {
+  const adapter = startTable(['high'], {
     talibus: {
       infer: () => {
         inferCalled = true;
@@ -364,7 +370,7 @@ for (const scenario of [
   });
   try {
     assert.equal(adapter.playerAction('call'), true);
-    await waitFor(() => inferCalled, value => value, 'the Talibus inference to start');
+    await waitFor(() => inferCalled, value => value, 'the model inference to start');
     adapter.resetGame();
     resolveInfer(new Float32Array(13).fill(1));
     await flush();
@@ -378,7 +384,7 @@ for (const scenario of [
 
 // Records ignore the god view toggle, so hiding the panel never loses data.
 {
-  const adapter = startTable(['simple'], { decideBotAction: () => ({ action: 'call' }) });
+  const adapter = startTable(['low'], { decideBotAction: () => ({ action: 'call' }) });
   try {
     assert.equal(adapter.playerAction('call'), true);
     const before = adapter.getCurrentState().botDecisions;
@@ -394,7 +400,7 @@ for (const scenario of [
 
 // A new hand, a reconfiguration and leaving the table all clear the record.
 {
-  const adapter = startTable(['simple'], { decideBotAction: () => ({ action: 'fold' }) });
+  const adapter = startTable(['low'], { decideBotAction: () => ({ action: 'fold' }) });
   assert.equal(adapter.playerAction('call'), true);
   const ended = adapter.getCurrentState();
   assert.equal(ended.botDecisions.length, 1);
@@ -409,7 +415,7 @@ for (const scenario of [
 }
 
 {
-  const adapter = startTable(['simple'], { decideBotAction: () => ({ action: 'call' }) });
+  const adapter = startTable(['low'], { decideBotAction: () => ({ action: 'call' }) });
   assert.equal(adapter.playerAction('call'), true);
   assert.equal(adapter.getCurrentState().botDecisions.length, 1);
   adapter.resetGame();
@@ -418,7 +424,7 @@ for (const scenario of [
 }
 
 {
-  const adapter = startTable(['simple'], { decideBotAction: () => ({ action: 'call' }) });
+  const adapter = startTable(['low'], { decideBotAction: () => ({ action: 'call' }) });
   assert.equal(adapter.playerAction('call'), true);
   assert.equal(adapter.getCurrentState().botDecisions.length, 1);
   adapter.dispose();

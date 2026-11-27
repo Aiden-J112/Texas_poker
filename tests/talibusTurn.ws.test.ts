@@ -42,7 +42,7 @@ async function withTable(options: PokerOptions, seatCount: number, run: (table: 
 async function joinTable(url: string, seatCount: number) {
   const host = await GameClient.connect(url);
   const guest = await GameClient.connect(url);
-  host.send({ type: 'create_room', seatCount, botCount: seatCount - 2, botProfiles: Array.from({ length: seatCount - 2 }, () => 'talibus') });
+  host.send({ type: 'create_room', seatCount, botCount: seatCount - 2, botProfiles: Array.from({ length: seatCount - 2 }, () => 'high') });
   const joined = await host.waitFor(message => message.type === 'room_joined');
   guest.send({ type: 'join_room', code: joined.code });
   const guestJoined = await guest.waitFor(message => message.type === 'room_joined');
@@ -114,7 +114,7 @@ const action = (client: GameClient, type: string, amount?: number) =>
       await host.waitFor(message => message.type === 'room_left', before);
       assert.ok(nextBot.signal.aborted);
       const reopenAt = host.messages.length;
-      host.send({ type: 'create_room', seatCount: 4, botCount: 3, botProfiles: ['talibus', 'talibus', 'talibus'] });
+      host.send({ type: 'create_room', seatCount: 4, botCount: 3, botProfiles: ['high', 'high', 'high'] });
       const reopened = await host.waitFor(message => message.type === 'room_joined', reopenAt);
       assert.equal(reopened.code, joined.code, 'the fixed random source reuses the closed room code');
       host.send({ type: 'start_game' });
@@ -236,9 +236,9 @@ const action = (client: GameClient, type: string, amount?: number) =>
     });
 }
 
-// 规则型档位（简单／Jax）的房间从不调用模型。
-// 建房不传档位时走大厅缺省（Talibus+），属于模型档位，因此不在这一组里。
-for (const profile of ['simple', 'jax'] as const) {
+// 规则型档位（Low／Medium）的房间从不调用模型。
+// 建房不传档位时走大厅缺省（Xhigh），属于模型档位，因此不在这一组里。
+for (const tier of ['low', 'medium'] as const) {
   let talibusCalls = 0;
   let talibusEvents = 0;
   const poker = await startWsGame({
@@ -248,25 +248,23 @@ for (const profile of ['simple', 'jax'] as const) {
   });
   try {
     const host = await GameClient.connect(poker.url);
-    host.send({ type: 'create_room', seatCount: 2, botCount: 1, botProfiles: profile ? [profile] : undefined });
-    // 未指定档位时建房走大厅缺省（Talibus+）。
-    const expected = profile ?? 'talibus';
+    host.send({ type: 'create_room', seatCount: 2, botCount: 1, botProfiles: [tier] });
     const joined = await host.waitFor(message => message.type === 'room_joined');
-    assert.deepEqual(joined.botProfiles, [expected]);
+    assert.deepEqual(joined.botProfiles, [tier]);
     host.send({ type: 'start_game' });
     const opening = await actor(host);
-    const nextProfile = expected === 'simple' ? 'jax' : 'simple';
+    const nextTier = tier === 'low' ? 'medium' : 'low';
     const lockCursor = host.messages.length;
-    host.send({ type: 'configure_room', seatCount: 2, botCount: 1, botProfiles: [nextProfile] });
+    host.send({ type: 'configure_room', seatCount: 2, botCount: 1, botProfiles: [nextTier] });
     const locked = await host.waitFor(message => message.type === 'error', lockCursor);
     assert.match(locked.message, /档位保持不变/);
-    assert.deepEqual(host.latestState().botProfiles, [expected], 'the table keeps its locked profiles');
+    assert.deepEqual(host.latestState().botProfiles, [tier], 'the table keeps its locked tiers');
 
     const cursor = host.messages.length;
     action(host, 'call');
     const advanced = await host.waitFor(message => message.type === 'game_state' &&
       (message.state.stage !== 'pre-flop' || message.state.currentBet > opening.currentBet), cursor);
-    assert.deepEqual(advanced.state.botProfiles, [expected]);
+    assert.deepEqual(advanced.state.botProfiles, [tier]);
     if (advanced.state.stage !== 'showdown') {
       await actor(host, host.messages.indexOf(advanced));
       action(host, 'fold');
@@ -275,9 +273,9 @@ for (const profile of ['simple', 'jax'] as const) {
     const next = host.messages.length;
     host.send({ type: 'start_game', handNumber: settled.handNumber });
     const newHand = (await host.waitFor(message => message.type === 'game_state' && message.state.handNumber > settled.handNumber, next)).state;
-    assert.deepEqual(newHand.botProfiles, [expected], 'profiles stay unchanged in later hands');
+    assert.deepEqual(newHand.botProfiles, [tier], 'tiers stay unchanged in later hands');
     assert.equal(talibusCalls, 0, 'rule-based rooms never call the model');
-    assert.equal(talibusEvents, 0, 'rule-based rooms emit no Talibus decisions');
+    assert.equal(talibusEvents, 0, 'rule-based rooms emit no model decisions');
   } finally {
     await poker.close();
   }

@@ -1,15 +1,11 @@
 import { GameStateManager } from '../src/app/services/GameStateManager';
 import { AIDecisionService, type AIAction, type TalibusFallbackReason } from '../src/app/ai/engine/AIDecisionService';
 import { applyTalibusAction, safeBotAction, tryBotDecision } from '../src/app/ai/engine/botAction';
-import { BotProfileId, getRuleProfileId, normalizeBotProfiles } from '../src/app/ai/config/aiProfiles';
+import { BotTier, getRuleProfileId, normalizeBotTiers, tierHasSearch, tierUsesModel } from '../src/app/ai/config/aiProfiles';
 import { OpponentMemory, usableMemoryPhases } from '../src/app/ai/learning/opponentMemory';
 import { recordPublicAction } from '../src/app/ai/learning/publicActionMemory';
 import { hasUsableOpponentMemoryEvidence } from '../src/app/ai/talibus/memoryAdjustment';
-import {
-  isMemoryEnabledForSlot,
-  memorySearchContext,
-  normalizeMemorySeatsForProfiles
-} from '../src/app/ai/talibus/memorySeatPolicy';
+import { isMemoryTier, memorySearchContext } from '../src/app/ai/talibus/memorySeatPolicy';
 import { createSeededRandom, drawSeed } from '../src/app/ai/talibus/seededRandom';
 import type { GameStateSnapshot, PlayerState } from '../src/app/types/gameTypes';
 import { allocateShowdownPots, solveShowdownHand } from '../src/app/services/potPayouts';
@@ -29,8 +25,13 @@ interface ClientMessage extends ClientMessageBase {
   name?: string;
   seatCount?: number;
   botCount?: number;
-  botProfiles?: BotProfileId[];
-  /** 逐座位「对手记忆」开关，与 `botProfiles` 同序；服务端归一化后只保留 Talibus+ 座位。 */
+  botProfiles?: BotTier[];
+  /**
+   * @deprecated 旧客户端的逐座位「对手记忆」开关。
+   *
+   * 记忆已并入 Max 档位；这个字段只在输入侧参与别名解析
+   * （`talibus-plus` + true → `max`），不再出现在任何响应里。
+   */
   memorySeats?: boolean[];
   action?: 'fold' | 'check' | 'call' | 'raise';
   amount?: number;
@@ -48,9 +49,8 @@ interface RoomPlayerInfo {
   name: string;
   isAI: boolean;
   seatIndex: number;
-  botProfile?: BotProfileId;
-  /** AI 座位是否开启对手记忆；只有 Talibus+ 座位可能为 true。 */
-  memoryEnabled?: boolean;
+  /** 电脑玩家档位；记忆由 Max 档位表达，不再单列开关。 */
+  botProfile?: BotTier;
   /** 保座未重连：座位与筹码仍在，但本手不参与。 */
   isDisconnected?: boolean;
 }
@@ -61,8 +61,7 @@ interface RoomStatePayload {
   hostId: number;
   seatCount: number;
   botCount: number;
-  botProfiles: BotProfileId[];
-  memorySeats: boolean[];
+  botProfiles: BotTier[];
   players: RoomPlayerInfo[];
   /** 房主在宽限内不在前台：牌桌暂停，客人等待房主恢复。 */
   awaitingHost: boolean;
@@ -80,8 +79,7 @@ interface RoomJoinedPayload {
   hostId: number;
   seatCount: number;
   botCount: number;
-  botProfiles: BotProfileId[];
-  memorySeats: boolean[];
+  botProfiles: BotTier[];
 }
 
 /** 重连成功；字段与 `room_joined` 一致，客户端据此知道自己回到了原座位。 */
@@ -168,8 +166,7 @@ interface AdapterState {
     isAI: boolean;
     position: string;
     seatIndex: number;
-    botProfile?: BotProfileId;
-    memoryEnabled?: boolean;
+    botProfile?: BotTier;
   }>;
   communityCards: Array<{ suit: string; rank: string; id?: string }>;
   pot: number;
@@ -185,9 +182,7 @@ interface AdapterState {
   showdownSummary: ShowdownSummary | null;
   canHumanAct: boolean;
   humanValidActions: string[];
-  botProfiles: BotProfileId[];
-  /** 逐座位记忆开关，与 `botProfiles` 同序；只有 Talibus+ 座位可能为 true。 */
-  memorySeats: boolean[];
+  botProfiles: BotTier[];
   showdownWinnerId: number | null;
   showdownReason: 'fold' | 'cards' | null;
   /** 房主在宽限内不在前台：牌桌暂停，客人等待房主恢复。 */
@@ -201,8 +196,7 @@ interface GameStatePayload {
   code: string;
   seatCount: number;
   botCount: number;
-  botProfiles: BotProfileId[];
-  memorySeats: boolean[];
+  botProfiles: BotTier[];
   serverTime: number;
   state: AdapterState;
 }
@@ -239,9 +233,7 @@ interface Room {
   hostId: number;
   seatCount: number;
   botCount: number;
-  botProfiles: BotProfileId[];
-  /** 逐座位记忆开关，与 `botProfiles` 同序；归一化后只保留 Talibus+ 座位。 */
-  memorySeats: boolean[];
+  botProfiles: BotTier[];
   /**
    * 房间级对手记忆：一桌共享一份观察，按参与者记录成功写入公开行动日志的真实行动。
    * 房间对象存活期间持续积累（跨手、跨开局），关闭或重新建房时随房间一起丢弃。
@@ -480,8 +472,7 @@ const getRoomSeatAssignments = (room: Room): RoomPlayerInfo[] => {
       name: `Bot ${i + 1}`,
       isAI: true,
       seatIndex,
-      botProfile: room.botProfiles[i],
-      memoryEnabled: room.memorySeats[i] === true
+      botProfile: room.botProfiles[i]
     });
     seatIndex += 1;
   }
@@ -489,17 +480,12 @@ const getRoomSeatAssignments = (room: Room): RoomPlayerInfo[] => {
   return players;
 };
 
-/** Bot 的槽位序号（0 起），档位与记忆开关数组都按这个序号对齐；非 Bot 返回 -1。 */
+/** Bot 的槽位序号（0 起），档位数组按这个序号对齐；非 Bot 返回 -1。 */
 const getBotSlotForPlayer = (room: Room, playerId: number): number => room.botPlayerIds.indexOf(playerId);
 
-const getBotProfileForPlayer = (room: Room, playerId: number): BotProfileId => {
+const getBotProfileForPlayer = (room: Room, playerId: number): BotTier => {
   const slotIndex = getBotSlotForPlayer(room, playerId);
-  return slotIndex >= 0 ? room.botProfiles[slotIndex] ?? 'simple' : 'simple';
-};
-
-const isMemoryEnabledForPlayer = (room: Room, playerId: number): boolean => {
-  const slot = getBotSlotForPlayer(room, playerId);
-  return slot >= 0 && isMemoryEnabledForSlot(room.memorySeats, room.botProfiles[slot] ?? 'simple', slot);
+  return slotIndex >= 0 ? room.botProfiles[slotIndex] ?? 'low' : 'low';
 };
 
 const buildRoomState = (room: Room): RoomStatePayload => {
@@ -515,7 +501,6 @@ const buildRoomState = (room: Room): RoomStatePayload => {
           isAI,
           seatIndex,
           botProfile: isAI ? getBotProfileForPlayer(room, playerId) : undefined,
-          memoryEnabled: isAI ? isMemoryEnabledForPlayer(room, playerId) : undefined,
           isDisconnected: isAI ? undefined : room.sittingOutPlayerIds.has(playerId)
         };
       })
@@ -528,7 +513,6 @@ const buildRoomState = (room: Room): RoomStatePayload => {
     seatCount: room.seatCount,
     botCount: room.botCount,
     botProfiles: [...room.botProfiles],
-    memorySeats: [...room.memorySeats],
     players,
     awaitingHost: room.hostGrace?.isPaused === true,
     awaitingHostDeadline: room.hostGrace?.deadline ?? null
@@ -734,8 +718,7 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
       isAI: player.isAI ?? false,
       position: player.position || `Seat ${seatIndex + 1}`,
       seatIndex,
-      botProfile: player.isAI ? getBotProfileForPlayer(room, player.id) : undefined,
-      memoryEnabled: player.isAI ? isMemoryEnabledForPlayer(room, player.id) : undefined
+      botProfile: player.isAI ? getBotProfileForPlayer(room, player.id) : undefined
     };
   });
 
@@ -771,7 +754,6 @@ const buildGameStateForPlayer = (room: Room, viewerId: number): AdapterState | n
     canHumanAct,
     humanValidActions,
     botProfiles: [...room.botProfiles],
-    memorySeats: [...room.memorySeats],
     showdownWinnerId,
     showdownReason,
     awaitingHost: room.hostGrace?.isPaused === true,
@@ -803,7 +785,6 @@ const broadcastGameState = (room: Room) => {
       seatCount: room.seatCount,
       botCount: room.botCount,
       botProfiles: [...room.botProfiles],
-      memorySeats: [...room.memorySeats],
       serverTime,
       state
     };
@@ -1171,9 +1152,8 @@ const runTalibusTurn = async (room: Room, game: GameStateManager, playerId: numb
   const startedAt = performance.now();
 
   const botProfile = getBotProfileForPlayer(room, playerId);
-  const isTalibusPlus = botProfile === 'talibus-plus';
-  const memoryEnabled = isMemoryEnabledForPlayer(room, playerId);
-  const memorySnapshot = memoryEnabled ? room.opponentMemory.getSnapshot() : null;
+  const hasSearch = tierHasSearch(botProfile);
+  const memorySnapshot = isMemoryTier(botProfile) ? room.opponentMemory.getSnapshot() : null;
   // 与单机同口径：只有本次搜索真的可能用到记忆时才把快照交给搜索。
   // all-in 后没有筹码的对手不会再行动，与 `canPlayerActInCurrentRound` 保持一致。
   const memoryEvidence = memorySnapshot !== null && hasUsableOpponentMemoryEvidence(memorySnapshot, {
@@ -1190,7 +1170,7 @@ const runTalibusTurn = async (room: Room, game: GameStateManager, playerId: numb
   // 让 decision 保持 null 落到 `applyTalibusAction` 既有的安全出牌路径：提交 check/call/fold 并推进回合。
   let turnSeed: number | undefined;
   const decide = async (): Promise<Awaited<ReturnType<typeof service.decideBotAction>> | null> => {
-    if (!isTalibusPlus) {
+    if (!hasSearch) {
       return service.decideBotAction(snapshot, playerId, validActions, {
         infer: options.infer,
         ...options.talibus,
@@ -1282,7 +1262,7 @@ const autoPlayFromCurrentTurn = (room: Room) => {
     }
 
     const botProfile = getBotProfileForPlayer(room, currentPlayer.id);
-    if ((botProfile === 'talibus' || botProfile === 'talibus-plus') && !options.decideBotAction) {
+    if (tierUsesModel(botProfile) && !options.decideBotAction) {
       const validActions = room.game.getValidActions(currentPlayer.id);
       if (validActions.length > 0) {
         void runTalibusTurn(room, room.game, currentPlayer.id, validActions).catch(() => {
@@ -1292,7 +1272,7 @@ const autoPlayFromCurrentTurn = (room: Room) => {
       }
     }
 
-    if (botProfile === 'jax' && !options.decideBotAction) {
+    if (botProfile === 'medium' && !options.decideBotAction) {
       scheduleJaxTurn(room, room.game, currentPlayer.id);
       return;
     }
@@ -1728,9 +1708,8 @@ const handleMessage = (connection: ConnectionInfo, raw: string | object) => {
         const seatCount = normalizeSeatCount(payload.seatCount);
         const botCount = normalizeBotCount(seatCount, payload.botCount);
         // 建房和更新房间共用大厅的新座位默认值。
-        const botProfiles = normalizeBotProfiles(payload.botProfiles, botCount);
-        // 缺省、非法与非 Talibus+ 座位的记忆设置一律归一化为关闭。
-        const memorySeats = normalizeMemorySeatsForProfiles(payload.memorySeats, botProfiles);
+        // 旧客户端的逐座位记忆开关仍参与解析（talibus-plus + true → max），新客户端不再发送。
+        const botProfiles = normalizeBotTiers(payload.botProfiles, botCount, payload.memorySeats);
 
         const room: Room = {
           code,
@@ -1738,7 +1717,6 @@ const handleMessage = (connection: ConnectionInfo, raw: string | object) => {
           seatCount,
           botCount,
           botProfiles,
-          memorySeats,
           // 新房间从空记忆开始；房间关闭后随对象一起丢弃。
           opponentMemory: new OpponentMemory(),
           memoryHandNumber: 0,
@@ -1783,8 +1761,7 @@ const handleMessage = (connection: ConnectionInfo, raw: string | object) => {
           hostId: room.hostId,
           seatCount: room.seatCount,
           botCount: room.botCount,
-          botProfiles: [...room.botProfiles],
-          memorySeats: [...room.memorySeats]
+          botProfiles: [...room.botProfiles]
         };
         send(connection, joinedPayload);
         broadcastRoom(room, buildRoomState(room));
@@ -1834,8 +1811,7 @@ const handleMessage = (connection: ConnectionInfo, raw: string | object) => {
           hostId: room.hostId,
           seatCount: room.seatCount,
           botCount: room.botCount,
-          botProfiles: [...room.botProfiles],
-          memorySeats: [...room.memorySeats]
+          botProfiles: [...room.botProfiles]
         };
         send(connection, joinedPayload);
         broadcastRoom(room, buildRoomState(room));
@@ -1881,30 +1857,18 @@ const handleMessage = (connection: ConnectionInfo, raw: string | object) => {
           sendError(connection, '本桌已开始，座位与参与名单保持不变；请返回大厅重新建房。');
           return;
         }
-        const botProfiles = normalizeBotProfiles(
+        const botProfiles = normalizeBotTiers(
           payload.botProfiles !== undefined ? payload.botProfiles : room.botProfiles,
-          botCount
+          botCount,
+          payload.memorySeats
         );
-        if (room.game && botProfiles.some((profile, index) => profile !== room.botProfiles[index])) {
+        if (room.game && botProfiles.some((tier, index) => tier !== room.botProfiles[index])) {
           sendError(connection, '本桌已开始，电脑玩家档位保持不变；请返回大厅重新建房。');
-          return;
-        }
-        // 记忆开关按新档位归一化：改档后不再支持记忆的座位自动关闭。
-        // 省略该字段等价于「全部关闭」，与规则第 8 节第 12 条的「缺省关闭」一致；
-        // 不像 `botProfiles` 那样回退旧值，避免客户端漏传时静默保留上一次的开关。
-        const memorySeats = normalizeMemorySeatsForProfiles(
-          payload.memorySeats !== undefined ? payload.memorySeats : [],
-          botProfiles
-        );
-        // 开局后记忆开关同样锁定；重复送同一状态不算修改。
-        if (room.game && memorySeats.some((enabled, index) => enabled !== room.memorySeats[index])) {
-          sendError(connection, '本桌已开始，电脑玩家对手记忆保持不变；请返回大厅重新建房。');
           return;
         }
         room.seatCount = seatCount;
         room.botCount = botCount;
         room.botProfiles = botProfiles;
-        room.memorySeats = memorySeats;
         broadcastRoom(room, buildRoomState(room));
         return;
       }
@@ -2062,8 +2026,7 @@ const handleResumeSession = (connection: ConnectionInfo, payload: ClientMessage)
     hostId: room.hostId,
     seatCount: room.seatCount,
     botCount: room.botCount,
-    botProfiles: [...room.botProfiles],
-    memorySeats: [...room.memorySeats]
+    botProfiles: [...room.botProfiles]
   };
   send(connection, payloadOut);
   broadcastRoom(room, buildRoomState(room));

@@ -12,23 +12,23 @@ const poker = await startWsGame({
 try {
   const host = await GameClient.connect(poker.url);
   const guest = await GameClient.connect(poker.url);
-  host.send({ type: 'create_room', seatCount: 6, botCount: 4, botProfile: 'talibus' });
+  host.send({ type: 'create_room', seatCount: 6, botCount: 4, botProfile: 'high' });
   const joined = await host.waitFor(message => message.type === 'room_joined');
-  // 旧字段 `botProfile` 仍被忽略；缺省档位走大厅语义（Talibus+）。
-  assert.deepEqual(joined.memorySeats, [false, false, false, false]);
-  assert.deepEqual(joined.botProfiles, ['talibus-plus', 'talibus-plus', 'talibus-plus', 'talibus-plus'], 'legacy botProfile is ignored, lobby default applies');
+  // 旧字段 `botProfile` 仍被忽略；缺省档位走大厅语义（Xhigh）。
+  assert.deepEqual(joined.botProfiles, ['xhigh', 'xhigh', 'xhigh', 'xhigh'], 'legacy botProfile is ignored, lobby default applies');
+  assert.equal('memorySeats' in joined, false, '记忆已并入 Max 档位，协议不再下发开关');
 
-  host.send({ type: 'configure_room', seatCount: 6, botCount: 4, botProfiles: ['talibus', 'talibus', 'talibus', 'talibus'] });
-  const configured = await host.waitFor(message => message.type === 'room_state' && message.botProfiles.every(profile => profile === 'talibus'));
+  host.send({ type: 'configure_room', seatCount: 6, botCount: 4, botProfiles: ['high', 'high', 'high', 'high'] });
+  const configured = await host.waitFor(message => message.type === 'room_state' && message.botProfiles.every(tier => tier === 'high'));
   assert.equal(configured.code, joined.code);
   assert.deepEqual(
     configured.players.filter(player => player.isAI).map(player => player.botProfile),
-    ['talibus', 'talibus', 'talibus', 'talibus']
+    ['high', 'high', 'high', 'high']
   );
 
   guest.send({ type: 'join_room', code: joined.code });
   const guestJoined = await guest.waitFor(message => message.type === 'room_joined');
-  assert.deepEqual(guestJoined.botProfiles, ['talibus', 'talibus', 'talibus', 'talibus']);
+  assert.deepEqual(guestJoined.botProfiles, ['high', 'high', 'high', 'high']);
 
   const clients = [host, guest];
   const viewerIds = [joined.playerId, guestJoined.playerId];
@@ -48,9 +48,9 @@ try {
         const state = states[0];
         assert.ok(lastHand === undefined || state.handNumber > lastHand);
         for (const [index, view] of states.entries()) {
-          assert.deepEqual(messages[index].botProfiles, ['talibus', 'talibus', 'talibus', 'talibus']);
-          assert.deepEqual(view.botProfiles, ['talibus', 'talibus', 'talibus', 'talibus']);
-          assert.equal(view.players.filter((player: any) => player.isAI).every((player: any) => player.botProfile === 'talibus'), true);
+          assert.deepEqual(messages[index].botProfiles, ['high', 'high', 'high', 'high']);
+          assert.deepEqual(view.botProfiles, ['high', 'high', 'high', 'high']);
+          assert.equal(view.players.filter((player: any) => player.isAI).every((player: any) => player.botProfile === 'high'), true);
           assert.equal(view.players.length, 6);
           assert.equal(view.pot + view.players.reduce((sum: number, player: any) => sum + player.chips, 0), 6000);
           const hasLiveAllIn = view.players.some((player: any) => player.isActive && !player.isSittingOut && player.chips === 0);

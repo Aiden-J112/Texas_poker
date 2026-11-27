@@ -4,9 +4,9 @@ import { SimpleGameAdapter } from '../src/app/adapters/SimpleGameAdapter';
 import { getTalibusSearchBadge } from '../src/app/components/poker/talibusSearchDisplay';
 import {
   getRuleProfileId,
-  getSuggestionProfileId,
-  normalizeBotProfiles,
-  resizeBotProfiles
+  getSuggestionTier,
+  normalizeBotTiers,
+  resizeBotTiers
 } from '../src/app/ai/config/aiProfiles';
 import { fixedInfer, foldDistribution, passiveInfer, seededRandom } from './helpers/talibusPlusFixtures';
 
@@ -36,11 +36,12 @@ const fastSearch = {
   timeLimitMs: 5_000
 };
 
-test('档位映射：Talibus+ 可选，单机与联机共用同一套档位，建议仍用 Talibus', () => {
-  assert.deepEqual(resizeBotProfiles(['talibus-plus'], 1), ['talibus-plus']);
-  assert.deepEqual(normalizeBotProfiles(['talibus-plus'], 1), ['talibus-plus']);
-  assert.equal(getSuggestionProfileId(['talibus-plus']), 'talibus');
-  assert.equal(getRuleProfileId('talibus-plus'), 'jax');
+test('档位映射：五档共用，Xhigh 桌的建议按 Xhigh 计算并带搜索', () => {
+  assert.deepEqual(resizeBotTiers(['xhigh'], 1), ['xhigh']);
+  assert.deepEqual(normalizeBotTiers(['xhigh'], 1), ['xhigh']);
+  assert.equal(getSuggestionTier(['xhigh']), 'xhigh');
+  assert.equal(getSuggestionTier(['max']), 'xhigh', 'Max 不参与建议');
+  assert.equal(getRuleProfileId('xhigh'), 'jax');
 });
 
 test('Talibus+ 座位记录 search 元数据，最终动作通过真实牌桌', async () => {
@@ -49,7 +50,7 @@ test('Talibus+ 座位记录 search 元数据，最终动作通过真实牌桌', 
     talibus: { infer: passiveInfer(), random: seededRandom(9) },
     talibusSearch: fastSearch
   });
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
   assert.equal(adapter.startGame(), true);
   assert.equal(adapter.getCurrentState().currentPlayerId, 0);
   assert.equal(adapter.playerAction('call'), true);
@@ -59,8 +60,8 @@ test('Talibus+ 座位记录 search 元数据，最终动作通过真实牌桌', 
     return current.botDecisions.length > 0 ? current : null;
   });
 
-  assert.deepEqual(state.botProfiles, ['talibus-plus']);
-  assert.equal(state.players[1].botProfile, 'talibus-plus');
+  assert.deepEqual(state.botProfiles, ['xhigh']);
+  assert.equal(state.players[1].botProfile, 'xhigh');
   assert.ok(state.talibusStats);
   assert.equal(state.talibusStats!.searchAttempts, 1);
   assert.equal(state.talibusStats!.searchKept, 1);
@@ -71,7 +72,7 @@ test('Talibus+ 座位记录 search 元数据，最终动作通过真实牌桌', 
   assert.equal(state.talibusStats!.fallback, 0);
 
   const record = state.botDecisions[0];
-  assert.equal(record.source, 'talibus');
+  assert.equal(record.source, 'model');
   assert.ok(record.search);
   assert.equal(record.search!.status, 'kept');
   assert.equal(record.search!.changed, false);
@@ -101,7 +102,7 @@ test('重置牌桌后，迟到的 Talibus+ 模拟推理结果不会提交', asyn
     talibusSearch: fastSearch
   });
   t.after(() => adapter.dispose());
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
   assert.equal(adapter.startGame(), true);
 
   // 放行真人建议，再用合法动作掩码放行电脑的原模型推理。
@@ -136,7 +137,7 @@ test('改选与原动作均被拒绝时，单机复盘显示实际来源并保�
     talibus: { infer: passiveInfer() }
   });
   t.after(() => adapter.dispose());
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
 
   const service = adapter['botDecisionService'];
   t.mock.method(service, 'decideTalibusPlusAction', async () => ({
@@ -201,12 +202,12 @@ test('重配置会中止未完成的搜索，过期结果不写入统计或决�
     },
     talibusSearch: fastSearch
   });
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
   assert.equal(adapter.startGame(), true);
   assert.equal(adapter.playerAction('call'), true);
 
   await waitFor(() => pending.length >= 1);
-  adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfiles: ['talibus-plus', 'talibus'] });
+  adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfiles: ['xhigh', 'high'] });
   assert.equal(signals[0].aborted, true);
 
   for (const item of pending) item.resolve(foldDistribution());
@@ -217,7 +218,7 @@ test('重配置会中止未完成的搜索，过期结果不写入统计或决�
   assert.equal(state.stage, 'idle');
   assert.equal(state.botDecisions.length, 0);
   assert.equal(state.talibusStats?.searchAttempts ?? 0, 0);
-  assert.deepEqual(state.botProfiles, ['talibus-plus', 'talibus']);
+  assert.deepEqual(state.botProfiles, ['xhigh', 'high']);
   adapter.dispose();
 });
 
@@ -238,7 +239,7 @@ test('退出牌桌会中止未完成的搜索', async () => {
     },
     talibusSearch: fastSearch
   });
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
   assert.equal(adapter.startGame(), true);
   assert.equal(adapter.playerAction('call'), true);
 
@@ -257,7 +258,7 @@ test('新一手开始后上一手决策记录清空，搜索统计保留整桌�
     talibus: { infer: passiveInfer(), random: seededRandom(31) },
     talibusSearch: fastSearch
   });
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
   assert.equal(adapter.startGame(), true);
 
   let firstHand: AdapterState = adapter.getCurrentState();
@@ -287,9 +288,9 @@ test('新一手开始后上一手决策记录清空，搜索统计保留整桌�
   adapter.dispose();
 });
 
-test('存在 Talibus+ 时 AI 建议仍走普通 Talibus，不触发搜索', async () => {
+test('Xhigh 桌的 AI 建议带搜索，High 桌的建议不触发搜索', async () => {
   let inferCalls = 0;
-  const adapter = new SimpleGameAdapter({
+  const buildAdapter = () => new SimpleGameAdapter({
     stageTransitionDelayMs: 0,
     talibus: {
       infer: async input => {
@@ -300,19 +301,38 @@ test('存在 Talibus+ 时 AI 建议仍走普通 Talibus，不触发搜索', asyn
     },
     talibusSearch: fastSearch
   });
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
-  assert.equal(adapter.startGame(), true);
-  assert.equal(adapter.getCurrentState().canHumanAct, true);
 
-  const state = await waitFor(() => {
-    const current = adapter.getCurrentState();
+  // High：建议只取模型 argmax，不进入搜索。
+  const highAdapter = buildAdapter();
+  highAdapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['high'] });
+  assert.equal(highAdapter.startGame(), true);
+  assert.equal(highAdapter.getCurrentState().canHumanAct, true);
+  const highState = await waitFor(() => {
+    const current = highAdapter.getCurrentState();
     return current.humanSuggestion?.status === 'ready' ? current : null;
   });
+  assert.equal(inferCalls, 1, 'High 建议只跑一次推理');
+  assert.equal(highState.humanSuggestion?.tier, 'high');
+  assert.equal(highState.humanSuggestion?.source, 'model');
+  assert.equal(highState.humanSuggestion?.search, undefined, 'High 建议不触发搜索');
+  assert.ok(highState.humanValidActions.includes(highState.humanSuggestion?.action ?? ''));
+  highAdapter.dispose();
 
-  assert.equal(inferCalls, 1);
-  assert.equal(state.humanSuggestion?.source, 'talibus');
-  assert.ok(state.humanValidActions.includes(state.humanSuggestion?.action ?? ''));
-  adapter.dispose();
+  // Xhigh：建议在模型 argmax 之上再跑一轮只读搜索，因此推理次数多于一次。
+  inferCalls = 0;
+  const xhighAdapter = buildAdapter();
+  xhighAdapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
+  assert.equal(xhighAdapter.startGame(), true);
+  const xhighState = await waitFor(() => {
+    const current = xhighAdapter.getCurrentState();
+    return current.humanSuggestion?.status === 'ready' ? current : null;
+  }, 15_000);
+  assert.equal(xhighState.humanSuggestion?.tier, 'xhigh');
+  assert.equal(xhighState.humanSuggestion?.source, 'model');
+  assert.ok(xhighState.humanSuggestion?.search, 'Xhigh 建议带搜索元数据');
+  assert.equal(xhighState.humanSuggestion?.search?.memory, undefined, '建议链路不传记忆');
+  assert.ok(xhighState.humanValidActions.includes(xhighState.humanSuggestion?.action ?? ''));
+  xhighAdapter.dispose();
 });
 
 test('混搭同桌：原模型回退只统计 Talibus+ 座位，普通 Talibus 回退留在整桌统计', async () => {
@@ -331,7 +351,7 @@ test('混搭同桌：原模型回退只统计 Talibus+ 座位，普通 Talibus �
     },
     talibusSearch: fastSearch
   });
-  adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfiles: ['talibus', 'talibus-plus'] });
+  adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfiles: ['high', 'xhigh'] });
   assert.equal(adapter.startGame(), true);
   // 不先构建界面状态，避免真人 AI 建议消耗掉首次推理失败。
   assert.equal(adapter.isHumanTurn(), true);
@@ -351,18 +371,18 @@ test('混搭同桌：原模型回退只统计 Talibus+ 座位，普通 Talibus �
   const stats = state.talibusStats;
   assert.ok(stats);
   const plainFallbacks = state.botDecisions.filter(
-    record => record.botProfile === 'talibus' && record.source !== 'talibus'
+    record => record.botProfile === 'high' && record.source !== 'model'
   ).length;
   const plusFallbacks = state.botDecisions.filter(
-    record => record.botProfile === 'talibus-plus' && record.source !== 'talibus'
+    record => record.botProfile === 'xhigh' && record.source !== 'model'
   ).length;
   assert.ok(plainFallbacks >= 1, '普通 Talibus 应发生一次原模型回退');
   // 整桌 fallback 仍包含普通 Talibus；搜索统计行的原模型回退只算 Talibus+ 座位。
   assert.equal(stats!.fallback, plainFallbacks + plusFallbacks);
   assert.equal(stats!.modelFallback, plusFallbacks);
   assert.ok(stats!.modelFallback < stats!.fallback);
-  assert.ok(state.botDecisions.some(record => record.botProfile === 'talibus-plus' && record.search));
-  assert.ok(state.botDecisions.some(record => record.botProfile === 'talibus' && !record.search));
+  assert.ok(state.botDecisions.some(record => record.botProfile === 'xhigh' && record.search));
+  assert.ok(state.botDecisions.some(record => record.botProfile === 'high' && !record.search));
   adapter.dispose();
 });
 
@@ -372,7 +392,7 @@ test('自动对局能区分搜索尝试/改选/沿用/回退，动作全部经�
     talibus: { infer: passiveInfer(), random: seededRandom(21) },
     talibusSearch: { ...fastSearch, rounds: 4 }
   });
-  adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfiles: ['talibus-plus', 'talibus-plus'] });
+  adapter.configurePlayers({ seatCount: 3, botCount: 2, botProfiles: ['xhigh', 'xhigh'] });
   assert.equal(adapter.startGame(), true);
 
   const deadline = Date.now() + 12_000;
@@ -406,7 +426,7 @@ test('自动对局能区分搜索尝试/改选/沿用/回退，动作全部经�
   assert.equal(kept, stats!.searchKept);
   assert.equal(fallback, stats!.searchIncomplete);
   assert.equal(
-    state.botDecisions.filter(record => record.source !== 'talibus').length,
+    state.botDecisions.filter(record => record.source !== 'model').length,
     stats!.modelFallback
   );
 

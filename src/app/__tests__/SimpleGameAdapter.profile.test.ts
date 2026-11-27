@@ -33,10 +33,9 @@ describe('SimpleGameAdapter per-slot bot profiles', () => {
   test('defaults every bot slot to Talibus+ and exposes seat mappings', () => {
     const adapter = new SimpleGameAdapter();
     const initial = adapter.getCurrentState();
-    expect(initial.botProfiles).toEqual(['talibus-plus', 'talibus-plus']);
-    expect(initial.memorySeats).toEqual([false, false]);
-    expect(initial.players.find(player => player.id === 1)?.botProfile).toBe('talibus-plus');
-    expect(initial.players.find(player => player.id === 2)?.botProfile).toBe('talibus-plus');
+    expect(initial.botProfiles).toEqual(['xhigh', 'xhigh']);
+        expect(initial.players.find(player => player.id === 1)?.botProfile).toBe('xhigh');
+    expect(initial.players.find(player => player.id === 2)?.botProfile).toBe('xhigh');
     expect(initial.players.find(player => player.id === 0)?.botProfile).toBe(undefined);
   });
 
@@ -45,14 +44,14 @@ describe('SimpleGameAdapter per-slot bot profiles', () => {
     adapter.configurePlayers({
       seatCount: 4,
       botCount: 3,
-      botProfiles: ['simple', 'jax', 'simple']
+      botProfiles: ['low', 'medium', 'low']
     });
 
     const state = adapter.getCurrentState();
-    expect(state.botProfiles).toEqual(['simple', 'jax', 'simple']);
-    expect(state.players.find(player => player.id === 1)?.botProfile).toBe('simple');
-    expect(state.players.find(player => player.id === 2)?.botProfile).toBe('jax');
-    expect(state.players.find(player => player.id === 3)?.botProfile).toBe('simple');
+    expect(state.botProfiles).toEqual(['low', 'medium', 'low']);
+    expect(state.players.find(player => player.id === 1)?.botProfile).toBe('low');
+    expect(state.players.find(player => player.id === 2)?.botProfile).toBe('medium');
+    expect(state.players.find(player => player.id === 3)?.botProfile).toBe('low');
   });
 
   test('empty and newly added seats default to Talibus+', () => {
@@ -61,10 +60,10 @@ describe('SimpleGameAdapter per-slot bot profiles', () => {
     expect(adapter.getCurrentState().botProfiles).toEqual([]);
 
     adapter.configurePlayers({ seatCount: 4, botCount: 1 });
-    expect(adapter.getCurrentState().botProfiles).toEqual(['talibus-plus']);
+    expect(adapter.getCurrentState().botProfiles).toEqual(['xhigh']);
 
     adapter.configurePlayers({ seatCount: 4, botCount: 3 });
-    expect(adapter.getCurrentState().botProfiles).toEqual(['talibus-plus', 'talibus-plus', 'talibus-plus']);
+    expect(adapter.getCurrentState().botProfiles).toEqual(['xhigh', 'xhigh', 'xhigh']);
   });
 
   test('reconfiguring without profiles restores the default all-Talibus+ slots', () => {
@@ -72,10 +71,10 @@ describe('SimpleGameAdapter per-slot bot profiles', () => {
     adapter.configurePlayers({
       seatCount: 4,
       botCount: 3,
-      botProfiles: ['simple', 'jax', 'simple']
+      botProfiles: ['low', 'medium', 'low']
     });
     adapter.configurePlayers({ seatCount: 4, botCount: 3 });
-    expect(adapter.getCurrentState().botProfiles).toEqual(['talibus-plus', 'talibus-plus', 'talibus-plus']);
+    expect(adapter.getCurrentState().botProfiles).toEqual(['xhigh', 'xhigh', 'xhigh']);
   });
 
   test('new slots after shrinking keep the other profiles and use Talibus+', () => {
@@ -83,7 +82,7 @@ describe('SimpleGameAdapter per-slot bot profiles', () => {
     adapter.configurePlayers({
       seatCount: 4,
       botCount: 3,
-      botProfiles: ['simple', 'jax', 'talibus']
+      botProfiles: ['low', 'medium', 'high']
     });
 
     adapter.configurePlayers({
@@ -91,13 +90,13 @@ describe('SimpleGameAdapter per-slot bot profiles', () => {
       botCount: 2,
       botProfiles: adapter.getCurrentState().botProfiles
     });
-    expect(adapter.getCurrentState().botProfiles).toEqual(['simple', 'jax']);
+    expect(adapter.getCurrentState().botProfiles).toEqual(['low', 'medium']);
 
     adapter.configurePlayers({
       seatCount: 4,
       botCount: 3,
       botProfiles: adapter.getCurrentState().botProfiles
     });
-    expect(adapter.getCurrentState().botProfiles).toEqual(['simple', 'jax', 'talibus-plus']);
+    expect(adapter.getCurrentState().botProfiles).toEqual(['low', 'medium', 'xhigh']);
   });
 });

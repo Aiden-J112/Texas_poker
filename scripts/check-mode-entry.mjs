@@ -123,7 +123,7 @@ try {
       await page.getByTestId('mode-entry-solo').click();
       await page.getByLabel('Seats', { exact: true }).selectOption('2');
       await page.getByLabel('Bots', { exact: true }).selectOption('1');
-      await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
+      await page.getByLabel('全部设为', { exact: true }).selectOption('low');
       await page.getByRole('button', { name: 'Start Game', exact: true }).click();
       await page.getByRole('button', { name: 'Fold', exact: true }).waitFor();
       await page.screenshot({ path: `${output}/${name}-solo-hand.png` });
@@ -334,7 +334,7 @@ try {
       assert.equal(await page.getByTestId('mode-entry').count(), 0, '浏览器单机也不出现入口页');
       await page.getByLabel('Seats', { exact: true }).selectOption('2');
       await page.getByLabel('Bots', { exact: true }).selectOption('1');
-      await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
+      await page.getByLabel('全部设为', { exact: true }).selectOption('low');
       await page.getByRole('button', { name: 'Start Game', exact: true }).click();
       await page.evaluate(watchChips);
       await page.waitForFunction(() => window.__decodedChipSound);

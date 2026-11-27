@@ -38,7 +38,7 @@ test('对手记忆：真实牌桌按玩家与翻前/翻后累计，失败行动�
     }
   });
   t.after(() => adapter.dispose());
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
   assert.equal(adapter.startGame(), true);
   assert.equal(adapter.getCurrentState().currentPlayerId, 0);
 
@@ -113,7 +113,7 @@ test('对手记忆：跨手保留，重复提交不重复计入，重新开桌�
     decideBotAction: () => ({ action: 'fold' })
   });
   t.after(() => adapter.dispose());
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
   assert.equal(adapter.startGame(), true);
 
   const memory = memoryOf(adapter);
@@ -138,7 +138,7 @@ test('对手记忆：跨手保留，重复提交不重复计入，重新开桌�
   assert.equal(memory.getPlayerStats(1)!.preflop.pressure.folds, 2);
   assert.equal(adapter.getCurrentState().stage, 'showdown');
 
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
   assert.deepEqual(memory.getSnapshot(), { lastRecordedHand: 0, players: [] });
 });
 
@@ -149,7 +149,7 @@ test('对手记忆：短码全下后只能跟注或弃牌时，继续只记 limi
     decideBotAction: () => ({ action: 'call' })
   });
   t.after(() => adapter.dispose());
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
   assert.equal(adapter.startGame(), true);
   assert.equal(adapter.playerAction('raise', 200), true);
 
@@ -179,7 +179,7 @@ test('对手记忆：Talibus+ 搜索模拟与上帝视角都不产生学习样�
     talibusSearch: fastSearch
   });
   t.after(() => adapter.dispose());
-  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['talibus-plus'] });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
   assert.equal(adapter.startGame(), true);
   assert.equal(adapter.playerAction('call'), true);
 

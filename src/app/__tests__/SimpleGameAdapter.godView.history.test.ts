@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { SimpleGameAdapter } from '../adapters/SimpleGameAdapter';
-import type { BotProfileId } from '../ai/config/aiProfiles';
+import type { BotTier } from '../ai/config/aiProfiles';
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -20,7 +20,7 @@ const passiveBot = (_snapshot: unknown, _playerId: number, validActions: readonl
 });
 
 const startTable = (
-  botProfiles: BotProfileId[],
+  botProfiles: BotTier[],
   options: ConstructorParameters<typeof SimpleGameAdapter>[0] = {}
 ) => {
   const adapter = new SimpleGameAdapter(options);
@@ -31,7 +31,7 @@ const startTable = (
 
 // The adapter publishes the same public hand log the table already records, human rows included.
 {
-  const adapter = startTable(['simple'], { decideBotAction: passiveBot });
+  const adapter = startTable(['low'], { decideBotAction: passiveBot });
   try {
     assert.deepEqual(adapter.getCurrentState().handActions, [], 'nothing is published before the first action');
     assert.equal(adapter.playerAction('call'), true);
@@ -62,7 +62,7 @@ const finishHandByFolding = async (adapter: SimpleGameAdapter) => {
 
 // A new hand and a reconfigured table start with an empty timeline.
 {
-  const adapter = startTable(['simple'], { decideBotAction: passiveBot });
+  const adapter = startTable(['low'], { decideBotAction: passiveBot });
   try {
     assert.equal(adapter.playerAction('call'), true);
     assert.equal(adapter.getCurrentState().handActions.length, 2);
@@ -78,7 +78,7 @@ const finishHandByFolding = async (adapter: SimpleGameAdapter) => {
 }
 
 {
-  const adapter = startTable(['simple'], { decideBotAction: passiveBot });
+  const adapter = startTable(['low'], { decideBotAction: passiveBot });
   try {
     assert.equal(adapter.playerAction('call'), true);
     assert.equal(adapter.getCurrentState().handActions.length, 2);
@@ -91,7 +91,7 @@ const finishHandByFolding = async (adapter: SimpleGameAdapter) => {
 
 // At showdown the timeline covers every bot action of the hand and lines up with the log.
 {
-  const adapter = startTable(['simple', 'simple'], {
+  const adapter = startTable(['low', 'low'], {
     decideBotAction: passiveBot,
     stageTransitionDelayMs: 0
   });

@@ -20,7 +20,7 @@ npm install
 npm run dev:solo
 ```
 
-打开 Vite 输出的地址（默认 <http://localhost:5173>）。单机不需要启动后端服务，电脑玩家决策与 Talibus 模型推理都在浏览器内完成。在大厅可设置座位数、电脑玩家数量以及每个 Bot 的 AI 档位（简单 / Jax / Talibus）。
+打开 Vite 输出的地址（默认 <http://localhost:5173>）。单机不需要启动后端服务，电脑玩家决策与策略模型推理都在浏览器内完成。在大厅可设置座位数、电脑玩家数量以及每个 Bot 的档位（Low / Medium / High / Xhigh / Max；对手记忆包含在 Max 档位里）。
 
 ## 联机模式
 

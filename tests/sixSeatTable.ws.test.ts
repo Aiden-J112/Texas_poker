@@ -200,7 +200,7 @@ await test('六座大厅的座位与电脑档位和开局一致，配置收敛�
     seatCount: 6,
     botCount: 3,
     humans: 3,
-    botProfiles: ['simple', 'jax', 'talibus']
+    botProfiles: ['low', 'medium', 'high']
   });
   try {
     const [host, second, third] = table.clients;
@@ -212,7 +212,7 @@ await test('六座大厅的座位与电脑档位和开局一致，配置收敛�
       [3, 'Bot 1', true], [4, 'Bot 2', true], [5, 'Bot 3', true]
     ]);
     assert.deepEqual(lobby.players.filter((player: any) => player.isAI).map((player: any) => player.botProfile),
-      ['simple', 'jax', 'talibus']);
+      ['low', 'medium', 'high']);
 
     // 座位数不能小于已在桌的真人数：拒绝而不是留下「3 人坐 2 座」的不可开局配置。
     const shrinkAt = host.messages.length;
@@ -225,10 +225,10 @@ await test('六座大厅的座位与电脑档位和开局一致，配置收敛�
 
     // 可用的收敛方向：座位数容纳真人时，电脑数量被压到 seatCount - 真人数。
     const convergeAt = host.messages.length;
-    host.send({ type: 'configure_room', seatCount: 4, botCount: 3, botProfiles: ['talibus', 'talibus', 'talibus'] });
+    host.send({ type: 'configure_room', seatCount: 4, botCount: 3, botProfiles: ['high', 'high', 'high'] });
     const converged = await host.waitFor(message => message.type === 'room_state', convergeAt);
     assert.equal(converged.botCount, 1);
-    assert.deepEqual(converged.botProfiles, ['talibus']);
+    assert.deepEqual(converged.botProfiles, ['high']);
     assert.deepEqual(converged.players.map((player: any) => [player.seatIndex, player.isAI]), [
       [0, false], [1, false], [2, false], [3, true]
     ]);
@@ -236,7 +236,7 @@ await test('六座大厅的座位与电脑档位和开局一致，配置收敛�
 
     // 回到六座混合配置后开局：开局座位与大厅座位逐座一致。
     const restoreAt = host.messages.length;
-    host.send({ type: 'configure_room', seatCount: 6, botCount: 3, botProfiles: ['simple', 'jax', 'talibus'] });
+    host.send({ type: 'configure_room', seatCount: 6, botCount: 3, botProfiles: ['low', 'medium', 'high'] });
     const restored = await host.waitFor(message => message.type === 'room_state' && message.botCount === 3, restoreAt);
     assert.deepEqual(restored.players.map((player: any) => [player.seatIndex, player.name, player.isAI]),
       lobby.players.map((player: any) => [player.seatIndex, player.name, player.isAI]));
@@ -248,7 +248,7 @@ await test('六座大厅的座位与电脑档位和开局一致，配置收敛�
       lobby.players.map((player: any) => [player.seatIndex, player.name, player.isAI]),
       'lobby seat numbers must match the seats actually dealt');
     assert.deepEqual(opening.players.filter((player: any) => player.isAI).map((player: any) => player.botProfile),
-      ['simple', 'jax', 'talibus']);
+      ['low', 'medium', 'high']);
     assert.equal(new Set(opening.players.map((player: any) => player.seatIndex)).size, 6);
 
     // 服务端归一化：六座上限与「至少留一个真人位」。
@@ -271,7 +271,7 @@ await test('六座混合桌（3 真人＋3 电脑）连打三手：公共状态�
     seatCount: 6,
     botCount: 3,
     humans: 3,
-    botProfiles: ['simple', 'jax', 'talibus'],
+    botProfiles: ['low', 'medium', 'high'],
     events
   });
   try {
@@ -294,7 +294,7 @@ await test('六座混合桌（3 真人＋3 电脑）连打三手：公共状态�
           'every contested chip is paid out');
       }
       assert.deepEqual(table.clients.map(client => client.latestState().players.filter((player: any) => player.isAI)
-        .map((player: any) => player.botProfile)), Array.from({ length: 3 }, () => ['simple', 'jax', 'talibus']));
+        .map((player: any) => player.botProfile)), Array.from({ length: 3 }, () => ['low', 'medium', 'high']));
       if (hand < 2) {
         const next = await startNextHand(table.clients, settled);
         assert.equal(totalChips(next), 6000, 'a new deal never creates or destroys chips');
@@ -303,9 +303,9 @@ await test('六座混合桌（3 真人＋3 电脑）连打三手：公共状态�
     }
 
     const botSeatIds = table.clients[0].latestState().players.filter((player: any) => player.isAI).map((player: any) => player.id);
-    assert.equal(events.length > 0, true, 'the Talibus seat acts at least once in three hands');
+    assert.equal(events.length > 0, true, 'the High seat acts at least once in three hands');
     assert.equal(events.every(event => event.playerId === botSeatIds[2]), true,
-      'only the third (Talibus) slot calls the model; simple and Jax slots never do');
+      'only the third (High) slot calls the model; Low and Medium slots never do');
     assertNoCardLeak(table.clients, ids);
     for (const client of table.clients) assert.equal(client.latestState().players.length, 6);
     console.log('PASS six-seat mixed table plays three hands; public state agrees, cards stay private, 6000 chips conserved, slot profiles hold');
@@ -352,7 +352,7 @@ await test('六座混合桌客人掉线：当手弃牌、其余继续、离线�
     seatCount: 6,
     botCount: 3,
     humans: 3,
-    botProfiles: ['simple', 'jax', 'talibus']
+    botProfiles: ['low', 'medium', 'high']
   });
   try {
     const [host, guest, third] = table.clients;
@@ -434,7 +434,7 @@ await test('六座混合桌已全下的客人掉线仍保留结算资格，下�
     seatCount: 6,
     botCount: 3,
     humans: 3,
-    botProfiles: ['simple', 'jax', 'talibus'],
+    botProfiles: ['low', 'medium', 'high'],
     stacks: [1000, 1000, 10, 1000, 1000, 1000]
   });
   try {
@@ -483,7 +483,7 @@ await test('六座混合桌重复 requestId 只扣款一次', async () => {
     seatCount: 6,
     botCount: 3,
     humans: 3,
-    botProfiles: ['simple', 'jax', 'talibus']
+    botProfiles: ['low', 'medium', 'high']
   });
   try {
     const host = table.clients[0];

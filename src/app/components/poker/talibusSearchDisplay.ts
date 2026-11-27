@@ -1,5 +1,6 @@
 import type { BotDecisionRecord } from '../../adapters/SimpleGameAdapter';
 import type { TalibusSearchMetadata } from '../../ai/engine/AIDecisionService';
+import { tierHasSearch } from '../../ai/config/aiProfiles';
 import type { OpponentMemoryPhase } from '../../ai/learning/opponentMemory';
 import type { MemoryPairSkipReason, TalibusMemoryPairReview } from '../../ai/talibus/memoryPairReview';
 import type { TalibusMemoryStat, TalibusSearchReason } from '../../ai/talibus/search';
@@ -24,7 +25,8 @@ export interface TalibusMemoryBadge {
   label: string;
 }
 
-const SEARCH_REASON_LABELS: Record<TalibusSearchReason, string> = {
+/** 搜索未完成的原因文案；决策记录徽标与 AI 建议面板共用同一套说法。 */
+export const SEARCH_REASON_LABELS: Record<TalibusSearchReason, string> = {
   timeout: '超时',
   'insufficient-samples': '样本不足',
   'unsupported-state': '局面无法还原',
@@ -68,8 +70,8 @@ const formatAction = (action: BotDecisionRecord['action'], amount: number) =>
   `${ACTION_LABELS[action]}${formatActionAmount(action, amount)}`;
 
 /**
- * Talibus+ 的决策状态：优先看搜索元数据；搜索没跑起来时，若原模型也回退则标为原模型回退。
- * 普通 Talibus 记录没有搜索信息，不显示徽标。
+ * 带搜索档位（Xhigh/Max）的决策状态：优先看搜索元数据；搜索没跑起来时，
+ * 若原模型也回退则标为模型回退。High 档记录没有搜索信息，不显示徽标。
  */
 export const getTalibusSearchBadge = (
   record: Pick<BotDecisionRecord, 'botProfile' | 'source' | 'search'>
@@ -81,7 +83,7 @@ export const getTalibusSearchBadge = (
     const reason = search.reason ? SEARCH_REASON_LABELS[search.reason] : null;
     return { tone: 'incomplete', label: reason ? `搜索未完成（${reason}）` : '搜索未完成' };
   }
-  if (record.botProfile === 'talibus-plus' && record.source !== 'talibus') {
+  if (tierHasSearch(record.botProfile) && record.source !== 'model') {
     return { tone: 'model-fallback', label: '原模型回退' };
   }
   return null;

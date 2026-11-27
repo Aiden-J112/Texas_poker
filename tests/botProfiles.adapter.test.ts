@@ -20,11 +20,11 @@ const adapter = new SimpleGameAdapter({
 });
 
 try {
-  adapter.configurePlayers({ seatCount: 4, botCount: 3, botProfiles: ['talibus', 'jax', 'simple'] });
+  adapter.configurePlayers({ seatCount: 4, botCount: 3, botProfiles: ['high', 'medium', 'low'] });
   assert.equal(adapter.startGame(), true);
 
-  const expectedProfiles = ['talibus', 'jax', 'simple'];
-  const expectedByPlayer = [['Bot 1', 'talibus'], ['Bot 2', 'jax'], ['Bot 3', 'simple']];
+  const expectedProfiles = ['high', 'medium', 'low'];
+  const expectedByPlayer = [['Bot 1', 'high'], ['Bot 2', 'medium'], ['Bot 3', 'low']];
   const deadline = performance.now() + 5000;
   while (true) {
     assert.ok(performance.now() < deadline, 'mixed solo hand settles');
@@ -44,7 +44,7 @@ try {
     await sleep(2);
   }
 
-  assert.ok(talibusCalls > 0, 'the Talibus seat uses the model while the other seats keep their own rules');
+  assert.ok(talibusCalls > 0, 'the High seat uses the model while the other seats keep their own rules');
   console.log('PASS mixed solo table keeps per-slot profiles and settles');
 } finally {
   adapter.dispose();
