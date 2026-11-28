@@ -364,7 +364,10 @@ export class AIDecisionService {
     const deadline = Number.isFinite(totalBudgetMs)
       ? startedAt + Math.max(0, totalBudgetMs)
       : Number.POSITIVE_INFINITY;
-    const remainingMs = () => Math.max(0, deadline - performance.now());
+    const inferenceBudgetMs = options.timeoutMs ?? DEFAULT_TALIBUS_INFERENCE_TIMEOUT_MS;
+    const inferenceDeadline = Number.isFinite(inferenceBudgetMs)
+      ? Math.min(deadline, startedAt + Math.max(0, inferenceBudgetMs))
+      : deadline;
     const fallback = (reason: TalibusFallbackReason): TalibusSuggestionDecision => {
       // 回退同样属于「建议」：必须用建议自己的随机流，否则模型不可用时
       // 规则估值会消耗上千次全局随机数，改变后续发牌与 Bot 出牌。
@@ -373,11 +376,14 @@ export class AIDecisionService {
         ? { action: jax.action, amount: jax.amount, confidence: jax.confidence, source: 'jax-fallback', reason, durationMs: elapsed() }
         : { action: safeBotAction(validActions), amount: 0, confidence: 0, source: 'safe-fallback', reason, durationMs: elapsed() };
     };
+    if (performance.now() >= inferenceDeadline) return fallback('timeout');
     const inferred = await this.inferTalibusDistribution(snapshot, playerId, validActions, {
       ...options,
       // 推理不得吃掉搜索的份额：自身上限与剩余总预算取小。
-      timeoutMs: Math.min(options.timeoutMs ?? DEFAULT_TALIBUS_INFERENCE_TIMEOUT_MS, remainingMs())
+      timeoutMs: Math.max(0, inferenceDeadline - performance.now())
     });
+    // A resolved inference may run before an expired timer after a busy main thread.
+    if (performance.now() >= inferenceDeadline) return fallback('timeout');
     if ('reason' in inferred) return fallback(inferred.reason);
 
     const { distribution } = inferred;

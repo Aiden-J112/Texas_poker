@@ -179,6 +179,32 @@ for (const tier of ['xhigh', 'max'] as const) {
   adapter.dispose();
 }
 
+// If JS resumes after the deadline, a ready Promise must not beat the expired timer.
+for (const tier of ['high', 'xhigh'] as const) {
+  const adapter = startModelTable(tier, {
+    suggestionTotalTimeoutMs: 10,
+    talibus: { infer: async () => {
+      const lateAt = performance.now() + 35;
+      while (performance.now() < lateAt) {
+        // Simulate synchronous work delaying both the model result and the timer.
+      }
+      return new Float32Array(13).fill(1);
+    } }
+  });
+  try {
+    const state = await waitFor(
+      () => adapter.getCurrentState(),
+      current => current.humanSuggestion?.status !== 'loading',
+      `late ${tier} inference`
+    );
+    assert.equal(state.humanSuggestion?.status, 'fallback');
+    assert.equal(state.humanSuggestion?.reason, 'timeout');
+    assert.equal(state.humanSuggestion?.search, undefined, 'late inference cannot seed a search');
+  } finally {
+    adapter.dispose();
+  }
+}
+
 // An Xhigh suggestion whose model is unavailable still falls back instead of hanging in loading.
 {
   const adapter = startModelTable('xhigh', {
