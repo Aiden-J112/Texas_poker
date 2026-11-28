@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { chromium, errors as playwrightErrors } from 'playwright';
 
 // `npm run check` 里本回归紧接前后端构建之后运行，机器负载高于单独执行时。
 // 单次按钮等待给足余量，避免把「构建后的短暂卡顿」误报成流程失败（与 check-responsive 的 60 秒导航上限同口径）。
@@ -44,7 +44,7 @@ export async function checkReviewScenario({ scenario, urls, output, results, err
         const seats = scenario === 'short-blind-call' ? 2 : 3;
         await page.getByLabel('Seats', { exact: true }).selectOption(String(seats));
         await page.getByLabel('Bots', { exact: true }).selectOption(String(seats - 1));
-        await page.getByLabel('全部设为', { exact: true }).selectOption('simple');
+        await page.getByLabel('全部设为', { exact: true }).selectOption('low');
         const startHand = async name => {
           // Fix deck shuffling only. Animation ids need distinct random values
           // while a hand runs, otherwise this fixture creates duplicate keys.
@@ -63,9 +63,19 @@ export async function checkReviewScenario({ scenario, urls, output, results, err
         const finishHand = async () => {
           const action = page.getByRole('button', { name: /^(Check|Call \d+( \(All-in\))?)$/, exact: true, disabled: false });
           for (let step = 0; step < 12; step++) {
-            await action.or(settlement).first().waitFor({ timeout: ACTION_TIMEOUT_MS });
-            if (await settlement.isVisible()) return;
-            await action.click({ timeout: ACTION_TIMEOUT_MS });
+            const deadline = performance.now() + ACTION_TIMEOUT_MS;
+            for (let remaining = ACTION_TIMEOUT_MS; remaining > 0; remaining = deadline - performance.now()) {
+              await action.or(settlement).first().waitFor({ timeout: remaining });
+              if (await settlement.isVisible()) return;
+              try {
+                // The action can disappear during the click. Check for settlement again
+                // before the automatic deal can make a same-named action available.
+                await action.click({ timeout: Math.min(500, remaining) });
+                break;
+              } catch (error) {
+                if (!(error instanceof playwrightErrors.TimeoutError) || performance.now() >= deadline) throw error;
+              }
+            }
           }
           throw new Error('Timed out completing browser hand');
         };
@@ -110,13 +120,18 @@ export async function checkReviewScenario({ scenario, urls, output, results, err
           assert.match(await page.getByText('Pot:', { exact: true }).locator('..').innerText(), /^Pot:\s*\$650$/);
           await reachable(formedPots.getByText('Side Pot 1: $200', { exact: true }));
           assert.equal(await settlement.count(), 0, 'side pot is visible before settlement');
+          const handNumber = states.at(-1)?.handNumber;
           await page.screenshot({ path: `${output}/${name}-live-pots.png` });
           await finishHand();
           assert.equal(await formedPots.count(), 0, 'the live list gives way to the settlement');
           const payouts = await settlement.getByText(/^\+\$\d+$/).allTextContents();
-          assert.equal(payouts.reduce((sum, payout) => sum + Number(payout.slice(2)), 0), 650);
+          const paid = payouts.reduce((sum, payout) => sum + Number(payout.slice(2)), 0);
+          assert.equal(paid, 650, name);
           if (mode === 'online') {
-            const summary = states.at(-1).showdownSummary;
+            const authority = states.at(-1);
+            assert.equal(authority.handNumber, handNumber, 'settlement belongs to the hand that formed the side pot');
+            const summary = authority.showdownSummary;
+            assert.equal(summary.payouts.reduce((sum, payout) => sum + payout.amount, 0), 650);
             assert.equal(summary.allInPlayerIds.length, 1, 'one all-in player, other two continue betting');
             assert.deepEqual(summary.pots.map(pot => pot.amount), [450, 200]);
             assert.deepEqual(summary.pots.map(pot => pot.eligiblePlayerIds.length), [3, 2]);
