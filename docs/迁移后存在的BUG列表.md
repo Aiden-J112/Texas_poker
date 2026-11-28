@@ -19,6 +19,13 @@
 - 修复：契约抽到 `src/app/online/invite.ts`（`buildInviteUrl`／`parseInviteRoomCode`／`buildSearchWithoutInvite`／`describeInviteJoinError`），读写地址栏的副作用在 `src/app/online/inviteLocation.ts`，`share.ts` 只保留二维码渲染与剪贴板。入座成功后清掉地址栏参数，避免在牌桌上刷新时重复入座；失败时清掉失效邀请但保留房间号，并提示「可以手动输入房间号加入，或向房主索取新邀请链接」。
 - 2026-11-27 验证：`tests/inviteLink.test.ts` 覆盖生成（含已有路径／查询串）、解析（大小写、空白、无关参数、非法字符、长度）、入座后清理与三类失败文案；`npm run check:invite-join` 在真实 WebSocket 上验证邀请直入、刷新与重复打开回原座位、房间不存在／已满／已开局提示，以及普通房主地址仍手动输号加入。真机扫码（iPhone Safari／安卓 Chrome）与无外网场景仍待 [#51](https://github.com/Aiden-J112/Texas_poker/issues/51) 验收。
 
+### 同设备多标签页重复入座（P2，2026-11-28 复审修复）
+
+- **现象**：Chrome 实测同一设备三个标签页依次打开同一邀请，玩家 ID 为 2 → 2 → 5。第二页已恢复原座位，第三页却新占了一个座位。
+- **根因**：同一设备的多个标签页共享 localStorage 里的那一份凭据。第二页重连成功后服务端轮换 `sessionId` 并写回存储，第一页手里的旧凭据随即失效；第一页收到 `session_expired` 时无条件 `forgetSession()` → `clearSavedSession()`，把第二页刚换到的**有效**凭据一起删掉。第三页打开时本机已无凭据，只能走 `join_room` 新占座位。
+- **修复**：凭据清理改为「只清属于本页／本桌的那一份」。`clearSavedSessionIfMatches(session)` 仅在存储里仍是这份凭据时才删；新增 `clearSavedSessionForRoom(code)` 供「这一桌结束」使用，只清本桌、不动同一设备上另一个标签页正在玩的别的房间。`session.ts` 新增 `isSameSession`／`isSessionSuperseded`／`classifySessionExpiry`／`describeSupersededSession`，把「房间已结束优先、被另一页接管、真的失效」三条收尾路径变成可单测的纯函数。组件用 `sessionSentRef` 记住本页发出的凭据，被接管时只清本页内存状态并提示「这个座位已在另一个标签页继续（房间 …）」，不动共享存储；被接管的页面也不再自动用共享凭据重连（否则两个标签页会互相踢座位），只有玩家明确点「加入房间」才回到这一桌。
+- **验证**：`tests/sessionCredential.test.ts` 7 组单测覆盖同凭据判定、只清自己那份、跨房间不误删、房间结束只清本桌、三类收尾分支（含房间结束优先于被接管）、被接管提示与无 `localStorage` 时不抛错；`npm run check:invite-join` 的「三个标签页依次打开」场景断言三页始终同一 `playerId` 且房主侧只有 2 个座位。红绿确认：回退该守卫后场景在第三个标签页超时失败（收不到「已回到原座位」），恢复后通过。
+
 ## 边池浏览器回归偶发读取下一手派彩（#42）
 
 - 2026-11-25 在 `main` 用与 APK 集成分支相同的浏览器预热复现 `single-all-in-side-pot` 的 `20 !== 650`。服务端确认第 2 手派彩 650、第 3 手派彩 20。一次 `Check`／`Call` 点击等待了 10.6 秒，跨过第 2 手结算，命中自动发起的第 3 手里的同名按钮。

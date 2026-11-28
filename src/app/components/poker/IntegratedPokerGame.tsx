@@ -20,7 +20,17 @@ import {
 } from '@/app/ai/config/aiProfiles';
 import { getShowdownDisplayPots, getShowdownDisplayWinnerIds, isShowdownSplitPot } from '@/app/utils/showdownUtils';
 import { createWebSocketTransport } from '@/app/online/transport';
-import { clearSavedSession, loadNickname, loadSavedSession, saveNickname, saveSession, type SavedSession } from '@/app/online/session';
+import {
+  classifySessionExpiry,
+  clearSavedSessionForRoom,
+  clearSavedSessionIfMatches,
+  describeSupersededSession,
+  loadNickname,
+  loadSavedSession,
+  saveNickname,
+  saveSession,
+  type SavedSession
+} from '@/app/online/session';
 import { copyText, renderShareQrCode } from '@/app/online/share';
 import {
   buildInviteUrl,
@@ -619,11 +629,52 @@ export const IntegratedPokerGame: React.FC<{
   } | null>(null);
   const closingRoomRef = useRef(false);
 
-  const forgetSession = useCallback(() => {
+  /**
+   * 本页最近一次从服务端拿到的凭据。
+   *
+   * 座位凭据每次重连都会轮换，同一设备的多个标签页共享 localStorage。清理本机凭据时
+   * 必须知道自己手里的是哪一份，否则会把另一个页面刚换到的有效凭据一并删掉（#56 复审 P2）。
+   */
+  const sessionSentRef = useRef<SavedSession | null>(null);
+  /**
+   * 本页的座位是否已被同一设备的另一个标签页接管。
+   *
+   * 接管发生后，本机存储里那份凭据属于另一个页面。若本页断线重连时又拿它去
+   * `resume_session`，就会把对方踢掉、对方再踢回来，两个标签页互相抢座位。
+   * 因此这里落一个标记：自动重连不再使用共享凭据，只有玩家明确点「加入房间」才回到这一桌。
+   */
+  const seatSupersededRef = useRef(false);
+
+  /**
+   * 忘掉本页的座位，并清掉**这一桌**的凭据。
+   *
+   * 只清这一桌：同一设备的另一个标签页可能正在别的房间，把整份存储删掉等于顺手
+   * 毁掉对方的座位（#56 复审 P2）。`roomToClear` 用于本页还没拿到会话、但服务端
+   * 已明确告知是哪一桌结束的情况。
+   */
+  const forgetSession = useCallback((roomToClear?: string | null) => {
+    const held = sessionRef.current;
     sessionRef.current = null;
+    sessionSentRef.current = null;
     lastRequestRef.current = null;
     closingRoomRef.current = false;
-    clearSavedSession();
+    const room = roomToClear ?? held?.code;
+    if (room) clearSavedSessionForRoom(room);
+    setConnectionNotice(null);
+  }, []);
+
+  /**
+   * 只清除本页发出的那一份凭据。
+   *
+   * 与 `forgetSession` 的区别：这里不假定「本机存储属于我」。当本页的凭据已被另一个
+   * 标签页换走时，存储里那份仍然有效，删掉它等于让下次打开邀请重新占座位。
+   */
+  const forgetOwnSession = useCallback((sent: SavedSession) => {
+    sessionRef.current = null;
+    sessionSentRef.current = null;
+    lastRequestRef.current = null;
+    closingRoomRef.current = false;
+    clearSavedSessionIfMatches(sent);
     setConnectionNotice(null);
   }, []);
 
@@ -685,11 +736,15 @@ export const IntegratedPokerGame: React.FC<{
         // 只向下发凭据的房主恢复会话。
         const joining = pendingJoinRef.current;
         if (joining) joining.sent = true;
-        const saved = sessionRef.current ?? loadSavedSession();
+        // 座位已被另一页接管时，共享凭据不属于本页：自动重连不再抢回来。
+        const saved = seatSupersededRef.current ? null : sessionRef.current ?? loadSavedSession();
         if (joining?.name) transport.send({ type: 'set_name', name: joining.name });
         if (saved?.wsUrl === connectionTarget && (!joining || saved.code === joining.code)) {
+          // 记下本页正在用哪一份凭据：被拒时只清这一份，不碰另一个页面换到的新凭据。
+          sessionSentRef.current = saved;
           transport.send({ type: 'resume_session', code: saved.code, sessionId: saved.sessionId });
         } else if (joining) {
+          sessionSentRef.current = null;
           transport.send({ type: 'join_room', code: joining.code });
         }
       }
@@ -749,6 +804,8 @@ export const IntegratedPokerGame: React.FC<{
             return;
           }
           saveSession(session);
+          // 本页现在持有这一份凭据：之后被拒时据此判断「失效的是我的，还是已被另一页换走」。
+          sessionSentRef.current = session;
           // 邀请已经用掉：清掉地址栏参数，否则玩家在牌桌上刷新会再走一次「按邀请加入」。
           consumeInvite();
           if (message.type === 'session_resumed') {
@@ -762,12 +819,36 @@ export const IntegratedPokerGame: React.FC<{
         case 'session_expired': {
           // 凭据失效（房间结束或主动离桌）：回到大厅并清掉本机会话。
           // 房间已结束与凭据无效要分开说，避免客人对着「凭据已失效」猜怎么继续。
-          forgetSession();
+          //
+          // 例外：同一设备的另一个标签页刚用这个座位重连过，凭据已经轮换。
+          // 这时失效的是本页手里的旧凭据，座位还在，存储里那份仍然有效——
+          // 只清本页，不动共享存储，否则下次打开邀请会重新占一个座位（#56 复审 P2）。
+          const sent = sessionSentRef.current;
+          const stored = loadSavedSession();
+          const roomEnded = message.reason === 'room_ended';
+          const outcome = classifySessionExpiry({ stored, sent, roomEnded });
+          if (outcome.kind === 'room-ended') {
+            // 整张桌都没了：本机属于这一桌的凭据无论归谁都该清，但只清这一桌。
+            forgetSession(message.code);
+          } else if (sent) {
+            // 被另一页接管或凭据真的失效：只清本页发出的那一份。
+            forgetOwnSession(sent);
+          } else {
+            // 本页没有发出过凭据（例如刚打开就被拒）：只清服务端告知的这一桌。
+            forgetSession(message.code);
+          }
+          if (outcome.kind === 'superseded') seatSupersededRef.current = true;
           pendingJoinRef.current = null;
           const invitedCode = consumeInvite();
+          const roomForHint = invitedCode ?? message.code ?? joinCode.trim().toUpperCase();
+          if (outcome.kind === 'superseded') {
+            // 座位被另一页接管：说明情况并保留房间号，玩家可在此页点「加入房间」回来。
+            resetRoom(describeSupersededSession(roomForHint));
+            return;
+          }
           resetRoom(invitedCode
             ? describeInviteJoinError({ kind: 'server', message: message.message }, invitedCode)
-            : message.reason === 'room_ended' ? describeRoomEnd('room_ended') : message.message);
+            : roomEnded ? describeRoomEnd('room_ended') : message.message);
           return;
         }
         case 'pong':
@@ -1132,10 +1213,14 @@ export const IntegratedPokerGame: React.FC<{
       sendMessage({ type: 'set_name', name: nickname.trim() });
       saveNickname(nickname);
     }
+    // 玩家明确点「加入房间」：这是本页重新要回座位的意图，解除「座位已被接管」的封锁。
+    seatSupersededRef.current = false;
     const saved = sessionRef.current ?? loadSavedSession();
     if (saved?.code === code && saved.wsUrl === connectionTarget) {
+      sessionSentRef.current = saved;
       sendMessage({ type: 'resume_session', code, sessionId: saved.sessionId });
     } else {
+      sessionSentRef.current = null;
       sendMessage({ type: 'join_room', code });
     }
   };

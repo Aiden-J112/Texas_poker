@@ -107,33 +107,55 @@ try {
         assert.equal(resumed.playerId, seated.playerId, '刷新后必须回到原座位');
         assert.notEqual(resumed.sessionId, seated.sessionId, '重连凭据每次轮换');
 
-        // 3) 同一台设备重复打开同一邀请（新标签页）：仍回原座位，不产生第二个座位。
-        //    同一座位只能有一条活跃连接，新页面接管后关掉它等于掉线保座，
-        //    所以收尾要回到原页面重连，再开局。
-        const reopened = await guest.context.newPage();
+        // 3) 同一台设备连续打开三个标签页——复审 P2 的复现路径。
+        //    第 2 页接管座位后，第 1 页手里的凭据就轮换过期了。它重连被拒时
+        //    不能删掉共享存储里第 2 页刚换到的新凭据，否则第 3 页会重新占一个座位
+        //    （复现时的玩家 ID：2 → 2 → 5，修复后必须始终是同一个）。
+        const second = await guest.context.newPage();
+        let third: Page | null = null;
         try {
-          await reopened.goto(inviteUrl(base, code));
-          await resumedNotice(reopened);
-          assert.equal((await readSession(reopened))?.playerId, seated.playerId, '重复打开邀请不应产生第二个座位');
+          await second.goto(inviteUrl(base, code));
+          await resumedNotice(second);
+          assert.equal((await readSession(second))?.playerId, seated.playerId, '第二个标签页应回到原座位');
+          // 第 1 页被接管：说明情况，且不能动共享凭据。
+          await guest.page.getByText(/这个座位已在另一个标签页继续/).waitFor();
+
+          third = await guest.context.newPage();
+          await third.goto(inviteUrl(base, code));
+          await resumedNotice(third);
+          assert.equal(
+            (await readSession(third))?.playerId,
+            seated.playerId,
+            '第三个标签页必须回到原座位，而不是新占一个座位'
+          );
+          // 房主侧只能看到房主 + 1 名客人：座位上没有多出第三个人。
+          const roster = await host.page.getByText(/当前玩家：/).textContent();
+          assert.equal(
+            roster?.replace('当前玩家：', '').split(' / ').length,
+            2,
+            `房主侧应只有 2 个座位，实际：${roster}`
+          );
         } finally {
-          await reopened.close();
+          await Promise.all([second.close(), guest.page.close()]);
         }
-        await guest.page.reload();
-        await resumedNotice(guest.page);
+        assert.ok(third);
+        // 收尾用第三个标签页继续：它持有当前有效凭据。
+        await third.reload();
+        await resumedNotice(third);
         await host.page.getByRole('button', { name: 'Start Game' }).and(host.page.locator(':enabled')).waitFor();
         // 4) 同桌打完一手，确认邀请入座的是真实座位而不是只显示了大厅。
         //    谁先行动由牌局决定，因此对两端都等「可点的 Fold」，再由能行动的一端弃牌。
         await host.page.getByRole('button', { name: 'Start Game' }).and(host.page.locator(':enabled')).click();
         const foldable = (page: Page) => page.getByRole('button', { name: 'Fold', exact: true })
           .and(page.locator(':enabled'));
-        const actor = await Promise.any([host.page, guest.page].map(async page => {
+        const actor = await Promise.any([host.page, third].map(async page => {
           await foldable(page).waitFor({ timeout: 20_000 });
           return page;
         }));
         await foldable(actor).click();
         await host.page.getByRole('region', { name: '本手结算' }).waitFor({ timeout: 20_000 });
-        await guest.page.getByRole('region', { name: '本手结算' }).waitFor({ timeout: 20_000 });
-        console.log('PASS invite-seat: 邀请直入、刷新与重复打开都回到同一座位，并同桌打完一手');
+        await third.getByRole('region', { name: '本手结算' }).waitFor({ timeout: 20_000 });
+        console.log('PASS invite-seat: 邀请直入、刷新与三个标签页重复打开都回到同一座位，并同桌打完一手');
       } finally {
         await Promise.all([host.context.close(), guest.context.close()]);
       }
