@@ -49,3 +49,6 @@ android/**/*.keystore
 # 发布构建的校验值记录（每次构建生成，含 SHA-256；不入库）
 output/apk-releases/
 
+# 本地 CFR 教学资料（teach-CFR，不入库）
+teach-cfr/
+
