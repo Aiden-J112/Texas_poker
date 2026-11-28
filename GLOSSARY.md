@@ -78,7 +78,7 @@ _Avoid_: 把归因未确认当作记忆没有生效
 | Xhigh | `xhigh` | Talibus+ | `talibus-plus` | 模型 + 在线搜索 |
 | Max | `max` | Talibus+ 且勾选对手记忆 | `talibus-plus` + `memorySeats[i] = true` | 模型 + 在线搜索 + 对手记忆 |
 
-旧 ID 与旧记忆开关只在输入侧做别名解析（旧 Talibus+ 且开关为真 → Max），输出一律是新 ID。决定与代价见 [ADR 0006](docs/adr/0006-bot-tier-rename.md)。
+旧 ID 与旧记忆开关只在输入侧做别名解析（旧 Talibus+ 且开关为真 → Max），输出一律是新 ID。判断按**归一化前的原始值**：新 ID `xhigh` 配旧开关不会被升级成 Max，否则一个已废弃的字段就能改写用户明确选择的档位。决定与代价见 [ADR 0006](docs/adr/0006-bot-tier-rename.md)。
 
 ## 牌桌反馈
 

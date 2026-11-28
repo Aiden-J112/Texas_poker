@@ -42,8 +42,9 @@ test('旧档位 ID 与旧记忆开关只在输入侧做别名，输出只出新 
   assert.deepEqual(normalizeBotTiers(['talibus-plus', 'talibus-plus'], 2, [true, false]), ['max', 'xhigh']);
   // 记忆开关只对旧 Talibus+ 座位生效，其他旧档位即使带 true 也不升级。
   assert.deepEqual(normalizeBotTiers(['talibus', 'jax'], 2, [true, true]), ['high', 'medium']);
-  // 新档位配旧开关字段时同样按「Xhigh + 开记忆 = Max」解析。
-  assert.deepEqual(normalizeBotTiers(['xhigh'], 1, [true]), ['max']);
+  // 新档位不受旧开关影响：用户明确选的 Xhigh 不能被一个废弃字段改写成 Max。
+  assert.deepEqual(normalizeBotTiers(['xhigh'], 1, [true]), ['xhigh'], 'xhigh + 旧开关仍为 Xhigh');
+  assert.deepEqual(normalizeBotTiers(['xhigh', 'max'], 2, [true, true]), ['xhigh', 'max']);
   // 已是 Max 的座位重复送开关不会再变。
   assert.deepEqual(normalizeBotTiers(['max'], 1, [true]), ['max']);
 });

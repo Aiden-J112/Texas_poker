@@ -59,6 +59,18 @@ export interface AIActionDecision {
 
 export type TalibusFallbackReason = 'unsupported-state' | 'model-unavailable' | 'timeout' | 'invalid-output' | 'engine-rejected' | 'decision-error';
 
+/** 单次模型推理的默认上限；建议的总预算内还要给搜索留出余量。 */
+const DEFAULT_TALIBUS_INFERENCE_TIMEOUT_MS = 3000;
+
+/**
+ * AI 建议的总预算（毫秒）：推理与搜索**共用**这一条截止时间。
+ *
+ * 面板对用户只承诺一个数字，所以它是整条建议链路的上限，不是搜索段的上限。
+ * 与 `DEFAULT_TALIBUS_PLUS_CONFIG.timeLimitMs` 同名同值只是巧合，两者语义不同：
+ * 那个只约束搜索，这个约束「推理 + 搜索」。
+ */
+export const DEFAULT_SUGGESTION_TOTAL_TIMEOUT_MS = 6000;
+
 export interface TalibusDecisionOptions {
   infer?: TalibusInference;
   timeoutMs?: number;
@@ -129,6 +141,14 @@ export interface TalibusSuggestionOptions extends TalibusDecisionOptions {
    * 建议链路**不传**对手记忆，因此 Max 桌也按 Xhigh 计算。
    */
   withSearch?: boolean;
+  /**
+   * 一次建议的**总**时间预算（毫秒），推理与搜索共用。
+   *
+   * 面板对用户承诺的是「最多约 6 秒」这一个数字，所以两段必须共享同一条截止时间：
+   * 推理用掉的时间从搜索的额度里扣，剩余额度不足时搜索直接按超时跳过，
+   * 而不是推理 3 秒 + 搜索 6 秒各算各的。缺省 6 秒；传 `Infinity` 表示不设总预算。
+   */
+  totalTimeoutMs?: number;
   search?: Partial<TalibusSearchConfig>;
   sampleWorld?: TalibusWorldSampler;
   /** 搜索内部的抽样流；与 `random` 分开，便于固定输入复现。 */
@@ -339,13 +359,23 @@ export class AIDecisionService {
     options.signal?.throwIfAborted();
     const startedAt = performance.now();
     const elapsed = () => performance.now() - startedAt;
+    // 推理与搜索共用这一条截止时间：面板只承诺一个总时长，两段不能各算各的。
+    const totalBudgetMs = options.totalTimeoutMs ?? DEFAULT_SUGGESTION_TOTAL_TIMEOUT_MS;
+    const deadline = Number.isFinite(totalBudgetMs)
+      ? startedAt + Math.max(0, totalBudgetMs)
+      : Number.POSITIVE_INFINITY;
+    const remainingMs = () => Math.max(0, deadline - performance.now());
     const fallback = (reason: TalibusFallbackReason): TalibusSuggestionDecision => {
       const jax = tryBotDecision(() => this.decideAction(snapshot, playerId, validActions));
       return jax
         ? { action: jax.action, amount: jax.amount, confidence: jax.confidence, source: 'jax-fallback', reason, durationMs: elapsed() }
         : { action: safeBotAction(validActions), amount: 0, confidence: 0, source: 'safe-fallback', reason, durationMs: elapsed() };
     };
-    const inferred = await this.inferTalibusDistribution(snapshot, playerId, validActions, options);
+    const inferred = await this.inferTalibusDistribution(snapshot, playerId, validActions, {
+      ...options,
+      // 推理不得吃掉搜索的份额：自身上限与剩余总预算取小。
+      timeoutMs: Math.min(options.timeoutMs ?? DEFAULT_TALIBUS_INFERENCE_TIMEOUT_MS, remainingMs())
+    });
     if ('reason' in inferred) return fallback(inferred.reason);
 
     const { distribution } = inferred;
@@ -362,7 +392,7 @@ export class AIDecisionService {
     // 建议的搜索是可选的增强：没开搜索、没有推理入口或已取消时直接返回模型 argmax。
     if (!options.withSearch || !options.infer) return suggestion;
     options.signal?.throwIfAborted();
-    return this.searchSuggestionAction(snapshot, playerId, validActions, suggestion, options, startedAt);
+    return this.searchSuggestionAction(snapshot, playerId, validActions, suggestion, options, startedAt, deadline);
   }
 
   /**
@@ -370,6 +400,9 @@ export class AIDecisionService {
    *
    * 与出牌搜索共用同一套搜索实现，但**不传对手记忆**（建议不读取记忆），
    * 且不改写牌桌状态：结果只用来在模型 argmax 之上比较一次。
+   *
+   * 搜索段的时限被压到「总预算减去推理已用时间」：推理慢就少搜，
+   * 剩余额度不够起一轮时直接按超时跳过，绝不越过总截止时间。
    */
   private async searchSuggestionAction(
     snapshot: GameStateSnapshot,
@@ -377,9 +410,26 @@ export class AIDecisionService {
     validActions: string[],
     suggestion: TalibusSuggestionDecision,
     options: TalibusSuggestionOptions,
-    startedAt: number
+    startedAt: number,
+    deadline: number
   ): Promise<TalibusSuggestionDecision> {
     const originalChoice = { action: suggestion.action, amount: suggestion.amount };
+    const remainingMs = Math.max(0, deadline - performance.now());
+    if (remainingMs <= 0) {
+      // 推理已经用光预算：不再起搜索，按超时跳过并保留模型动作。
+      return {
+        ...suggestion,
+        durationMs: performance.now() - startedAt,
+        search: {
+          status: 'skipped',
+          reason: 'timeout',
+          original: originalChoice,
+          samples: 0,
+          changed: false,
+          durationMs: 0
+        }
+      };
+    }
     let result: TalibusSearchResult;
     try {
       result = await searchTalibusAction({
@@ -390,7 +440,8 @@ export class AIDecisionService {
         infer: options.infer!,
         random: options.searchRandom ?? options.random ?? Math.random,
         signal: options.signal,
-        config: options.search,
+        // 搜索段只拿到总预算的剩余部分：推理慢，搜索就必须短。
+        config: { ...options.search, timeLimitMs: remainingMs },
         sampleWorld: options.sampleWorld,
         worldSeed: options.worldSeed
       });

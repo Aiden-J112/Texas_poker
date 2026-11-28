@@ -207,8 +207,12 @@ export const applySeatCountChange = (
 /**
  * 协议归一化：缺失的座位使用大厅默认值，非法的显式值回退到最低档。
  *
- * 旧客户端的逐座位「对手记忆」开关仍然参与解析：该座位是 `talibus-plus` 且开关为真时
- * 升级成 Max，保证旧客户端开的记忆不会静默丢失。新客户端不再发送这个字段。
+ * 旧客户端的逐座位「对手记忆」开关仍然参与解析，但**只对旧档位 ID** 生效：
+ * 原始值是 `talibus-plus` 且开关为真时升级成 Max，保证旧客户端开的记忆不会静默丢失。
+ *
+ * 判断必须看归一化之前的原始值：新 ID `xhigh` 与旧 ID `talibus-plus` 归一化后都是 `xhigh`，
+ * 若按归一化结果升级，一个已经废弃的输入字段就能把用户明确选择的 Xhigh 改写成 Max。
+ * 新客户端不再发送这个字段。
  */
 export const normalizeBotTiers = (
   value: unknown,
@@ -216,9 +220,10 @@ export const normalizeBotTiers = (
   legacyMemorySeats?: unknown
 ): BotTier[] => Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) => {
   if (!Array.isArray(value) || !(index in value)) return DEFAULT_BOT_TIER;
-  const tier = normalizeBotTier(value[index]);
+  const raw = value[index];
+  const tier = normalizeBotTier(raw);
   const legacyMemory = Array.isArray(legacyMemorySeats) && legacyMemorySeats[index] === true;
-  return legacyMemory && tier === 'xhigh' ? 'max' : tier;
+  return legacyMemory && raw === 'talibus-plus' ? 'max' : tier;
 });
 
 /**

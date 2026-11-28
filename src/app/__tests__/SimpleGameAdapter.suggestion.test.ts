@@ -141,6 +141,44 @@ for (const tier of ['xhigh', 'max'] as const) {
   adapter.dispose();
 }
 
+// 慢推理不得把建议推过面板承诺的总时长：推理与搜索共用同一条截止时间。
+{
+  // 全槽位等概率：模拟里的合法动作集与开局那一刻不同，只给单一槽位会让搜索以
+  // 「分布为空」失败，测不到时间预算。
+  const uniform = () => {
+    const output = new Float32Array(13);
+    output.fill(1 / 13);
+    return output;
+  };
+  // 每次推理固定吃掉 60ms；搜索要跑满 64 轮，不受限时会远超总预算。
+  const slowInfer = () => new Promise<Float32Array>(resolve => {
+    setTimeout(() => resolve(uniform()), 60);
+  });
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: slowInfer },
+    talibusSearch: { rounds: 64, minSamples: 1, batchSize: 1, timeLimitMs: 6000 },
+    suggestionRandom: () => 0.5,
+    suggestionTotalTimeoutMs: 200
+  });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
+  const startedAt = Date.now();
+  assert.equal(adapter.startGame(), true);
+  const ready = await waitFor(
+    () => adapter.getCurrentState(),
+    current => current.humanSuggestion?.status === 'ready',
+    '带总预算的 Xhigh 建议'
+  );
+  const spent = Date.now() - startedAt;
+  // 推理与搜索各自计时时是「60ms 推理 + 最多 6 秒搜索」；共享总预算后必须明显更短。
+  assert(spent < 1500, `建议总耗时 ${spent}ms 应受总预算约束，而不是推理与搜索各算各的`);
+  const search = ready.humanSuggestion!.search;
+  assert(search, '总预算内仍要给出搜索结论');
+  assert(search!.status !== 'failed', `搜索不应因预算被记为失败：${search!.status}/${search!.reason}`);
+  assert(ready.humanValidActions.includes(ready.humanSuggestion!.action!), '建议动作始终合法');
+  adapter.dispose();
+}
+
 // An Xhigh suggestion whose model is unavailable still falls back instead of hanging in loading.
 {
   const adapter = startModelTable('xhigh', {
@@ -323,6 +361,39 @@ for (const scenario of [
   assert.ok(suggestionDraws > 0, '建议用的是自己那条流');
   assert.equal(botDraws, 0, '打开建议面板不得消耗电脑玩家的随机流');
   adapter.dispose();
+}
+
+// 生产默认路径（不注入任何随机源）同样不得触碰全局 Math.random：
+// 发牌与未注入时的 Bot 抽样都走它，建议读一次就等于改了后续发牌与出牌。
+{
+  const original = Math.random;
+  let globalDraws = 0;
+  Math.random = () => {
+    globalDraws += 1;
+    return original();
+  };
+  try {
+    const adapter = new SimpleGameAdapter({
+      stageTransitionDelayMs: 0,
+      talibus: { infer: async () => outputFor({ 2: 1 }) },
+      talibusSearch: { rounds: 1, minSamples: 1, batchSize: 1, timeLimitMs: 1500 }
+    });
+    adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
+    assert.equal(adapter.startGame(), true);
+    // startGame 自己会洗牌，先把这段基线消耗量记下来。
+    const baseline = globalDraws;
+    const ready = await waitFor(
+      () => adapter.getCurrentState(),
+      current => current.humanSuggestion?.status === 'ready',
+      '默认随机流下的 Xhigh 建议'
+    );
+    assert.equal(ready.humanSuggestion?.tier, 'xhigh');
+    assert(ready.humanSuggestion?.search, '默认路径也要带搜索结论');
+    assert.equal(globalDraws, baseline, '建议不得从全局 Math.random 取数');
+    adapter.dispose();
+  } finally {
+    Math.random = original;
+  }
 }
 
 console.log('PASS solo suggestion follows the table tier without blocking play');

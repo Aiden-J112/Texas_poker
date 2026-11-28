@@ -27,7 +27,7 @@ import { runMemoryPairReview } from '../ai/talibus/memoryPairReview';
 import type { TalibusSearchStatus } from '../ai/talibus/search';
 import { hasUsableOpponentMemoryEvidence } from '../ai/talibus/memoryAdjustment';
 import { isMemoryTier, memorySearchContext } from '../ai/talibus/memorySeatPolicy';
-import { createSeededRandom, drawSeed } from '../ai/talibus/seededRandom';
+import { createSeededRandom, drawSeed, seedFromString } from '../ai/talibus/seededRandom';
 import { GameStateManager } from '../services/GameStateManager';
 import { computeShowdownSettlement, type ShowdownSettlement } from '../services/showdownSettlement';
 import type { LocalGameOptions } from '../types/localGameOptions';
@@ -176,7 +176,7 @@ interface PlayerSetup {
   botProfiles?: BotTier[];
   /**
    * 旧版逐座位「对手记忆」开关，仅为兼容旧调用方保留：
-   * 该座位档位解析为 Xhigh 且开关为真时升级成 Max。新代码不需要传。
+   * 该座位**原始值是旧 Talibus+ ID** 且开关为真时升级成 Max。新代码不需要传。
    */
   memorySeats?: boolean[];
 }
@@ -1083,9 +1083,11 @@ export class SimpleGameAdapter {
     controller: AbortController
   ): Promise<void> {
     const withSearch = tierHasSearch(tier);
-    // 建议必须用自己的一条随机流：`options.talibus.random` 同时供电脑玩家出牌抽样，
-    // 让建议去读它会改变后续 Bot 的动作，等于建议写入了牌桌状态。
-    const suggestionRandom = this.options.suggestionRandom ?? Math.random;
+    // 建议必须用自己的一条随机流，且这条流**不能**来自任何共享来源：
+    // `options.talibus.random` 供电脑玩家出牌抽样，全局 `Math.random` 供发牌与电脑默认抽样，
+    // 读其中任何一条都会让「打开建议面板」改变后续发牌或 Bot 动作，等于建议写入了牌桌状态。
+    // 因此缺省时按局面签名派生一条独立流：同局面可复现，且完全不消耗别处的随机数。
+    const suggestionRandom = this.options.suggestionRandom ?? createSeededRandom(seedFromString(signature));
     let next: HumanSuggestion;
     try {
       const decision = await this.suggestionDecisionService.decideSuggestionAction(
@@ -1096,6 +1098,8 @@ export class SimpleGameAdapter {
           ...this.options.talibus,
           random: suggestionRandom,
           signal: controller.signal,
+          // 推理与搜索共用一个总预算：面板只承诺一个时长，两段不能各算各的。
+          totalTimeoutMs: this.options.suggestionTotalTimeoutMs,
           // Xhigh 建议在模型 argmax 之上再做一轮只读搜索；High 只取模型动作。
           withSearch,
           ...(withSearch

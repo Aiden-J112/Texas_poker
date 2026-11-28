@@ -25,6 +25,16 @@ export function seedFrom(...values: readonly number[]): number {
   return hash >>> 0;
 }
 
+/** 把字符串折成一个稳定种子（与 `seedFrom` 同一条 FNV-1a）。 */
+export function seedFromString(value: string): number {
+  let hash = 2166136261 >>> 0;
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index) & 0xff;
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash >>> 0;
+}
+
 /**
  * 从调用方的随机流里抽一个 32 位种子。
  *
