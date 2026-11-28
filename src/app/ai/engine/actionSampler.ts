@@ -39,9 +39,13 @@ export class ActionSampler {
     this.profile = profile;
   }
 
-  makeDecision(context: ActionSamplingContext): ActionDecision {
+  /**
+   * @param random 动作抽样随机流。缺省用 `Math.random`；AI 建议会传入自己的一条，
+   *               避免「打开建议面板」消耗牌局发牌与 Bot 抽样共用的全局随机数。
+   */
+  makeDecision(context: ActionSamplingContext, random: () => number = Math.random): ActionDecision {
     const fallback = context.callAmount > 0 ? 'call' : 'check';
-    const action = this.pickAction(context.distribution, fallback);
+    const action = this.pickAction(context.distribution, fallback, random);
 
     if (action === 'call') {
       return { action: 'call', amount: context.callAmount };
@@ -61,7 +65,7 @@ export class ActionSampler {
     return { action, amount: 0 };
   }
 
-  private pickAction(distribution: Record<string, number>, fallback: string): string {
+  private pickAction(distribution: Record<string, number>, fallback: string, random: () => number): string {
     const entries = Object.entries(distribution).filter(([, value]) => value > 0);
     if (entries.length === 0) {
       return fallback;
@@ -72,7 +76,7 @@ export class ActionSampler {
       return fallback;
     }
 
-    let roll = Math.random() * total;
+    let roll = random() * total;
     for (const [action, value] of entries) {
       roll -= value;
       if (roll <= 0) {

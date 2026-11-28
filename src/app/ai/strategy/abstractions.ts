@@ -21,13 +21,16 @@ export function buildAbstractState(
   gameState: AIGameState,
   callAmount: number,
   equityCalculator: EquityCalculator,
-  estimate?: Pick<AbstractState, 'equity' | 'potOdds'>
+  estimate?: Pick<AbstractState, 'equity' | 'potOdds'>,
+  /** 权益抽样随机流；AI 建议传入自己的一条，避免规则估值消耗全局随机数。 */
+  random: () => number = Math.random
 ): AbstractState {
 
   const equity = estimate?.equity ?? equityCalculator.calculateEquity(
     player.cards,
     gameState.communityCards,
-    gameState.activePlayers - 1
+    gameState.activePlayers - 1,
+    random
   ).equity;
 
   const potOdds = estimate?.potOdds ?? (callAmount === 0 ? 0 : callAmount / (gameState.pot + callAmount));

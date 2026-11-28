@@ -396,4 +396,92 @@ for (const scenario of [
   }
 }
 
+// 规则建议（Medium 桌，同步出结果）同样不得消耗全局 Math.random。
+// 权益模拟默认 600 次抽样、每次抽多张牌，泄漏时一眼就能数出来。
+{
+  const original = Math.random;
+  let globalDraws = 0;
+  Math.random = () => {
+    globalDraws += 1;
+    return original();
+  };
+  try {
+    const adapter = new SimpleGameAdapter({ stageTransitionDelayMs: 0 });
+    adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['medium'] });
+    assert.equal(adapter.startGame(), true);
+    const baseline = globalDraws;
+    const state = adapter.getCurrentState();
+    assert.equal(state.humanSuggestion?.status, 'ready', 'Medium 桌同步给出规则建议');
+    assert.equal(state.humanSuggestion?.source, 'rules');
+    assert(state.humanSuggestion?.action, '规则建议给出具体动作');
+    assert.equal(globalDraws, baseline, '规则建议不得从全局 Math.random 取数');
+    adapter.dispose();
+  } finally {
+    Math.random = original;
+  }
+}
+
+// 模型不可用时的规则回退同样走建议随机流：这是审查实测泄漏 1345 次的路径。
+{
+  const original = Math.random;
+  let globalDraws = 0;
+  Math.random = () => {
+    globalDraws += 1;
+    return original();
+  };
+  try {
+    const adapter = new SimpleGameAdapter({
+      stageTransitionDelayMs: 0,
+      talibus: { infer: async () => { throw new Error('model unavailable'); } },
+      talibusSearch: { timeLimitMs: 1000 }
+    });
+    adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
+    assert.equal(adapter.startGame(), true);
+    const baseline = globalDraws;
+    const state = await waitFor(
+      () => adapter.getCurrentState(),
+      current => current.humanSuggestion?.status === 'fallback',
+      '模型不可用后的规则回退'
+    );
+    assert.equal(state.humanSuggestion?.reason, 'model-unavailable');
+    assert(state.humanSuggestion?.action, '回退也给出具体动作');
+    assert.equal(globalDraws, baseline, '模型回退不得从全局 Math.random 取数');
+    adapter.dispose();
+  } finally {
+    Math.random = original;
+  }
+}
+
+// 调用方设定的更短搜索上限不能被总预算放宽。
+{
+  const uniform = () => {
+    const output = new Float32Array(13);
+    output.fill(1 / 13);
+    return output;
+  };
+  const slowInfer = () => new Promise<Float32Array>(resolve => {
+    setTimeout(() => resolve(uniform()), 40);
+  });
+  const adapter = new SimpleGameAdapter({
+    stageTransitionDelayMs: 0,
+    talibus: { infer: slowInfer },
+    // 搜索上限 25ms 远小于总预算 350ms：应取 25ms，而不是被放宽到剩余的 ~310ms。
+    talibusSearch: { rounds: 512, minSamples: 1, batchSize: 1, timeLimitMs: 25 },
+    suggestionRandom: () => 0.5,
+    suggestionTotalTimeoutMs: 350
+  });
+  adapter.configurePlayers({ seatCount: 2, botCount: 1, botProfiles: ['xhigh'] });
+  const startedAt = Date.now();
+  assert.equal(adapter.startGame(), true);
+  const ready = await waitFor(
+    () => adapter.getCurrentState(),
+    current => current.humanSuggestion?.status === 'ready',
+    '搜索上限更紧时的建议'
+  );
+  const spent = Date.now() - startedAt;
+  assert(spent < 200, `搜索上限 25ms 应被遵守，实际耗时 ${spent}ms`);
+  assert(ready.humanSuggestion?.search, '仍要给出搜索结论');
+  adapter.dispose();
+}
+
 console.log('PASS solo suggestion follows the table tier without blocking play');

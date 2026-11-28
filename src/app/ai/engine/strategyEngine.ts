@@ -38,7 +38,9 @@ export class StrategyEngine {
   generateDecision(
     player: AIPlayerState,
     gameState: AIGameState,
-    equityEstimate?: Pick<AbstractState, 'equity' | 'potOdds'> & { callAmount: number; validActions: string[] }
+    equityEstimate?: Pick<AbstractState, 'equity' | 'potOdds'> & { callAmount: number; validActions: string[] },
+    /** 权益抽样随机流；AI 建议传入自己的一条，避免规则估值消耗全局随机数。 */
+    random: () => number = Math.random
   ): StrategyResult {
     const callAmount = equityEstimate?.callAmount ?? Math.max(0, gameState.currentBet - player.chipsInPot);
     const bigBlind = Math.max(1, gameState.minBet);
@@ -49,7 +51,8 @@ export class StrategyEngine {
       gameState,
       callAmount,
       this.equityCalculator,
-      equityEstimate
+      equityEstimate,
+      random
     );
 
     const handCategory = getHandCategory(

@@ -72,16 +72,22 @@ export class AIManager {
     this.monteCarloSimulator = new MonteCarloSimulator();
   }
 
+  /**
+   * @param random 规则策略的抽样随机流（权益模拟 + 动作采样）。
+   *               AI 建议会传入自己的一条，避免规则估值与回退消耗牌局发牌与 Bot 抽样共用的全局随机数。
+   */
   chooseAction(
     player: AIPlayerState,
     gameState: AIGameState,
-    equityEstimate?: JaxEquityEstimate & { validActions: string[] }
+    equityEstimate?: JaxEquityEstimate & { validActions: string[] },
+    random: () => number = Math.random
   ): AIDecision {
     const boardAnalysis = this.boardAnalyzer.analyzeBoard(gameState.communityCards);
     const handRank = this.handEvaluator.evaluateHand(player.cards, gameState.communityCards);
-    const equityResult = equityEstimate ?? this.equityCalculator.calculateEquity(player.cards, gameState.communityCards);
+    const equityResult = equityEstimate
+      ?? this.equityCalculator.calculateEquity(player.cards, gameState.communityCards, 1, random);
 
-    const strategyResult = this.strategyEngine.generateDecision(player, gameState, equityEstimate);
+    const strategyResult = this.strategyEngine.generateDecision(player, gameState, equityEstimate, random);
     const callAmount = strategyResult.callAmount;
     const minRaiseSize = Math.max(1, gameState.lastRaiseSize || gameState.minBet);
     const maxRaise = Math.max(0, player.chips - callAmount);
@@ -98,7 +104,7 @@ export class AIManager {
       handCategory: strategyResult.handCategory,
       boardTexture: strategyResult.boardTexture,
       style: this.styleProfile
-    });
+    }, random);
 
     const decision = this.integrateDecisions(
       samplerDecision,

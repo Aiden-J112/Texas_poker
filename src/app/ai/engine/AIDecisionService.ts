@@ -366,7 +366,9 @@ export class AIDecisionService {
       : Number.POSITIVE_INFINITY;
     const remainingMs = () => Math.max(0, deadline - performance.now());
     const fallback = (reason: TalibusFallbackReason): TalibusSuggestionDecision => {
-      const jax = tryBotDecision(() => this.decideAction(snapshot, playerId, validActions));
+      // 回退同样属于「建议」：必须用建议自己的随机流，否则模型不可用时
+      // 规则估值会消耗上千次全局随机数，改变后续发牌与 Bot 出牌。
+      const jax = tryBotDecision(() => this.decideAction(snapshot, playerId, validActions, options.random));
       return jax
         ? { action: jax.action, amount: jax.amount, confidence: jax.confidence, source: 'jax-fallback', reason, durationMs: elapsed() }
         : { action: safeBotAction(validActions), amount: 0, confidence: 0, source: 'safe-fallback', reason, durationMs: elapsed() };
@@ -440,8 +442,14 @@ export class AIDecisionService {
         infer: options.infer!,
         random: options.searchRandom ?? options.random ?? Math.random,
         signal: options.signal,
-        // 搜索段只拿到总预算的剩余部分：推理慢，搜索就必须短。
-        config: { ...options.search, timeLimitMs: remainingMs },
+        // 搜索段取「剩余总预算」与「调用方配置的搜索上限」两者较小值：
+        // 既不能让推理慢把搜索拖过总预算，也不能让总预算把调用方设的更紧上限放宽。
+        config: {
+          ...options.search,
+          timeLimitMs: options.search?.timeLimitMs === undefined
+            ? remainingMs
+            : Math.min(remainingMs, options.search.timeLimitMs)
+        },
         sampleWorld: options.sampleWorld,
         worldSeed: options.worldSeed
       });
@@ -519,10 +527,17 @@ export class AIDecisionService {
     return distribution ? { distribution } : { reason: 'invalid-output' };
   }
 
+  /**
+   * 规则策略决策（Low/Medium 出牌与建议、以及所有档位的模型回退）。
+   *
+   * @param random 抽样随机流（权益模拟 + 动作采样）。缺省用 `Math.random`；
+   *               AI 建议传入自己的一条，避免规则估值与回退消耗牌局发牌与 Bot 抽样共用的全局随机数。
+   */
   public decideAction(
     snapshot: GameStateSnapshot,
     playerId: number,
-    validActions: string[]
+    validActions: string[],
+    random: () => number = Math.random
   ): AIActionDecision {
     const adaptiveStyle = this.opponentModel.getAdaptiveStyle(
       this.baseStyle,
@@ -541,9 +556,9 @@ export class AIDecisionService {
 
     const hero = snapshot.players.find(player => player.id === playerId);
     const estimate = hero && this.profileId === 'jax' && this.options.jaxEquity !== 'legacy'
-      ? { ...estimateJaxEquity(snapshot, hero, validActions), validActions }
+      ? { ...estimateJaxEquity(snapshot, hero, validActions, random), validActions }
       : undefined;
-    const raw = this.manager.chooseAction(aiPlayer, aiState, estimate);
+    const raw = this.manager.chooseAction(aiPlayer, aiState, estimate, random);
     if (estimate && this.options.onJaxRangeDecision) {
       try {
         this.options.onJaxRangeDecision({ ...estimate.diagnostics });

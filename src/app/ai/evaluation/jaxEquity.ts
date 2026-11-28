@@ -59,8 +59,12 @@ function makeCumulativeWeights(
   return Number.isFinite(total) && total > 0 ? cumulative : undefined;
 }
 
-function drawWeighted(combos: readonly HoleCombination[], cumulative: Float64Array): HoleCombination {
-  const target = Math.random() * cumulative[cumulative.length - 1];
+function drawWeighted(
+  combos: readonly HoleCombination[],
+  cumulative: Float64Array,
+  random: () => number
+): HoleCombination {
+  const target = random() * cumulative[cumulative.length - 1];
   let low = 0;
   let high = cumulative.length - 1;
   while (low < high) {
@@ -71,11 +75,11 @@ function drawWeighted(combos: readonly HoleCombination[], cumulative: Float64Arr
   return combos[low];
 }
 
-function drawUnused(available: readonly number[], used: Uint8Array): number {
+function drawUnused(available: readonly number[], used: Uint8Array, random: () => number): number {
   // Draw directly from the remaining card count. No rejection loop is needed for uniform cards.
   let remaining = 0;
   for (const card of available) if (!used[card]) remaining++;
-  let index = Math.floor(Math.random() * remaining);
+  let index = Math.floor(random() * remaining);
   for (const card of available) {
     if (!used[card] && index-- === 0) {
       used[card] = 1;
@@ -109,10 +113,17 @@ function contributionLayers(snapshot: GameStateSnapshot, hero: PlayerState, call
   return inheritMatchedPotEligibility(layers, liveIds).filter(layer => layer.eligiblePlayerIds.includes(hero.id));
 }
 
+/**
+ * Jax 范围权益估值。
+ *
+ * @param random 抽样随机流。缺省用 `Math.random`；AI 建议传入自己的一条，
+ *               否则规则建议会消耗上千次全局随机数，改变后续发牌与 Bot 出牌。
+ */
 export function estimateJaxEquity(
   snapshot: GameStateSnapshot,
   hero: PlayerState,
-  validActions: readonly string[]
+  validActions: readonly string[],
+  random: () => number = Math.random
 ): JaxEquityEstimate {
   const start = performance.now();
   const callAmount = validActions.includes('call') ? Math.max(0, Math.min(hero.chips, snapshot.currentBet - hero.chipsInPot)) : 0;
@@ -187,7 +198,7 @@ export function estimateJaxEquity(
       const cumulative = ranges[index];
       if (cumulative) {
         for (let attempt = 0; attempt < COLLISION_RETRIES; attempt++) {
-          const { first, second } = drawWeighted(combos, cumulative);
+          const { first, second } = drawWeighted(combos, cumulative, random);
           if (used[first] || used[second]) continue;
           used[first] = used[second] = 1;
           hands[index] = [first, second];
@@ -195,10 +206,10 @@ export function estimateJaxEquity(
         }
         if (!hands[index]) diagnostics.collisionFallbacks++;
       }
-      hands[index] ??= [drawUnused(available, used), drawUnused(available, used)];
+      hands[index] ??= [drawUnused(available, used, random), drawUnused(available, used, random)];
     }
     const runout = [...knownBoard];
-    while (runout.length < 5) runout.push(drawUnused(available, used));
+    while (runout.length < 5) runout.push(drawUnused(available, used, random));
     const boardCards = runout.map(card => solverCards[card]);
     const heroHand = pokersolver.Hand.solve([solverCards[knownCards[0]!], solverCards[knownCards[1]!], ...boardCards]);
     const solved = hands.map(hand => pokersolver.Hand.solve([solverCards[hand[0]], solverCards[hand[1]], ...boardCards]));

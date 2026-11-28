@@ -1034,7 +1034,14 @@ export class SimpleGameAdapter {
       if (!this.currentSetup.aiConfig) {
         this.suggestionDecisionService.setProfile(getRuleProfileId(tier));
       }
-      const decision = this.suggestionDecisionService.decideAction(snapshot, this.humanPlayerId, validActions);
+      // 规则建议同样要隔离随机源：权益模拟与动作采样会抽取上千次随机数，
+      // 读全局 Math.random 就等于「打开建议面板」改变了后续发牌与 Bot 出牌。
+      const decision = this.suggestionDecisionService.decideAction(
+        snapshot,
+        this.humanPlayerId,
+        validActions,
+        this.suggestionRandom(signature)
+      );
       this.suggestion = {
         status: 'ready',
         tier,
@@ -1074,6 +1081,20 @@ export class SimpleGameAdapter {
     void this.requestModelSuggestion(tier, snapshot, validActions, signature, epoch, controller);
   }
 
+  /**
+   * 建议专用随机流：注入值优先，否则按局面签名派生。
+   *
+   * 这条流绝不能来自任何共享来源：`options.talibus.random` 供电脑玩家出牌抽样，
+   * 全局 `Math.random` 供发牌与电脑默认抽样；读其中任何一条都会让「打开建议面板」
+   * 改变后续发牌或 Bot 动作，等于建议写入了牌桌状态。
+   *
+   * 规则建议（Low/Medium）与模型建议、模型回退都走它，所以它按签名派生而不是共用一条，
+   * 同一个局面可复现，跨局面又自然不同。
+   */
+  private suggestionRandom(signature: string): () => number {
+    return this.options.suggestionRandom ?? createSeededRandom(seedFromString(signature));
+  }
+
   private async requestModelSuggestion(
     tier: BotTier,
     snapshot: ReturnType<GameStateManager['getSnapshot']>,
@@ -1083,11 +1104,7 @@ export class SimpleGameAdapter {
     controller: AbortController
   ): Promise<void> {
     const withSearch = tierHasSearch(tier);
-    // 建议必须用自己的一条随机流，且这条流**不能**来自任何共享来源：
-    // `options.talibus.random` 供电脑玩家出牌抽样，全局 `Math.random` 供发牌与电脑默认抽样，
-    // 读其中任何一条都会让「打开建议面板」改变后续发牌或 Bot 动作，等于建议写入了牌桌状态。
-    // 因此缺省时按局面签名派生一条独立流：同局面可复现，且完全不消耗别处的随机数。
-    const suggestionRandom = this.options.suggestionRandom ?? createSeededRandom(seedFromString(signature));
+    const suggestionRandom = this.suggestionRandom(signature);
     let next: HumanSuggestion;
     try {
       const decision = await this.suggestionDecisionService.decideSuggestionAction(

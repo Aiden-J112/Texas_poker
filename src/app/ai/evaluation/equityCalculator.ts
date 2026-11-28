@@ -31,10 +31,15 @@ export class EquityCalculator {
   // =========================
   // 主接口
   // =========================
+  /**
+   * @param random 抽样随机流。缺省用 `Math.random`；AI 建议会传入自己的一条流，
+   *               避免规则估值顺手消耗牌局发牌与 Bot 抽样共用的全局随机数。
+   */
   calculateEquity(
     holeCards: AICard[],
     communityCards: AICard[],
-    opponents: number = 1
+    opponents: number = 1,
+    random: () => number = Math.random
   ): EquityResult {
 
     let wins = 0;
@@ -49,14 +54,14 @@ export class EquityCalculator {
       // 发对手牌
       const opponentHands: AICard[][] = [];
       for (let o = 0; o < opponents; o++) {
-        opponentHands.push(this.drawRandomCards(deck, 2));
+        opponentHands.push(this.drawRandomCards(deck, 2, random));
       }
 
       // 补全公共牌
       const remainingBoardCount = 5 - communityCards.length;
       const fullBoard = [
         ...communityCards,
-        ...this.drawRandomCards(deck, remainingBoardCount)
+        ...this.drawRandomCards(deck, remainingBoardCount, random)
       ];
 
       // 评估玩家
@@ -125,11 +130,11 @@ export class EquityCalculator {
   // =========================
   // 抽随机牌（不会重复）
   // =========================
-  private drawRandomCards(deck: AICard[], count: number): AICard[] {
+  private drawRandomCards(deck: AICard[], count: number, random: () => number): AICard[] {
     const drawn: AICard[] = [];
 
     for (let i = 0; i < count; i++) {
-      const index = Math.floor(Math.random() * deck.length);
+      const index = Math.floor(random() * deck.length);
       drawn.push(deck[index]);
       deck.splice(index, 1);
     }
