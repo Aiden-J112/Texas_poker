@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
@@ -67,6 +67,13 @@ async function hostRoom(page: Page, url: string, options: { bots?: number; seats
   return hosted.code;
 }
 
+/** 房主侧的座位数：只数「当前玩家：」后面的名字，不看提示文案。 */
+async function seatCountOnHost(page: Page): Promise<number> {
+  const roster = await page.getByText(/当前玩家：/).textContent();
+  const names = (roster ?? '').replace('当前玩家：', '').trim();
+  return names && names !== '等待加入' ? names.split(' / ').length : 0;
+}
+
 try {
   await new Promise<void>(resolve => poker.server.listen(0, '127.0.0.1', resolve));
   const address = poker.server.address();
@@ -129,12 +136,7 @@ try {
             '第三个标签页必须回到原座位，而不是新占一个座位'
           );
           // 房主侧只能看到房主 + 1 名客人：座位上没有多出第三个人。
-          const roster = await host.page.getByText(/当前玩家：/).textContent();
-          assert.equal(
-            roster?.replace('当前玩家：', '').split(' / ').length,
-            2,
-            `房主侧应只有 2 个座位，实际：${roster}`
-          );
+          assert.equal(await seatCountOnHost(host.page), 2, '房主侧应只有 2 个座位');
         } finally {
           await Promise.all([second.close(), guest.page.close()]);
         }
@@ -161,7 +163,70 @@ try {
       }
     }
 
-    // 5) 房间不存在：给出可继续操作的提示，手动加入入口仍在。
+    // 5) 回执延迟顺序（复审 P2）：第二页已被服务端接管，但它的 `session_resumed`
+    //    还没送达、新凭据尚未写回本机时，第一页就被拒。此时存储里仍是旧凭据——
+    //    如果据此删除，第二页即将写回的那一份就没了，第三页会新占一个座位。
+    //    做法：拦下第二页的 `session_resumed` 暂不转发，等第一页先被拒，再放行。
+    {
+      const host = await openDevice(browser, errors);
+      const guest = await openDevice(browser, errors);
+      let releaseResume: (() => void) | null = null;
+      try {
+        const code = await hostRoom(host.page, base, { bots: 0 });
+        await guest.page.goto(inviteUrl(base, code));
+        await roomHeading(guest.page, code).waitFor();
+        const seated = await readSession(guest.page);
+        assert.ok(seated);
+
+        const second = await guest.context.newPage();
+        try {
+          // 只拦这一页：把它的 session_resumed 扣在手里。
+          await second.routeWebSocket(/\/ws$/, ws => {
+            const server = ws.connectToServer();
+            ws.onMessage(message => server.send(message));
+            server.onMessage(message => {
+              const parsed = JSON.parse(message.toString());
+              if (parsed.type === 'session_resumed') {
+                // 服务端已经接管座位，但客户端还没拿到新凭据。
+                releaseResume = () => ws.send(message);
+                return;
+              }
+              ws.send(message);
+            });
+          });
+          await second.goto(inviteUrl(base, code));
+          // 第一页此刻被拒：它手里的旧凭据已因第二页接管而轮换。
+          await guest.page.getByText(/重连凭据已失效|已在另一个标签页继续/).waitFor({ timeout: 20_000 });
+          // 关键断言：第二页还没写回新凭据，但旧凭据不能被删掉。
+          assert.equal(
+            (await readSession(second))?.sessionId,
+            seated.sessionId,
+            '回执延迟期间本机存储应仍是旧凭据（新凭据还没写回）'
+          );
+          // 放行回执：第二页写入新凭据。
+          assert.ok(releaseResume, '应当拦到第二页的 session_resumed');
+          releaseResume!();
+          await resumedNotice(second);
+          // 第三页必须回到原座位，而不是新占一个。
+          const third = await guest.context.newPage();
+          try {
+            await third.goto(inviteUrl(base, code));
+            await resumedNotice(third);
+            assert.equal((await readSession(third))?.playerId, seated.playerId, '回执延迟后第三页仍须回到原座位');
+            assert.equal(await seatCountOnHost(host.page), 2, '回执延迟后房主侧仍只有 2 个座位');
+          } finally {
+            await third.close();
+          }
+          console.log('PASS invite-resume-race: 恢复回执延迟时，后续标签页仍回到同一座位');
+        } finally {
+          await second.close();
+        }
+      } finally {
+        await Promise.all([host.context.close(), guest.context.close()]);
+      }
+    }
+
+    // 6) 房间不存在：给出可继续操作的提示，手动加入入口仍在。
     {
       const guest = await openDevice(browser, errors);
       try {
@@ -179,7 +244,7 @@ try {
       }
     }
 
-    // 6) 房间已满与已开局：两种原因要分开说，且都能换新邀请。
+    // 7) 房间已满与已开局：两种原因要分开说，且都能换新邀请。
     {
       const host = await openDevice(browser, errors);
       const first = await openDevice(browser, errors);
@@ -216,7 +281,7 @@ try {
       }
     }
 
-    // 7) 普通房主网页地址不带邀请：仍手动输号加入，行为不变。
+    // 8) 普通房主网页地址不带邀请：仍手动输号加入，行为不变。
     {
       const host = await openDevice(browser, errors);
       const guest = await openDevice(browser, errors);

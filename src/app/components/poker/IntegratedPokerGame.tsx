@@ -24,6 +24,7 @@ import {
   classifySessionExpiry,
   clearSavedSessionForRoom,
   clearSavedSessionIfMatches,
+  describeStaleSession,
   describeSupersededSession,
   loadNickname,
   loadSavedSession,
@@ -561,7 +562,7 @@ export const IntegratedPokerGame: React.FC<{
    * 回到大厅：房间相关的一切都复位，包括座位数、电脑数量、档位与逐座位记忆开关。
    * 否则退出上一桌后再建房会带入上一桌的设置（包括别人桌上的记忆开关）。
    */
-  const resetRoom = useCallback((message: string | null = null) => {
+  const resetRoom = useCallback((message: string | null = null, options: { keepJoinCode?: boolean } = {}) => {
     resetChips();
     setRoomCode(null);
     setRoomPlayers([]);
@@ -581,7 +582,8 @@ export const IntegratedPokerGame: React.FC<{
     if (entryIntent) {
       pendingJoinRef.current = null;
       setConnectionTarget(null);
-      if (!spentInvite) setJoinCode('');
+      // 提示语让玩家「点加入房间」时，房间号必须还在输入框里，否则会先被拦一次（#56 复审 P3）。
+      if (!spentInvite && !options.keepJoinCode) setJoinCode('');
       setDiscoveredRooms([]);
       setDiscoveryStatus(null);
       discoveryRequestRef.current++;
@@ -646,37 +648,32 @@ export const IntegratedPokerGame: React.FC<{
   const seatSupersededRef = useRef(false);
 
   /**
-   * 忘掉本页的座位，并清掉**这一桌**的凭据。
+   * 只清本页的内存状态，**不动**本机存储。
    *
-   * 只清这一桌：同一设备的另一个标签页可能正在别的房间，把整份存储删掉等于顺手
-   * 毁掉对方的座位（#56 复审 P2）。`roomToClear` 用于本页还没拿到会话、但服务端
-   * 已明确告知是哪一桌结束的情况。
+   * 用于「凭据被拒，但无法证明座位已消失」：同一座位的另一条连接刚接手时，
+   * 新凭据可能还没写回存储，此时删掉存储就等于把对方那份一起清掉（#56 复审 P2）。
    */
-  const forgetSession = useCallback((roomToClear?: string | null) => {
-    const held = sessionRef.current;
+  const forgetLocalOnly = useCallback(() => {
     sessionRef.current = null;
     sessionSentRef.current = null;
     lastRequestRef.current = null;
     closingRoomRef.current = false;
-    const room = roomToClear ?? held?.code;
-    if (room) clearSavedSessionForRoom(room);
     setConnectionNotice(null);
   }, []);
 
   /**
-   * 只清除本页发出的那一份凭据。
+   * 忘掉本页的座位，并清掉**这一桌**的凭据。
    *
-   * 与 `forgetSession` 的区别：这里不假定「本机存储属于我」。当本页的凭据已被另一个
-   * 标签页换走时，存储里那份仍然有效，删掉它等于让下次打开邀请重新占座位。
+   * 只清这一桌：同一设备的另一个标签页可能正在别的房间，把整份存储删掉等于顺手
+   * 毁掉对方的座位（#56 复审 P2）。房间号会被不同房主重复使用，所以连房主地址一起核对（P3）。
+   * `roomToClear` 用于本页还没拿到会话、但服务端已明确告知是哪一桌结束的情况。
    */
-  const forgetOwnSession = useCallback((sent: SavedSession) => {
-    sessionRef.current = null;
-    sessionSentRef.current = null;
-    lastRequestRef.current = null;
-    closingRoomRef.current = false;
-    clearSavedSessionIfMatches(sent);
-    setConnectionNotice(null);
-  }, []);
+  const forgetSession = useCallback((roomToClear?: Pick<SavedSession, 'code' | 'wsUrl'> | null) => {
+    const held = sessionRef.current;
+    forgetLocalOnly();
+    const room = roomToClear ?? held;
+    if (room) clearSavedSessionForRoom(room);
+  }, [forgetLocalOnly]);
 
   const stopLanHost = useCallback((message?: string) => {
     if (!lanHostInfoRef.current) return;
@@ -828,22 +825,28 @@ export const IntegratedPokerGame: React.FC<{
           const roomEnded = message.reason === 'room_ended';
           const outcome = classifySessionExpiry({ stored, sent, roomEnded });
           if (outcome.kind === 'room-ended') {
-            // 整张桌都没了：本机属于这一桌的凭据无论归谁都该清，但只清这一桌。
-            forgetSession(message.code);
-          } else if (sent) {
-            // 被另一页接管或凭据真的失效：只清本页发出的那一份。
-            forgetOwnSession(sent);
+            // 整张桌都没了：本机属于这一桌的凭据无论归谁都该清，但只清这一桌（连房主地址一起核对）。
+            forgetSession({ code: message.code, wsUrl: connectionTarget ?? undefined });
           } else {
-            // 本页没有发出过凭据（例如刚打开就被拒）：只清服务端告知的这一桌。
-            forgetSession(message.code);
+            // 座位可能还在：同一座位的另一条连接刚接手时凭据会轮换，新凭据也许还没写回存储。
+            // 这时一律不动本机存储，只清本页内存——删了就可能把对方那份一起清掉，
+            // 下一次打开邀请会新占一个座位（#56 复审 P2，回执延迟顺序）。
+            forgetLocalOnly();
+            seatSupersededRef.current = true;
           }
-          if (outcome.kind === 'superseded') seatSupersededRef.current = true;
           pendingJoinRef.current = null;
           const invitedCode = consumeInvite();
           const roomForHint = invitedCode ?? message.code ?? joinCode.trim().toUpperCase();
+          // 房间号要留在输入框里：提示语让玩家点「加入房间」，输入框空着会先被拦一次（#56 复审 P3）。
+          if (roomForHint) setJoinCode(roomForHint);
           if (outcome.kind === 'superseded') {
             // 座位被另一页接管：说明情况并保留房间号，玩家可在此页点「加入房间」回来。
-            resetRoom(describeSupersededSession(roomForHint));
+            resetRoom(describeSupersededSession(roomForHint), { keepJoinCode: true });
+            return;
+          }
+          if (outcome.kind === 'stale') {
+            // 无法证明座位已消失：提示可能已在别处继续，并保留凭据等它收敛。
+            resetRoom(describeStaleSession(roomForHint), { keepJoinCode: true });
             return;
           }
           resetRoom(invitedCode

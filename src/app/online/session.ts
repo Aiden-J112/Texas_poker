@@ -18,20 +18,28 @@ export interface SavedSession {
 }
 
 /**
- * 一份凭据的身份：房间号 + 凭据本身。
+ * 一份凭据的身份：房间号 + 房主地址 + 凭据本身。
  *
  * 座位凭据每次重连都会轮换，所以「同一个座位」在存储里可能已经换成了新凭据。
- * 判断两个凭据是否同一次入座时只看这两项，不看昵称、地址等非身份字段。
+ * 房主地址也要参与身份判断：不同房主可能恰好生成同一个房间号，
+ * 只按房间号比较会把两桌的凭据混为一谈（#56 复审 P3）。
  */
-export type SessionIdentity = Pick<SavedSession, 'code' | 'sessionId'>;
+export type SessionIdentity = Pick<SavedSession, 'code' | 'sessionId' | 'wsUrl'>;
 
-/** 两份凭据是否指向同一次入座（同房间、同凭据）。 */
+/**
+ * 两台设备的房主地址是否指向同一个房主。
+ *
+ * 地址可能缺省（电脑版联机服务不记录），缺省时不做判断，退化为只比房间号。
+ */
+const isSameHost = (left?: string, right?: string): boolean => !left || !right || left === right;
+
+/** 两份凭据是否指向同一次入座（同房主、同房间、同凭据）。 */
 export const isSameSession = (
   left: SessionIdentity | null | undefined,
   right: SessionIdentity | null | undefined
 ): boolean => {
   if (!left || !right) return false;
-  return left.code === right.code && left.sessionId === right.sessionId;
+  return isSameHost(left.wsUrl, right.wsUrl) && left.code === right.code && left.sessionId === right.sessionId;
 };
 
 /**
@@ -46,24 +54,28 @@ export const isSessionSuperseded = (
   sent: SessionIdentity | null | undefined
 ): boolean => {
   if (!stored || !sent) return false;
-  return stored.code === sent.code && !isSameSession(stored, sent);
+  return isSameHost(stored.wsUrl, sent.wsUrl) && stored.code === sent.code && !isSameSession(stored, sent);
 };
 
 /**
  * 凭据被服务端拒绝后，本机该怎么收尾。
  *
- * 三种情况必须分开，否则会把另一个页面仍在用的凭据删掉（#56 复审 P2）：
- * - `room-ended`：整张桌都没了，本机这一份无论归谁都该清；
- * - `superseded`：座位还在，只是被同一设备的另一个标签页接手了，本页只清自己；
- * - `expired`：凭据真的失效（座位已销毁、被踢），清掉本机这份。
+ * 关键约束：`invalid_session` 无法证明座位已经消失。服务端只比对凭据，而同一座位的
+ * 新连接会把凭据轮换掉——本页被拒完全可能只是「同一设备的另一个标签页刚接手」。
+ * 一旦据此删除共享存储，另一个标签页还没写回的新凭据就丢了，下一次打开邀请会新占一个座位。
+ * 所以只有确认「这一桌没了」才清凭据，其余情况一律保留，让存储自己收敛到最新凭据。
+ *
+ * - `room-ended`：整张桌都没了，本机属于这一桌的凭据无论归谁都该清；
+ * - `superseded`：存储里已经是另一页换到的新凭据，座位还在，本页只清自己；
+ * - `stale`：存储里仍是本页发出的那一份，座位可能还在（被别处接手）也可能真没了，保留凭据。
  */
 export type SessionExpiryOutcome =
   /** 房间已结束：清掉本机属于这一桌的凭据。 */
   | { kind: 'room-ended' }
   /** 座位被同一设备的另一页接管：只清本页，不动共享存储。 */
   | { kind: 'superseded' }
-  /** 凭据真的失效：清掉本页发出的那一份。 */
-  | { kind: 'expired' };
+  /** 本页凭据被拒，但存储里仍是这一份：保留凭据，等它收敛。 */
+  | { kind: 'stale' };
 
 /**
  * 判定 `session_expired` 该走哪条收尾路径。
@@ -78,7 +90,7 @@ export const classifySessionExpiry = (input: {
 }): SessionExpiryOutcome => {
   if (input.roomEnded) return { kind: 'room-ended' };
   if (isSessionSuperseded(input.stored, input.sent)) return { kind: 'superseded' };
-  return { kind: 'expired' };
+  return { kind: 'stale' };
 };
 
 /** 「座位已在别处继续」的提示；保留回到这一桌与换桌两条出路。 */
@@ -86,6 +98,19 @@ export const describeSupersededSession = (roomCode: string): string => {
   const room = roomCode.trim();
   const where = room ? `（房间 ${room}）` : '';
   return `这个座位已在另一个标签页继续${where}，本页不再占用。`
+    + '刷新本页或点「加入房间」可以回到这一桌；想换桌请用房主的新邀请链接。';
+};
+
+/**
+ * 「凭据被拒、但座位可能还在」的提示。
+ *
+ * 不能断言座位已消失：同一座位的另一条连接刚接手时，凭据就会轮换，
+ * 而本页手里的旧凭据还没被换掉。因此说清「可能已在别处继续」，并给出可操作的出路。
+ */
+export const describeStaleSession = (roomCode: string): string => {
+  const room = roomCode.trim();
+  const where = room ? `（房间 ${room}）` : '';
+  return `重连凭据已失效${where}，座位可能已在另一个标签页继续。`
     + '刷新本页或点「加入房间」可以回到这一桌；想换桌请用房主的新邀请链接。';
 };
 
@@ -151,14 +176,15 @@ export const clearSavedSessionIfMatches = (ifMatches: SessionIdentity): boolean 
  * 清除属于某一桌的凭据。
  *
  * 用于「这一桌结束了」：只清本机记着的那一桌，不动同一设备上另一个标签页正在玩的
- * 别的房间。返回是否真的删除了。
+ * 别的房间。房间号可能被不同房主重复使用，因此房主地址也要对上（#56 复审 P3）。
+ * 返回是否真的删除了。
  */
-export const clearSavedSessionForRoom = (roomCode: string): boolean => {
+export const clearSavedSessionForRoom = (room: Pick<SessionIdentity, 'code' | 'wsUrl'>): boolean => {
   try {
     const storage = safeStorage();
     if (!storage) return false;
     const stored = loadSavedSession();
-    if (!stored || stored.code !== roomCode) return false;
+    if (!stored || stored.code !== room.code || !isSameHost(stored.wsUrl, room.wsUrl)) return false;
     storage.removeItem(STORAGE_KEY);
     return true;
   } catch {

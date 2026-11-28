@@ -23,8 +23,9 @@
 
 - **现象**：Chrome 实测同一设备三个标签页依次打开同一邀请，玩家 ID 为 2 → 2 → 5。第二页已恢复原座位，第三页却新占了一个座位。
 - **根因**：同一设备的多个标签页共享 localStorage 里的那一份凭据。第二页重连成功后服务端轮换 `sessionId` 并写回存储，第一页手里的旧凭据随即失效；第一页收到 `session_expired` 时无条件 `forgetSession()` → `clearSavedSession()`，把第二页刚换到的**有效**凭据一起删掉。第三页打开时本机已无凭据，只能走 `join_room` 新占座位。
-- **修复**：凭据清理改为「只清属于本页／本桌的那一份」。`clearSavedSessionIfMatches(session)` 仅在存储里仍是这份凭据时才删；新增 `clearSavedSessionForRoom(code)` 供「这一桌结束」使用，只清本桌、不动同一设备上另一个标签页正在玩的别的房间。`session.ts` 新增 `isSameSession`／`isSessionSuperseded`／`classifySessionExpiry`／`describeSupersededSession`，把「房间已结束优先、被另一页接管、真的失效」三条收尾路径变成可单测的纯函数。组件用 `sessionSentRef` 记住本页发出的凭据，被接管时只清本页内存状态并提示「这个座位已在另一个标签页继续（房间 …）」，不动共享存储；被接管的页面也不再自动用共享凭据重连（否则两个标签页会互相踢座位），只有玩家明确点「加入房间」才回到这一桌。
-- **验证**：`tests/sessionCredential.test.ts` 7 组单测覆盖同凭据判定、只清自己那份、跨房间不误删、房间结束只清本桌、三类收尾分支（含房间结束优先于被接管）、被接管提示与无 `localStorage` 时不抛错；`npm run check:invite-join` 的「三个标签页依次打开」场景断言三页始终同一 `playerId` 且房主侧只有 2 个座位。红绿确认：回退该守卫后场景在第三个标签页超时失败（收不到「已回到原座位」），恢复后通过。
+- **修复**：凭据清理改为「只清能证明属于本页／本桌的那一份」。`clearSavedSessionIfMatches(session)` 仅在存储里仍是这份凭据时才删；`clearSavedSessionForRoom({ code, wsUrl })` 供「这一桌结束」使用，只清本桌、不动同一设备上另一桌的凭据，且房间号相同但房主地址不同的不认（不同房主可能生成同一个房间号）。`session.ts` 新增 `isSameSession`／`isSessionSuperseded`／`classifySessionExpiry`／`describeSupersededSession`／`describeStaleSession`，把收尾路径变成可单测的纯函数。组件用 `sessionSentRef` 记住本页发出的凭据，被接管时只清本页内存状态并提示，不动共享存储；被接管的页面也不再自动用共享凭据重连（否则两个标签页会互相踢座位），只有玩家明确点「加入房间」才回到这一桌。
+- **第二轮复审（回执延迟顺序）**：`invalid_session` 无法证明座位已消失——服务端只比对凭据，而同一座位的新连接会把凭据轮换掉。若第二页已被服务端接管、它的 `session_resumed` 还没送达、新凭据尚未写回本机，第一页先被拒时存储里仍是旧凭据，此时删除就等于删掉第二页即将写回的那一份，第三页照样新占座位。因此收尾改为三分支：`room-ended` 才清本桌凭据；`superseded`（存储里已是另一页的新凭据）只清本页；`stale`（存储里仍是本页发出的那份）**一律不删**，只清本页内存并提示「重连凭据已失效，座位可能已在另一个标签页继续」。房间号在提示与输入框里都保留，点「加入房间」不会被空输入框拦下。
+- **验证**：`tests/sessionCredential.test.ts` 8 组单测覆盖同凭据判定（含房主地址）、只清自己那份、跨房间不误删、房间结束只清本桌且认房主地址、三类收尾分支（含房间结束优先于被接管）、两种提示文案与无 `localStorage` 时不抛错；`npm run check:invite-join` 新增 `invite-resume-race` 场景，用 `routeWebSocket` 扣住第二页的 `session_resumed`，在第一页被拒之后才放行，断言存储里仍是旧凭据、第三页仍回原座位、房主侧只有 2 个座位。红绿确认：回退「stale 不删」后该场景在第二页收不到「已回到原座位」而失败，恢复后通过。
 
 ## 边池浏览器回归偶发读取下一手派彩（#42）
 
