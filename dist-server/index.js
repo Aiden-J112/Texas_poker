@@ -863,9 +863,19 @@ var defaultConfig = {
 };
 
 // src/app/ai/config/aiProfiles.ts
-var BOT_PROFILE_ORDER = ["simple", "jax", "talibus", "talibus-plus"];
-var DEFAULT_FIRST_BOT_PROFILE = "talibus";
-var getRuleProfileId = (profileId) => profileId === "talibus" || profileId === "talibus-plus" ? "jax" : profileId;
+var BOT_TIER_ORDER = ["low", "medium", "high", "xhigh", "max"];
+var DEFAULT_BOT_TIER = "xhigh";
+var LEGACY_BOT_TIER_ALIASES = {
+  simple: "low",
+  jax: "medium",
+  talibus: "high",
+  "talibus-plus": "xhigh"
+};
+var tierRank = (tier) => BOT_TIER_ORDER.indexOf(tier);
+var isBotTier = (value) => typeof value === "string" && BOT_TIER_ORDER.includes(value);
+var tierHasSearch = (tier) => tier === "xhigh" || tier === "max";
+var tierUsesModel = (tier) => tierRank(tier) >= tierRank("high");
+var getRuleProfileId = (tier) => tier === "low" ? "simple" : "jax";
 var simpleConfig = {
   ...defaultConfig
 };
@@ -920,22 +930,20 @@ var AI_PROFILES = {
   }
 };
 var normalizeProfileId = (value) => value === "jax" ? "jax" : "simple";
-var normalizeBotProfileId = (value) => value === "talibus" || value === "talibus-plus" ? value : normalizeProfileId(value);
-var getStrongestBotProfile = (profiles, fallback = "simple") => profiles.reduce(
-  (strongest, profile) => BOT_PROFILE_ORDER.indexOf(profile) > BOT_PROFILE_ORDER.indexOf(strongest) ? profile : strongest,
-  fallback
-);
-var resizeBotProfiles = (profiles, botCount) => {
-  const count = Math.max(0, Math.floor(botCount));
-  const next = (profiles ?? []).slice(0, count).map((profile) => normalizeBotProfileId(profile));
-  while (next.length < count) {
-    next.push(next.length === 0 ? DEFAULT_FIRST_BOT_PROFILE : getStrongestBotProfile(next));
+var normalizeBotTier = (value) => {
+  if (isBotTier(value)) return value;
+  if (typeof value === "string" && Object.prototype.hasOwnProperty.call(LEGACY_BOT_TIER_ALIASES, value)) {
+    return LEGACY_BOT_TIER_ALIASES[value];
   }
-  return next;
+  return "low";
 };
-var normalizeBotProfiles = (value, botCount) => Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) => normalizeBotProfileId(
-  Array.isArray(value) && typeof value[index] === "string" ? value[index] : void 0
-));
+var normalizeBotTiers = (value, botCount, legacyMemorySeats) => Array.from({ length: Math.max(0, Math.floor(botCount)) }, (_, index) => {
+  if (!Array.isArray(value) || !(index in value)) return DEFAULT_BOT_TIER;
+  const raw = value[index];
+  const tier = normalizeBotTier(raw);
+  const legacyMemory = Array.isArray(legacyMemorySeats) && legacyMemorySeats[index] === true;
+  return legacyMemory && raw === "talibus-plus" ? "max" : tier;
+});
 var getAIProfile = (profileId) => {
   const profile = AI_PROFILES[profileId];
   return {
@@ -1060,7 +1068,11 @@ var EquityCalculator = class {
   // =========================
   // 主接口
   // =========================
-  calculateEquity(holeCards, communityCards, opponents = 1) {
+  /**
+   * @param random 抽样随机流。缺省用 `Math.random`；AI 建议会传入自己的一条流，
+   *               避免规则估值顺手消耗牌局发牌与 Bot 抽样共用的全局随机数。
+   */
+  calculateEquity(holeCards, communityCards, opponents = 1, random = Math.random) {
     let wins = 0;
     let ties = 0;
     for (let i = 0; i < this.simulations; i++) {
@@ -1068,12 +1080,12 @@ var EquityCalculator = class {
       const deck2 = this.buildDeckExcluding(knownCards);
       const opponentHands = [];
       for (let o = 0; o < opponents; o++) {
-        opponentHands.push(this.drawRandomCards(deck2, 2));
+        opponentHands.push(this.drawRandomCards(deck2, 2, random));
       }
       const remainingBoardCount = 5 - communityCards.length;
       const fullBoard = [
         ...communityCards,
-        ...this.drawRandomCards(deck2, remainingBoardCount)
+        ...this.drawRandomCards(deck2, remainingBoardCount, random)
       ];
       const playerHand = this.solveWithPokerSolver(holeCards, fullBoard);
       let playerBeaten = false;
@@ -1127,10 +1139,10 @@ var EquityCalculator = class {
   // =========================
   // 抽随机牌（不会重复）
   // =========================
-  drawRandomCards(deck2, count) {
+  drawRandomCards(deck2, count, random) {
     const drawn = [];
     for (let i = 0; i < count; i++) {
-      const index = Math.floor(Math.random() * deck2.length);
+      const index = Math.floor(random() * deck2.length);
       drawn.push(deck2[index]);
       deck2.splice(index, 1);
     }
@@ -1161,11 +1173,12 @@ var EquityCalculator = class {
 var { Hand: SolverHand } = pokersolver;
 
 // src/app/ai/strategy/abstractions.ts
-function buildAbstractState(player, gameState, callAmount, equityCalculator, estimate) {
+function buildAbstractState(player, gameState, callAmount, equityCalculator, estimate, random = Math.random) {
   const equity = estimate?.equity ?? equityCalculator.calculateEquity(
     player.cards,
     gameState.communityCards,
-    gameState.activePlayers - 1
+    gameState.activePlayers - 1,
+    random
   ).equity;
   const potOdds = estimate?.potOdds ?? (callAmount === 0 ? 0 : callAmount / (gameState.pot + callAmount));
   const spr = gameState.pot > 0 ? player.chips / gameState.pot : 0;
@@ -1473,7 +1486,7 @@ var StrategyEngine = class {
     this.profile = profile;
     this.style = profile.style;
   }
-  generateDecision(player, gameState, equityEstimate) {
+  generateDecision(player, gameState, equityEstimate, random = Math.random) {
     const callAmount = equityEstimate?.callAmount ?? Math.max(0, gameState.currentBet - player.chipsInPot);
     const bigBlind = Math.max(1, gameState.minBet);
     const validActions = equityEstimate?.validActions ?? this.getValidActions(player, gameState);
@@ -1482,7 +1495,8 @@ var StrategyEngine = class {
       gameState,
       callAmount,
       this.equityCalculator,
-      equityEstimate
+      equityEstimate,
+      random
     );
     const handCategory = getHandCategory(
       abstractState.equity,
@@ -1859,9 +1873,13 @@ var ActionSampler = class {
   setProfile(profile) {
     this.profile = profile;
   }
-  makeDecision(context) {
+  /**
+   * @param random 动作抽样随机流。缺省用 `Math.random`；AI 建议会传入自己的一条，
+   *               避免「打开建议面板」消耗牌局发牌与 Bot 抽样共用的全局随机数。
+   */
+  makeDecision(context, random = Math.random) {
     const fallback = context.callAmount > 0 ? "call" : "check";
-    const action = this.pickAction(context.distribution, fallback);
+    const action = this.pickAction(context.distribution, fallback, random);
     if (action === "call") {
       return { action: "call", amount: context.callAmount };
     }
@@ -1877,7 +1895,7 @@ var ActionSampler = class {
     }
     return { action, amount: 0 };
   }
-  pickAction(distribution, fallback) {
+  pickAction(distribution, fallback, random) {
     const entries = Object.entries(distribution).filter(([, value]) => value > 0);
     if (entries.length === 0) {
       return fallback;
@@ -1886,7 +1904,7 @@ var ActionSampler = class {
     if (total <= 0) {
       return fallback;
     }
-    let roll = Math.random() * total;
+    let roll = random() * total;
     for (const [action, value] of entries) {
       roll -= value;
       if (roll <= 0) {
@@ -2143,11 +2161,15 @@ var AIManager = class {
     this.boardAnalyzer = new BoardAnalyzer();
     this.monteCarloSimulator = new MonteCarloSimulator();
   }
-  chooseAction(player, gameState, equityEstimate) {
+  /**
+   * @param random 规则策略的抽样随机流（权益模拟 + 动作采样）。
+   *               AI 建议会传入自己的一条，避免规则估值与回退消耗牌局发牌与 Bot 抽样共用的全局随机数。
+   */
+  chooseAction(player, gameState, equityEstimate, random = Math.random) {
     const boardAnalysis = this.boardAnalyzer.analyzeBoard(gameState.communityCards);
     const handRank = this.handEvaluator.evaluateHand(player.cards, gameState.communityCards);
-    const equityResult = equityEstimate ?? this.equityCalculator.calculateEquity(player.cards, gameState.communityCards);
-    const strategyResult = this.strategyEngine.generateDecision(player, gameState, equityEstimate);
+    const equityResult = equityEstimate ?? this.equityCalculator.calculateEquity(player.cards, gameState.communityCards, 1, random);
+    const strategyResult = this.strategyEngine.generateDecision(player, gameState, equityEstimate, random);
     const callAmount = strategyResult.callAmount;
     const minRaiseSize = Math.max(1, gameState.lastRaiseSize || gameState.minBet);
     const maxRaise = Math.max(0, player.chips - callAmount);
@@ -2163,7 +2185,7 @@ var AIManager = class {
       handCategory: strategyResult.handCategory,
       boardTexture: strategyResult.boardTexture,
       style: this.styleProfile
-    });
+    }, random);
     const decision = this.integrateDecisions(
       samplerDecision,
       handRank,
@@ -2502,8 +2524,8 @@ function makeCumulativeWeights(combos, evidence, boards, position) {
   });
   return Number.isFinite(total) && total > 0 ? cumulative : void 0;
 }
-function drawWeighted(combos, cumulative) {
-  const target = Math.random() * cumulative[cumulative.length - 1];
+function drawWeighted(combos, cumulative, random) {
+  const target = random() * cumulative[cumulative.length - 1];
   let low = 0;
   let high = cumulative.length - 1;
   while (low < high) {
@@ -2513,10 +2535,10 @@ function drawWeighted(combos, cumulative) {
   }
   return combos[low];
 }
-function drawUnused(available, used) {
+function drawUnused(available, used, random) {
   let remaining = 0;
   for (const card of available) if (!used[card]) remaining++;
-  let index = Math.floor(Math.random() * remaining);
+  let index = Math.floor(random() * remaining);
   for (const card of available) {
     if (!used[card] && index-- === 0) {
       used[card] = 1;
@@ -2545,7 +2567,7 @@ function contributionLayers(snapshot, hero, callAmount) {
   const liveIds = snapshot.players.filter((player) => player.inGame && player.isActive).map((player) => player.id);
   return inheritMatchedPotEligibility(layers, liveIds).filter((layer) => layer.eligiblePlayerIds.includes(hero.id));
 }
-function estimateJaxEquity(snapshot, hero, validActions) {
+function estimateJaxEquity(snapshot, hero, validActions, random = Math.random) {
   const start = performance.now();
   const callAmount = validActions.includes("call") ? Math.max(0, Math.min(hero.chips, snapshot.currentBet - hero.chipsInPot)) : 0;
   const opponents = snapshot.players.filter((player) => player.id !== hero.id && player.inGame && player.isActive);
@@ -2615,7 +2637,7 @@ function estimateJaxEquity(snapshot, hero, validActions) {
       const cumulative = ranges[index];
       if (cumulative) {
         for (let attempt = 0; attempt < COLLISION_RETRIES; attempt++) {
-          const { first, second } = drawWeighted(combos, cumulative);
+          const { first, second } = drawWeighted(combos, cumulative, random);
           if (used[first] || used[second]) continue;
           used[first] = used[second] = 1;
           hands[index] = [first, second];
@@ -2623,10 +2645,10 @@ function estimateJaxEquity(snapshot, hero, validActions) {
         }
         if (!hands[index]) diagnostics.collisionFallbacks++;
       }
-      hands[index] ?? (hands[index] = [drawUnused(available, used), drawUnused(available, used)]);
+      hands[index] ?? (hands[index] = [drawUnused(available, used, random), drawUnused(available, used, random)]);
     }
     const runout = [...knownBoard];
-    while (runout.length < 5) runout.push(drawUnused(available, used));
+    while (runout.length < 5) runout.push(drawUnused(available, used, random));
     const boardCards = runout.map((card) => solverCards[card]);
     const heroHand = pokersolver2.Hand.solve([solverCards[knownCards[0]], solverCards[knownCards[1]], ...boardCards]);
     const solved = hands.map((hand) => pokersolver2.Hand.solve([solverCards[hand[0]], solverCards[hand[1]], ...boardCards]));
@@ -4167,6 +4189,8 @@ function applyTalibusAction(proposed, validActions, execute, decideJax, startedA
 }
 
 // src/app/ai/engine/AIDecisionService.ts
+var DEFAULT_TALIBUS_INFERENCE_TIMEOUT_MS = 3e3;
+var DEFAULT_SUGGESTION_TOTAL_TIMEOUT_MS = 6e3;
 var AIDecisionService = class _AIDecisionService {
   constructor(config = defaultConfig, humanPlayerId = 0, options = {}) {
     this.options = options;
@@ -4314,21 +4338,108 @@ var AIDecisionService = class _AIDecisionService {
     options.signal?.throwIfAborted();
     const startedAt = performance.now();
     const elapsed = () => performance.now() - startedAt;
+    const totalBudgetMs = options.totalTimeoutMs ?? DEFAULT_SUGGESTION_TOTAL_TIMEOUT_MS;
+    const deadline = Number.isFinite(totalBudgetMs) ? startedAt + Math.max(0, totalBudgetMs) : Number.POSITIVE_INFINITY;
+    const inferenceBudgetMs = options.timeoutMs ?? DEFAULT_TALIBUS_INFERENCE_TIMEOUT_MS;
+    const inferenceDeadline = Number.isFinite(inferenceBudgetMs) ? Math.min(deadline, startedAt + Math.max(0, inferenceBudgetMs)) : deadline;
     const fallback = (reason) => {
-      const jax = tryBotDecision(() => this.decideAction(snapshot, playerId, validActions));
+      const jax = tryBotDecision(() => this.decideAction(snapshot, playerId, validActions, options.random));
       return jax ? { action: jax.action, amount: jax.amount, confidence: jax.confidence, source: "jax-fallback", reason, durationMs: elapsed() } : { action: safeBotAction(validActions), amount: 0, confidence: 0, source: "safe-fallback", reason, durationMs: elapsed() };
     };
-    const inferred = await this.inferTalibusDistribution(snapshot, playerId, validActions, options);
+    if (performance.now() >= inferenceDeadline) return fallback("timeout");
+    const inferred = await this.inferTalibusDistribution(snapshot, playerId, validActions, {
+      ...options,
+      // 推理不得吃掉搜索的份额：自身上限与剩余总预算取小。
+      timeoutMs: Math.max(0, inferenceDeadline - performance.now())
+    });
+    if (performance.now() >= inferenceDeadline) return fallback("timeout");
     if ("reason" in inferred) return fallback(inferred.reason);
     const { distribution } = inferred;
     const best = distribution.reduce((chosen, candidate) => candidate.probability > chosen.probability ? candidate : chosen);
-    return {
+    const suggestion = {
       action: best.action,
       amount: best.amount,
       confidence: best.probability,
       source: "talibus",
       distribution,
       durationMs: elapsed()
+    };
+    if (!options.withSearch || !options.infer) return suggestion;
+    options.signal?.throwIfAborted();
+    return this.searchSuggestionAction(snapshot, playerId, validActions, suggestion, options, startedAt, deadline);
+  }
+  /**
+   * Xhigh 档建议的只读搜索。
+   *
+   * 与出牌搜索共用同一套搜索实现，但**不传对手记忆**（建议不读取记忆），
+   * 且不改写牌桌状态：结果只用来在模型 argmax 之上比较一次。
+   *
+   * 搜索段的时限被压到「总预算减去推理已用时间」：推理慢就少搜，
+   * 剩余额度不够起一轮时直接按超时跳过，绝不越过总截止时间。
+   */
+  async searchSuggestionAction(snapshot, playerId, validActions, suggestion, options, startedAt, deadline) {
+    const originalChoice = { action: suggestion.action, amount: suggestion.amount };
+    const remainingMs = Math.max(0, deadline - performance.now());
+    if (remainingMs <= 0) {
+      return {
+        ...suggestion,
+        durationMs: performance.now() - startedAt,
+        search: {
+          status: "skipped",
+          reason: "timeout",
+          original: originalChoice,
+          samples: 0,
+          changed: false,
+          durationMs: 0
+        }
+      };
+    }
+    let result;
+    try {
+      result = await searchTalibusAction({
+        snapshot,
+        playerId,
+        validActions,
+        original: originalChoice,
+        infer: options.infer,
+        random: options.searchRandom ?? options.random ?? Math.random,
+        signal: options.signal,
+        // 搜索段取「剩余总预算」与「调用方配置的搜索上限」两者较小值：
+        // 既不能让推理慢把搜索拖过总预算，也不能让总预算把调用方设的更紧上限放宽。
+        config: {
+          ...options.search,
+          timeLimitMs: options.search?.timeLimitMs === void 0 ? remainingMs : Math.min(remainingMs, options.search.timeLimitMs)
+        },
+        sampleWorld: options.sampleWorld,
+        worldSeed: options.worldSeed
+      });
+    } catch {
+      result = {
+        status: "failed",
+        reason: "decision-error",
+        action: originalChoice,
+        original: originalChoice,
+        changed: false,
+        samples: 0,
+        durationMs: performance.now() - startedAt
+      };
+    }
+    const search = this.buildTalibusSearchMetadata(result);
+    const durationMs = performance.now() - startedAt;
+    if (result.changed && !this.isLegalSearchChoice(result.action, snapshot, playerId, validActions)) {
+      return {
+        ...suggestion,
+        durationMs,
+        search: { ...search, status: "failed", reason: "engine-rejected", changed: false }
+      };
+    }
+    if (!result.changed) return { ...suggestion, durationMs, search };
+    return {
+      ...suggestion,
+      action: result.action.action,
+      amount: result.action.amount,
+      durationMs,
+      search
     };
   }
   async inferTalibusDistribution(snapshot, playerId, validActions, options) {
@@ -4360,7 +4471,13 @@ var AIDecisionService = class _AIDecisionService {
     const distribution = getTalibusDistribution(output, encoded.actions);
     return distribution ? { distribution } : { reason: "invalid-output" };
   }
-  decideAction(snapshot, playerId, validActions) {
+  /**
+   * 规则策略决策（Low/Medium 出牌与建议、以及所有档位的模型回退）。
+   *
+   * @param random 抽样随机流（权益模拟 + 动作采样）。缺省用 `Math.random`；
+   *               AI 建议传入自己的一条，避免规则估值与回退消耗牌局发牌与 Bot 抽样共用的全局随机数。
+   */
+  decideAction(snapshot, playerId, validActions, random = Math.random) {
     const adaptiveStyle = this.opponentModel.getAdaptiveStyle(
       this.baseStyle,
       playerId,
@@ -4375,8 +4492,8 @@ var AIDecisionService = class _AIDecisionService {
       return { action: "check", amount: 0, confidence: 0, reasoning: "Missing player state.", insights: mergedInsights };
     }
     const hero = snapshot.players.find((player) => player.id === playerId);
-    const estimate = hero && this.profileId === "jax" && this.options.jaxEquity !== "legacy" ? { ...estimateJaxEquity(snapshot, hero, validActions), validActions } : void 0;
-    const raw = this.manager.chooseAction(aiPlayer, aiState, estimate);
+    const estimate = hero && this.profileId === "jax" && this.options.jaxEquity !== "legacy" ? { ...estimateJaxEquity(snapshot, hero, validActions, random), validActions } : void 0;
+    const raw = this.manager.chooseAction(aiPlayer, aiState, estimate, random);
     if (estimate && this.options.onJaxRangeDecision) {
       try {
         this.options.onJaxRangeDecision({ ...estimate.diagnostics });
@@ -4563,12 +4680,8 @@ function recordPublicAction(memory, args) {
 }
 
 // src/app/ai/talibus/memorySeatPolicy.ts
-function normalizeMemorySeatsForProfiles(seats, profiles) {
-  return profiles.map((profile, index) => profile === "talibus-plus" && Array.isArray(seats) && seats[index] === true);
-}
-function isMemoryEnabledForSlot(seats, botProfile, slotIndex) {
-  if (botProfile !== "talibus-plus") return false;
-  return slotIndex >= 0 && seats[slotIndex] === true;
+function isMemoryTier(tier) {
+  return tier === "max";
 }
 function memorySearchContext(snapshot, currentHand) {
   return { opponentMemory: snapshot, currentHand };
@@ -4655,8 +4768,7 @@ var createPokerHub = (options = {}) => {
         name: `Bot ${i + 1}`,
         isAI: true,
         seatIndex,
-        botProfile: room.botProfiles[i],
-        memoryEnabled: room.memorySeats[i] === true
+        botProfile: room.botProfiles[i]
       });
       seatIndex += 1;
     }
@@ -4665,11 +4777,7 @@ var createPokerHub = (options = {}) => {
   const getBotSlotForPlayer = (room, playerId) => room.botPlayerIds.indexOf(playerId);
   const getBotProfileForPlayer = (room, playerId) => {
     const slotIndex = getBotSlotForPlayer(room, playerId);
-    return slotIndex >= 0 ? room.botProfiles[slotIndex] ?? "simple" : "simple";
-  };
-  const isMemoryEnabledForPlayer = (room, playerId) => {
-    const slot = getBotSlotForPlayer(room, playerId);
-    return slot >= 0 && isMemoryEnabledForSlot(room.memorySeats, room.botProfiles[slot] ?? "simple", slot);
+    return slotIndex >= 0 ? room.botProfiles[slotIndex] ?? "low" : "low";
   };
   const buildRoomState = (room) => {
     const players = room.game ? Array.from(room.seatIndexByPlayerId.entries()).filter(([id]) => !room.departedPlayerIds.has(id)).map(([playerId, seatIndex]) => {
@@ -4682,7 +4790,6 @@ var createPokerHub = (options = {}) => {
         isAI,
         seatIndex,
         botProfile: isAI ? getBotProfileForPlayer(room, playerId) : void 0,
-        memoryEnabled: isAI ? isMemoryEnabledForPlayer(room, playerId) : void 0,
         isDisconnected: isAI ? void 0 : room.sittingOutPlayerIds.has(playerId)
       };
     }) : getRoomSeatAssignments(room);
@@ -4693,7 +4800,6 @@ var createPokerHub = (options = {}) => {
       seatCount: room.seatCount,
       botCount: room.botCount,
       botProfiles: [...room.botProfiles],
-      memorySeats: [...room.memorySeats],
       players,
       awaitingHost: room.hostGrace?.isPaused === true,
       awaitingHostDeadline: room.hostGrace?.deadline ?? null
@@ -4805,6 +4911,8 @@ var createPokerHub = (options = {}) => {
       return null;
     }
     const snapshot = room.game.getSnapshot();
+    const actions = snapshot.publicHand?.actions;
+    const lastAction = actions?.[actions.length - 1];
     const canSeeHand = (id) => id === viewerId || room.publicHandPlayerIds.has(id);
     const viewer = snapshot.players.find((player) => player.id === viewerId);
     const amountToCall = Math.max(0, (snapshot.currentBet || 0) - (viewer?.chipsInPot || 0));
@@ -4826,8 +4934,8 @@ var createPokerHub = (options = {}) => {
       return room.game?.getValidActions(viewerId).length > 0;
     })();
     const humanValidActions = canHumanAct ? (() => {
-      const actions = room.game?.getValidActions(viewerId) ?? [];
-      return actions.includes("fold") ? actions : [...actions, "fold"];
+      const actions2 = room.game?.getValidActions(viewerId) ?? [];
+      return actions2.includes("fold") ? actions2 : [...actions2, "fold"];
     })() : [];
     const players = snapshot.players.map((player) => {
       const seatIndex = room.seatIndexByPlayerId.get(player.id) ?? 0;
@@ -4847,8 +4955,7 @@ var createPokerHub = (options = {}) => {
         isAI: player.isAI ?? false,
         position: player.position || `Seat ${seatIndex + 1}`,
         seatIndex,
-        botProfile: player.isAI ? getBotProfileForPlayer(room, player.id) : void 0,
-        memoryEnabled: player.isAI ? isMemoryEnabledForPlayer(room, player.id) : void 0
+        botProfile: player.isAI ? getBotProfileForPlayer(room, player.id) : void 0
       };
     });
     const currentPlayer = snapshot.players[snapshot.currentPlayerIndex];
@@ -4871,7 +4978,8 @@ var createPokerHub = (options = {}) => {
       lastRaiseSize: snapshot.lastRaiseSize,
       currentPlayerIndex: snapshot.currentPlayerIndex,
       currentPlayerId: currentPlayer?.id ?? null,
-      actionIndex: snapshot.publicHand?.actions.length ?? 0,
+      actionIndex: actions?.length ?? 0,
+      lastContribution: lastAction && lastAction.amount > 0 ? { playerId: lastAction.playerId, amount: lastAction.amount } : void 0,
       amountToCall,
       blinds: snapshot.blinds,
       potBreakdown: room.game.getPotBreakdown(),
@@ -4879,7 +4987,6 @@ var createPokerHub = (options = {}) => {
       canHumanAct,
       humanValidActions,
       botProfiles: [...room.botProfiles],
-      memorySeats: [...room.memorySeats],
       showdownWinnerId,
       showdownReason,
       awaitingHost: room.hostGrace?.isPaused === true,
@@ -4904,7 +5011,6 @@ var createPokerHub = (options = {}) => {
         seatCount: room.seatCount,
         botCount: room.botCount,
         botProfiles: [...room.botProfiles],
-        memorySeats: [...room.memorySeats],
         serverTime,
         state
       };
@@ -5176,9 +5282,8 @@ var createPokerHub = (options = {}) => {
     };
     const startedAt = performance.now();
     const botProfile = getBotProfileForPlayer(room, playerId);
-    const isTalibusPlus = botProfile === "talibus-plus";
-    const memoryEnabled = isMemoryEnabledForPlayer(room, playerId);
-    const memorySnapshot = memoryEnabled ? room.opponentMemory.getSnapshot() : null;
+    const hasSearch = tierHasSearch(botProfile);
+    const memorySnapshot = isMemoryTier(botProfile) ? room.opponentMemory.getSnapshot() : null;
     const memoryEvidence = memorySnapshot !== null && hasUsableOpponentMemoryEvidence(memorySnapshot, {
       searcherId: playerId,
       phases: usableMemoryPhases(state.state),
@@ -5187,7 +5292,7 @@ var createPokerHub = (options = {}) => {
     });
     let turnSeed;
     const decide = async () => {
-      if (!isTalibusPlus) {
+      if (!hasSearch) {
         return service.decideBotAction(snapshot, playerId, validActions, {
           infer: options.infer,
           ...options.talibus,
@@ -5261,7 +5366,7 @@ var createPokerHub = (options = {}) => {
         return;
       }
       const botProfile = getBotProfileForPlayer(room, currentPlayer.id);
-      if ((botProfile === "talibus" || botProfile === "talibus-plus") && !options.decideBotAction) {
+      if (tierUsesModel(botProfile) && !options.decideBotAction) {
         const validActions = room.game.getValidActions(currentPlayer.id);
         if (validActions.length > 0) {
           void runTalibusTurn(room, room.game, currentPlayer.id, validActions).catch(() => {
@@ -5270,7 +5375,7 @@ var createPokerHub = (options = {}) => {
           return;
         }
       }
-      if (botProfile === "jax" && !options.decideBotAction) {
+      if (botProfile === "medium" && !options.decideBotAction) {
         scheduleJaxTurn(room, room.game, currentPlayer.id);
         return;
       }
@@ -5452,6 +5557,7 @@ var createPokerHub = (options = {}) => {
     room.joinOrder = room.joinOrder.filter((id) => id !== playerId);
     room.sittingOutPlayerIds.delete(playerId);
     room.sessions.delete(playerId);
+    room.unacknowledgedResumeCredentials.delete(playerId);
     room.seatNames.delete(playerId);
   };
   const applyLeaveToCurrentHand = (room, playerId) => {
@@ -5611,15 +5717,13 @@ var createPokerHub = (options = {}) => {
         }
         const seatCount = normalizeSeatCount(payload.seatCount);
         const botCount = normalizeBotCount(seatCount, payload.botCount);
-        const botProfiles = payload.botProfiles === void 0 ? resizeBotProfiles(void 0, botCount) : normalizeBotProfiles(payload.botProfiles, botCount);
-        const memorySeats = normalizeMemorySeatsForProfiles(payload.memorySeats, botProfiles);
+        const botProfiles = normalizeBotTiers(payload.botProfiles, botCount, payload.memorySeats);
         const room = {
           code,
           hostId: connection.id,
           seatCount,
           botCount,
           botProfiles,
-          memorySeats,
           // 新房间从空记忆开始；房间关闭后随对象一起丢弃。
           opponentMemory: new OpponentMemory(),
           memoryHandNumber: 0,
@@ -5640,6 +5744,7 @@ var createPokerHub = (options = {}) => {
           sittingOutPlayerIds: /* @__PURE__ */ new Set(),
           handledRequestIds: /* @__PURE__ */ new Set(),
           sessions: /* @__PURE__ */ new Map(),
+          unacknowledgedResumeCredentials: /* @__PURE__ */ new Map(),
           seatNames: /* @__PURE__ */ new Map(),
           botPlayerIds: [],
           lastDealerId: null,
@@ -5662,8 +5767,7 @@ var createPokerHub = (options = {}) => {
           hostId: room.hostId,
           seatCount: room.seatCount,
           botCount: room.botCount,
-          botProfiles: [...room.botProfiles],
-          memorySeats: [...room.memorySeats]
+          botProfiles: [...room.botProfiles]
         };
         send(connection, joinedPayload);
         broadcastRoom(room, buildRoomState(room));
@@ -5709,8 +5813,7 @@ var createPokerHub = (options = {}) => {
           hostId: room.hostId,
           seatCount: room.seatCount,
           botCount: room.botCount,
-          botProfiles: [...room.botProfiles],
-          memorySeats: [...room.memorySeats]
+          botProfiles: [...room.botProfiles]
         };
         send(connection, joinedPayload);
         broadcastRoom(room, buildRoomState(room));
@@ -5754,26 +5857,18 @@ var createPokerHub = (options = {}) => {
           sendError(connection, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u5EA7\u4F4D\u4E0E\u53C2\u4E0E\u540D\u5355\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
           return;
         }
-        const botProfiles = normalizeBotProfiles(
+        const botProfiles = normalizeBotTiers(
           payload.botProfiles !== void 0 ? payload.botProfiles : room.botProfiles,
-          botCount
+          botCount,
+          payload.memorySeats
         );
-        if (room.game && botProfiles.some((profile, index) => profile !== room.botProfiles[index])) {
+        if (room.game && botProfiles.some((tier, index) => tier !== room.botProfiles[index])) {
           sendError(connection, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u7535\u8111\u73A9\u5BB6\u6863\u4F4D\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
-          return;
-        }
-        const memorySeats = normalizeMemorySeatsForProfiles(
-          payload.memorySeats !== void 0 ? payload.memorySeats : [],
-          botProfiles
-        );
-        if (room.game && memorySeats.some((enabled, index) => enabled !== room.memorySeats[index])) {
-          sendError(connection, "\u672C\u684C\u5DF2\u5F00\u59CB\uFF0C\u7535\u8111\u73A9\u5BB6\u5BF9\u624B\u8BB0\u5FC6\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u8FD4\u56DE\u5927\u5385\u91CD\u65B0\u5EFA\u623F\u3002");
           return;
         }
         room.seatCount = seatCount;
         room.botCount = botCount;
         room.botProfiles = botProfiles;
-        room.memorySeats = memorySeats;
         broadcastRoom(room, buildRoomState(room));
         return;
       }
@@ -5836,6 +5931,13 @@ var createPokerHub = (options = {}) => {
         handleResumeSession(connection, payload);
         return;
       }
+      case "ack_session": {
+        const room = connection.roomCode ? rooms.get(connection.roomCode) : void 0;
+        if (room?.connections.get(connection.id) === connection && connection.sessionId && payload.sessionId === connection.sessionId) {
+          room.unacknowledgedResumeCredentials.delete(connection.id);
+        }
+        return;
+      }
       case "ping": {
         send(connection, { type: "pong" });
         return;
@@ -5876,7 +5978,7 @@ var createPokerHub = (options = {}) => {
     if (!payload.sessionId) return expired("\u672C\u673A\u6CA1\u6709\u4FDD\u5B58\u7684\u91CD\u8FDE\u51ED\u636E\uFF0C\u8BF7\u8BA9\u623F\u4E3B\u91CD\u65B0\u9080\u8BF7\u3002");
     const room = rooms.get(code);
     if (!room) return expired("\u623F\u95F4\u5DF2\u7ED3\u675F\uFF0C\u8BF7\u8BA9\u623F\u4E3B\u91CD\u65B0\u5EFA\u623F\u3002", "room_ended");
-    const seatedId = room.joinOrder.find((id) => room.sessions.get(id) === payload.sessionId);
+    const seatedId = room.joinOrder.find((id) => room.sessions.get(id) === payload.sessionId || !room.connections.has(id) && room.unacknowledgedResumeCredentials.get(id) === payload.sessionId);
     if (seatedId === void 0) return expired("\u91CD\u8FDE\u51ED\u636E\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u52A0\u5165\u3002");
     if (seatedId === room.hostId && !room.hostGrace) {
       return expired("\u623F\u4E3B\u4F1A\u8BDD\u65E0\u6CD5\u91CD\u8FDE\uFF0C\u8BF7\u91CD\u65B0\u5EFA\u623F\u3002");
@@ -5898,10 +6000,12 @@ var createPokerHub = (options = {}) => {
     connection.sessionId = sessionId;
     room.connections.set(seatedId, connection);
     room.sessions.set(seatedId, sessionId);
+    room.unacknowledgedResumeCredentials.set(seatedId, payload.sessionId);
     room.sittingOutPlayerIds.delete(seatedId);
     room.departedPlayerIds.delete(seatedId);
     const payloadOut = {
       type: "session_resumed",
+      requiresCredentialAck: true,
       code: room.code,
       playerId: seatedId,
       membershipId: connection.membershipId,
@@ -5909,8 +6013,7 @@ var createPokerHub = (options = {}) => {
       hostId: room.hostId,
       seatCount: room.seatCount,
       botCount: room.botCount,
-      botProfiles: [...room.botProfiles],
-      memorySeats: [...room.memorySeats]
+      botProfiles: [...room.botProfiles]
     };
     send(connection, payloadOut);
     broadcastRoom(room, buildRoomState(room));
