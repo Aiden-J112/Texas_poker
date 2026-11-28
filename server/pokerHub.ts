@@ -82,9 +82,10 @@ interface RoomJoinedPayload {
   botProfiles: BotTier[];
 }
 
-/** 重连成功；字段与 `room_joined` 一致，客户端据此知道自己回到了原座位。 */
+/** 重连成功；客户端保存新凭据后需确认。 */
 interface SessionResumedPayload extends Omit<RoomJoinedPayload, 'type'> {
   type: 'session_resumed';
+  requiresCredentialAck: true;
 }
 
 /**
@@ -274,6 +275,7 @@ interface Room {
    * 主动离桌时随座位一起删除。
    */
   sessions: Map<number, string>;
+  unacknowledgedResumeCredentials: Map<number, string>;
   /**
    * 座位到昵称的映射，按玩家 ID 索引。
    *
@@ -1490,6 +1492,7 @@ const dropSeat = (room: Room, playerId: number) => {
   room.sittingOutPlayerIds.delete(playerId);
   // 主动离桌即失效：重连凭据与座位名随座位销毁。
   room.sessions.delete(playerId);
+  room.unacknowledgedResumeCredentials.delete(playerId);
   room.seatNames.delete(playerId);
 };
 
@@ -1737,6 +1740,7 @@ const handleMessage = (connection: ConnectionInfo, raw: string | object) => {
           sittingOutPlayerIds: new Set(),
           handledRequestIds: new Set(),
           sessions: new Map(),
+          unacknowledgedResumeCredentials: new Map(),
           seatNames: new Map(),
           botPlayerIds: [],
           lastDealerId: null,
@@ -1932,6 +1936,14 @@ const handleMessage = (connection: ConnectionInfo, raw: string | object) => {
         handleResumeSession(connection, payload);
         return;
       }
+      case 'ack_session': {
+        const room = connection.roomCode ? rooms.get(connection.roomCode) : undefined;
+        if (room?.connections.get(connection.id) === connection && connection.sessionId &&
+            payload.sessionId === connection.sessionId) {
+          room.unacknowledgedResumeCredentials.delete(connection.id);
+        }
+        return;
+      }
       case 'ping': {
         send(connection, { type: 'pong' });
         return;
@@ -1983,8 +1995,11 @@ const handleResumeSession = (connection: ConnectionInfo, payload: ClientMessage)
   const room = rooms.get(code);
   if (!room) return expired('房间已结束，请让房主重新建房。', 'room_ended');
 
-  // 凭据按座位保存在房间级；保座期间该座位没有活连接，因此只查 sessions 即可。
-  const seatedId = room.joinOrder.find(id => room.sessions.get(id) === payload.sessionId);
+  // A replacement socket can disconnect before receiving its rotated credential.
+  // The previous credential may recover a disconnected seat until the client confirms
+  // persistence. It cannot replace a live connection.
+  const seatedId = room.joinOrder.find(id => room.sessions.get(id) === payload.sessionId ||
+    (!room.connections.has(id) && room.unacknowledgedResumeCredentials.get(id) === payload.sessionId));
   if (seatedId === undefined) return expired('重连凭据已失效，请重新加入。');
   // 房主座位默认不重连（电脑版联机服务里房主断线就关桌）。
   // 启用宽限的 APK 房主是个例外：切后台可能让本地 WebSocket 被读超时踢掉，
@@ -2014,11 +2029,13 @@ const handleResumeSession = (connection: ConnectionInfo, payload: ClientMessage)
   connection.sessionId = sessionId;
   room.connections.set(seatedId, connection);
   room.sessions.set(seatedId, sessionId);
+  room.unacknowledgedResumeCredentials.set(seatedId, payload.sessionId);
   room.sittingOutPlayerIds.delete(seatedId);
   room.departedPlayerIds.delete(seatedId);
 
   const payloadOut: SessionResumedPayload = {
     type: 'session_resumed',
+    requiresCredentialAck: true,
     code: room.code,
     playerId: seatedId,
     membershipId: connection.membershipId,

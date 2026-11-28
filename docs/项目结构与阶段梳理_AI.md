@@ -189,3 +189,8 @@
 - [#57](https://github.com/Aiden-J112/Texas_poker/issues/57)：档位改为 Low / Medium / High / Xhigh / Max 五档并把对手记忆并入 Max。`aiProfiles.ts` 的 `BotTier`、`BOT_TIER_ORDER`、`normalizeBotTier`（含旧 ID 与旧 `memorySeats` 别名）、`getSuggestionTier`、`tierUsesModel`、`tierHasSearch` 是唯一档位来源；`memorySeatPolicy.ts` 只剩 `isMemoryTier` 与 `memorySearchContext`。适配器与 Hub 都按档位派生记忆，不再接收逐座位开关。AI 建议新增 Xhigh 只读搜索分支（`AIDecisionService.decideSuggestionAction` 的 `withSearch`），建议面板显示档位与「最多约 6 秒」等待提示。决策记录来源改为实现中立表述，座位不再显示记忆徽标。旧客户端送来的旧 ID 与旧开关在输入侧解析，输出只出新 ID；历史报告与 ADR 正文未回改。决定与代价见 [ADR 0006](adr/0006-bot-tier-rename.md)，新旧名对照见 [术语表](../GLOSSARY.md#档位新旧名对照)。
 
 真机待验：K Pad 与安卓手机横竖屏双指缩放、重置和控制区可达性，APK 搜房间号后的实际入座，单机与联机筹码动作的实际听感。Talibus+ 用 K Pad 多电脑桌分别记录单次电脑行动耗时和轮回到真人的总等待。
+
+## 安卓首版重连与建议补充复验
+
+- [#56](https://github.com/Aiden-J112/Texas_poker/issues/56)：Hub 在客户端确认保存新凭据前保留断线恢复窗口，WebSocket 回归覆盖回执丢失。真机扫码与断外网待 #51。
+- [#57](https://github.com/Aiden-J112/Texas_poker/issues/57)：建议收到推理结果后按单调时钟复核截止时间，迟到结果走规则回退。决策档位与 Bot 预算沿用现有约定。

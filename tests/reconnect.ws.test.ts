@@ -122,6 +122,54 @@ await test('a reconnecting guest returns to the same seat and the hand continues
   } finally { await table.close(); }
 });
 
+await test('a lost resume reply can be retried until the new credential is acknowledged', async () => {
+  const table = await createTable([100, 100, 100]);
+  try {
+    const [host] = table.clients;
+    const [, guest] = table.seats;
+    const first = await resume(table.url, guest.code, guest.sessionId);
+    assert.equal(first.resumed.type, 'session_resumed');
+    assert.notEqual(first.resumed.sessionId, guest.sessionId);
+    const liveAttempt = await resume(table.url, guest.code, guest.sessionId);
+    assert.equal(liveAttempt.resumed.type, 'session_expired', 'old credential cannot take an active seat');
+
+    // Model a connection lost before the browser could save and acknowledge the reply.
+    const drop = async (client: GameClient) => {
+      const cursor = host.messages.length;
+      client.ws.terminate();
+      await host.waitFor(message => message.type === 'room_state' &&
+        message.players.some((player: { id: number; isDisconnected?: boolean }) =>
+          player.id === guest.playerId && player.isDisconnected), cursor);
+    };
+    await drop(first.client);
+    const second = await resume(table.url, guest.code, guest.sessionId);
+    assert.equal(second.resumed.type, 'session_resumed');
+    assert.equal(second.resumed.playerId, guest.playerId);
+    await drop(second.client);
+    const third = await resume(table.url, guest.code, guest.sessionId);
+    assert.equal(third.resumed.type, 'session_resumed', 'a second lost reply leaves the original credential usable');
+    assert.equal(third.resumed.playerId, guest.playerId);
+    assert.equal((await third.client.waitFor(message => message.type === 'room_state')).players.length, 3);
+
+    third.client.send({ type: 'ack_session', sessionId: guest.sessionId });
+    third.client.send({ type: 'ping' });
+    await third.client.waitFor(message => message.type === 'pong');
+    await drop(third.client);
+    const afterWrongAck = await resume(table.url, guest.code, guest.sessionId);
+    assert.equal(afterWrongAck.resumed.type, 'session_resumed', 'only the issued credential can acknowledge rotation');
+    afterWrongAck.client.send({ type: 'ack_session', sessionId: afterWrongAck.resumed.sessionId });
+    afterWrongAck.client.send({ type: 'ping' });
+    await afterWrongAck.client.waitFor(message => message.type === 'pong');
+    await drop(afterWrongAck.client);
+    const revoked = await resume(table.url, guest.code, guest.sessionId);
+    assert.equal(revoked.resumed.type, 'session_expired', 'acknowledgement revokes the previous credential');
+    const current = await resume(table.url, guest.code, afterWrongAck.resumed.sessionId);
+    assert.equal(current.resumed.playerId, guest.playerId);
+  } finally {
+    await table.close();
+  }
+});
+
 await test('resuming with a stale or unknown session is rejected without touching the table', async () => {
   const table = await createTable([100, 100]);
   try {

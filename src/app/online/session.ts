@@ -144,11 +144,15 @@ export const loadSavedSession = (): SavedSession | null => {
   }
 };
 
-export const saveSession = (session: SavedSession): void => {
+export const saveSession = (session: SavedSession): boolean => {
   try {
-    safeStorage()?.setItem(STORAGE_KEY, JSON.stringify(session));
+    const storage = safeStorage();
+    if (!storage) return false;
+    storage.setItem(STORAGE_KEY, JSON.stringify(session));
+    return true;
   } catch {
     // 即使存储被禁用，当前页面仍可在内存中保留会话。
+    return false;
   }
 };
 

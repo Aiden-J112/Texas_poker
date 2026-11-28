@@ -54,7 +54,7 @@ type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 
 type ServerMessage =
   | { type: 'room_joined'; code: string; playerId: number; membershipId: number; sessionId: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotTier[] }
-  | { type: 'session_resumed'; code: string; playerId: number; membershipId: number; sessionId: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotTier[] }
+  | { type: 'session_resumed'; requiresCredentialAck?: true; code: string; playerId: number; membershipId: number; sessionId: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotTier[] }
   | { type: 'session_expired'; code: string; message: string; reason?: 'room_ended' | 'invalid_session' }
   | { type: 'pong' }
   | { type: 'room_state'; code: string; hostId: number; seatCount: number; botCount: number; botProfiles: BotTier[]; players: RoomPlayer[]; awaitingHost?: boolean; awaitingHostDeadline?: number | null }
@@ -74,6 +74,7 @@ type ClientMessage =
   | { type: 'show_hand'; code: string; handNumber: number }
   | { type: 'player_action'; action: 'fold' | 'check' | 'call' | 'raise'; amount?: number; requestId?: string }
   | { type: 'resume_session'; code: string; sessionId: string }
+  | { type: 'ack_session'; sessionId: string }
   | { type: 'ping' };
 
 interface RoomPlayer {
@@ -800,7 +801,9 @@ export const IntegratedPokerGame: React.FC<{
             transport.send({ type: 'leave_room', membershipId: message.membershipId });
             return;
           }
-          saveSession(session);
+          if (saveSession(session) && message.type === 'session_resumed' && message.requiresCredentialAck) {
+            transport.send({ type: 'ack_session', sessionId: session.sessionId });
+          }
           // 本页现在持有这一份凭据：之后被拒时据此判断「失效的是我的，还是已被另一页换走」。
           sessionSentRef.current = session;
           // 邀请已经用掉：清掉地址栏参数，否则玩家在牌桌上刷新会再走一次「按邀请加入」。
@@ -1241,6 +1244,8 @@ export const IntegratedPokerGame: React.FC<{
       const name = nickname.trim();
       const connectedToTarget = target === connectionTarget && connectionStatus === 'connected';
       if (connectedToTarget && pendingJoinRef.current?.sent) return;
+      // Selecting a discovery result is explicit re-entry, just like clicking Join.
+      seatSupersededRef.current = false;
       pendingJoinRef.current = { code: service.roomCode, name, sent: connectedToTarget };
       setDiscoveryStatus('正在加入牌桌…');
       if (connectedToTarget) {

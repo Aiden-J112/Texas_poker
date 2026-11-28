@@ -218,6 +218,45 @@ try {
             await third.close();
           }
           console.log('PASS invite-resume-race: 恢复回执延迟时，后续标签页仍回到同一座位');
+
+          // The next page disappears before its rotated credential reaches localStorage.
+          await second.close();
+          const savedBeforeLoss = await readSession(guest.page);
+          assert.ok(savedBeforeLoss);
+          const interrupted = await guest.context.newPage();
+          try {
+            let receivedResume: () => void = () => {};
+            const resumeSent = new Promise<void>(resolve => { receivedResume = resolve; });
+            await interrupted.routeWebSocket(/\/ws$/, ws => {
+              const server = ws.connectToServer();
+              server.onMessage(message => {
+                if (JSON.parse(message.toString()).type === 'session_resumed') {
+                  receivedResume();
+                } else {
+                  ws.send(message);
+                }
+              });
+            });
+            await interrupted.goto(inviteUrl(base, code));
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await Promise.race([resumeSent, new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error('未收到待丢弃的重连回执')), 5000);
+              })]);
+            } finally {
+              clearTimeout(timer);
+            }
+            assert.equal((await readSession(guest.page))?.sessionId, savedBeforeLoss.sessionId);
+          } finally {
+            await interrupted.close();
+          }
+          await host.page.getByText(/当前玩家：.*掉线/).waitFor();
+          await guest.page.getByRole('button', { name: '加入房间', exact: true }).click();
+          await resumedNotice(guest.page);
+          assert.equal((await readSession(guest.page))?.playerId, seated.playerId);
+          assert.equal(await seatCountOnHost(host.page), 2, '丢回执后手动恢复不能新增座位');
+          console.log('PASS invite-lost-resume: 回执丢失并断开后，旧页手动回到原座位');
+
         } finally {
           await second.close();
         }
