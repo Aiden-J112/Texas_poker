@@ -52,3 +52,6 @@ output/apk-releases/
 # 本地 CFR 教学资料（teach-CFR，不入库）
 teach-cfr/
 
+# 正式签名密钥库与本地配置（绝不入库，密钥丢失无法升级）
+private/
+
